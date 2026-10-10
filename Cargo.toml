@@ -1,6 +1,6 @@
 [package]
 name = "sq-pq"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 rust-version = "1.97"
 description = "0SQ-PQ: production-prototype lattice-concise post-quantum NIZK for a fixed application relation — zero-dependency safe Rust"
@@ -25,6 +25,7 @@ panic = "abort"
 opt-level = 2
 
 [lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(kani)"] }
 unsafe_code = "forbid"
 warnings = "deny"
 missing_docs = "deny"

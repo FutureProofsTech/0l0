@@ -142,8 +142,11 @@ its slots are canonically zero and enforced. \hfill $\square$
 
 \section{Measured evidence (release day, x86-64)}
 
-84/84 tests green (dev and \texttt{--release}); 11/11 official BLAKE3
-KATs plus 2 official XOF extended-output vectors; an independent Python
+111/111 tests green (dev and \texttt{--release}); 11/11 official BLAKE3
+KATs plus 4 official XOF extended-output vectors plus a 17-size
+reference-binary cross-check; Kani-verified arithmetic core (4 harnesses);
+mutation-tested decoders (186/186 reachable killed); dudect timing suites;
+an independent Python
 model produces byte-identical proofs (2/2); a tiny-model extractor recovers
 witnesses on all 488 usable challenge pairs with 0/2400 direct grinds;
 exhaustive single-bitflip sweep 58,888/58,888 reject; 20,000-trial

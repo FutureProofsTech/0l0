@@ -11,7 +11,7 @@ every known limit is published — start with
 [`docs/negative-results.md`](docs/negative-results.md).
 
 - **License:** GPLv3 — see [`LICENSE`](LICENSE).
-- **Version:** 0.5.0 ([changelog](CHANGELOG.md), [roadmap](ROADMAP.md)).
+- **Version:** 0.5.1 ([changelog](CHANGELOG.md), [roadmap](ROADMAP.md)).
 - **Chain layer:** [`sq-chain/`](sq-chain/) implements the [`0l0_chain`](0l0_chain/) transfer statement (notes, nullifiers, Merkle membership, tx validation); ZK proofs pending `R_mixed`.
 - **Papers:** [`paper/whitepaper.pdf`](paper/whitepaper.pdf) (protocol and
   theorems) · [`paper/yellowpaper.pdf`](paper/yellowpaper.pdf) (formal
@@ -60,8 +60,8 @@ assert_eq!(proof.to_bytes().len(), PROOF_BYTES); // 7361
 | Hash correctness | 11/11 official BLAKE3 KATs, re-run in an independent Python model |
 | Second implementation | `tools/model.py` — 2/2 byte-identical proofs |
 | Hiding (statistical: exact-conditional; computational: unique-SVP) | χ² conditional-uniformity exhibit; `v` wire value removed after variance analysis; mask leg unique-regime (gap `2^11.3`) |
-| Memory safety | full Miri lib run 37/37 green; `cargo-fuzz` 9.0 M runs on v3, 0 crashes |
-| Timing discipline | constant-scan checks, branchless field core, Welch t-test harness |
+| Memory safety | full Miri lib run 37/37 green; `cargo-fuzz` 9.0 M + prover-fuzz 33.9 k runs, 0 crashes |
+| Timing discipline | constant-scan checks, branchless field core (asm-verified), Welch + dudect harness |
 
 Known limits: no reduction proof (open items O1/O2 scoped in the
 whitepaper), hiding computationally marginal, no lab side-channel
@@ -99,8 +99,9 @@ src/        zero-dependency engine (ring, hash, transcript, commit, prover,
 sq-chain/   statement layer (keys, notes, nullifier, Merkle tree, tx,
             wallet, proof traits) + end-to-end pipeline tests
 0l0_chain/  chain relation spec (draft: relation, gadgets, consensus)
-tests/      84 tests: unit, KAT, brutal red-team (exhaustive bitflips,
-            20k grinding game), audit, timing, extractor gates
+tests/      111 tests: unit, KAT, brutal red-team (exhaustive bitflips,
+            20k grinding game), audit, timing (dudect), canonical rules,
+            properties, prover fuzz, extractor gates
 tools/      independent Python model, tiny extractor, Rényi + SVP scripts
 fuzz/       libFuzzer target (corpus kept)
 docs/       spec, whitepaper source notes, extraction argument, threat model,
@@ -111,7 +112,7 @@ paper/      whitepaper.pdf + yellowpaper.pdf (LaTeX sources included)
 ## Verification (all green on release day)
 
 ```sh
-cargo test                                        # 91/91 (dev and --release)
+cargo test                                        # 111/111 (dev and --release)
 (cd sq-chain && cargo test)                      # 15/15 statement + pipeline
 cargo clippy --all-targets && cargo fmt --check  # deny(warnings), clean
 cargo build --no-default-features                 # no_std

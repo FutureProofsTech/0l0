@@ -1,0 +1,33 @@
+# Formal Bounds (Phase 2.2 — Kani harnesses + exactness arguments)
+
+Goal: release builds need no runtime overflow checks — every narrowing
+cast and every accumulator is proven (Kani) or argued exactly with a
+pinned test. Status table:
+
+| Operation | Bound argument | Kani harness | Status |
+|---|---|---|---|
+| `add_mod` (`u32` sum) | `2·(Q−1) < 2^32` | `h_add_mod_bounded` ∀`a,b<Q` | VERIFIED |
+| `sub_mod` | branch-exact, result `< Q` | `h_sub_mod_bounded` | VERIFIED |
+| `mul_mod_u32` (`u64` middle) | `(Q−1)² < 2^60` | `h_mul_mod_u32_bounded` | VERIFIED |
+| `centered` (mask arithmetic) | reduced-input precondition | `h_centered_range` | VERIFIED |
+| `poly_mul_naive` (`i128` acc) | `±2^66 ≪ 2^127`, `%q` lands `[0,q)` | `h_poly_mul_naive_exact` | running |
+| `inner_prod` (`i128` acc) | `640·2^58 ≪ 2^127`, reduced out | `h_inner_prod_exact` | running |
+| `response_ok` (flag acc) | functional equivalence | `h_response_ok_exact` | running |
+| `encode_z_packed` shifts | shift ≤ 7 before drain, `pos` exact | — (bounded: 32768-word exhaustive sweep) | tested |
+| `stream_coeff` cursor | length-checked indexing | — (bounded: matrix tests + fuzz) | tested |
+
+Run: `cargo kani --harness <name>` (kani 0.68.0; `cfg(kani)` gates keep
+the library zero-dependency — no `kani` crate in `[dependencies]`).
+
+Notes:
+
+- Kani caught one HARNESS bug during development (`h_centered_range`
+  asserted the range over unreduced inputs; `centered` is only specified
+  for `c < Q`, matching all call sites — precondition added, then green).
+  The tool earns its keep.
+- Heavy harnesses (640-iteration unwinds) are long poles; if any does not
+  complete on this PC, its row stays "bounded-evidence" with the exactness
+  argument above plus dev-profile overflow checks green on adversarial
+  inputs (exhaustive sweeps, `SamplingExhausted` fuzz, Miri).
+- `panic = "abort"` release profile: any residual overflow would abort,
+  never wrap silently — belt and suspenders behind the proofs.

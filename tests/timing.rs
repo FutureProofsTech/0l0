@@ -35,8 +35,7 @@ fn time_it(f: impl Fn()) -> f64 {
 /// Null control: field products must not depend on coefficient values
 /// (fixed loop bounds, branchless reduction).
 #[test]
-fn nwc_timing_independent_of_values() {
-    let zero: Poly = [0; 64];
+fn nwc_timing_independent_of_values() {    let zero: Poly = [0; 64];
     let max: Poly = [Q - 1; 64];
     // Warmup.
     for _ in 0..50 {
@@ -115,4 +114,139 @@ fn prove_latency_distribution() {
         dt[n - 1]
     );
     assert!(dt[n - 1] < 5_000_000.0, "prove pathologically slow?");
+}
+
+// ---------------------------------------------------------------------------
+// dudect-style timing tests (Phase 2.3): interleaved A/B/A/B measurement
+// with online mean/variance and the standard |t| < 10 bar. Shared-machine
+// noise is common-mode under alternation; a real secret-dependent effect
+// (like the pre-fix early-exit, |t| in the hundreds) cannot hide.
+// Explicitly NOT measured: full prove() latency (accepted residual R1 —
+// the attempt-count channel — would trip any such test by design).
+
+/// Online (Welford) mean/variance accumulator.
+struct Stats {
+    n: u64,
+    mean: f64,
+    m2: f64,
+}
+
+impl Stats {
+    const fn new() -> Self {
+        Self { n: 0, mean: 0.0, m2: 0.0 }
+    }
+    fn push(&mut self, x: f64) {
+        self.n += 1;
+        let d: f64 = x - self.mean;
+        self.mean += d / self.n as f64;
+        self.m2 += d * (x - self.mean);
+    }
+    fn t_vs(&self, other: &Self) -> f64 {
+        let v1: f64 = self.m2 / (self.n - 1) as f64;
+        let v2: f64 = other.m2 / (other.n - 1) as f64;
+        (self.mean - other.mean) / (v1 / self.n as f64 + v2 / other.n as f64).sqrt()
+    }
+}
+
+fn time_ns<T>(f: impl Fn() -> T) -> f64 {
+    let t0 = Instant::now();
+    std::hint::black_box(f());
+    t0.elapsed().as_nanos() as f64
+}
+
+/// dudect on `response_ok`: all-zeros vs all-at-bound responses must time
+/// identically (the SIMD `pcmpgtd`+`por` accumulation has no data branch).
+#[test]
+fn dudect_response_ok() {
+    // SAME buffer for both classes (refilled per iteration): kills the
+    // address/alignment confound that inflates `t` on coarse timers.
+    let mut buf: [Poly; M_COLS] = [[0; 64]; M_COLS];
+    for _ in 0..200 {
+        std::hint::black_box(response_ok(&buf));
+    }
+    let fill = |buf: &mut [Poly; M_COLS], v: u32| {
+        for poly in buf.iter_mut() {
+            for c in poly.iter_mut() {
+                std::hint::black_box(*c = v);
+            }
+        }
+    };
+    let (mut sa, mut sb): (Stats, Stats) = (Stats::new(), Stats::new());
+    for _ in 0..10_000 {
+        fill(&mut buf, 0);
+        sa.push(time_ns(|| std::hint::black_box(response_ok(&buf))));
+        fill(&mut buf, RESP_BOUND);
+        sb.push(time_ns(|| std::hint::black_box(response_ok(&buf))));
+    }
+    let t: f64 = sa.t_vs(&sb).abs();
+    eprintln!(
+        "dudect response_ok zeros-vs-bound t = {t:.2} (n=10000) means {:.1}/{:.1}ns",
+        sa.mean, sb.mean
+    );
+    assert!(t < 10.0, "response_ok timing depends on values?");
+}
+
+/// dudect on `centered`: 0/1 vs Q-1/Q/2 classes must time identically
+/// (branchless `cmov` arithmetic).
+#[test]
+fn dudect_centered() {
+    use sq_pq::prover::centered;
+    let mut sa: Stats = Stats::new();
+    let mut sb: Stats = Stats::new();
+    let mut x: u32 = 0x1234_5678;
+    for _ in 0..20_000 {
+        // Class A: small values; class B: large/edge values (xorshift*).
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let va: u32 = x % 3;
+        let vb: u32 = [Q - 1, Q - 2, Q / 2, Q / 2 + 1][(x % 4) as usize];
+        sa.push(time_ns(|| std::hint::black_box(centered(va))));
+        sb.push(time_ns(|| std::hint::black_box(centered(vb))));
+    }
+    let t: f64 = sa.t_vs(&sb).abs();
+    eprintln!("dudect centered small-vs-edge t = {t:.2} (n=20000)");
+    assert!(t < 10.0, "centered timing depends on values?");
+}
+
+/// dudect on `verify`: two classes of VALID proofs (different witnesses
+/// and salts) must verify in identical time — verifier inputs are public
+/// by construction, so any difference is a bug.
+#[test]
+fn dudect_verify_classes() {
+    use sq_pq::commit::derive_matrix;
+    use sq_pq::prover::{prove, sample_witness_for};
+    use sq_pq::verifier::verify;
+    let a = derive_matrix(&[11; 32]).expect("matrix");
+    let (w1, y1, t1) = sample_witness_for(&a, &[22; 32]);
+    let (w2, y2, t2) = sample_witness_for(&a, &[23; 32]);
+    // Working salts, found deterministically (acceptance ≈ 0.25).
+    let find = |w: &[Poly; M_COLS], y: &sq_pq::commit::Commitment, t: u32, tag: u8| {
+        for i in 0..1000u32 {
+            let mut s: [u8; 32] = [tag; 32];
+            s[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(p) = prove(&a, w, y, t, &s) {
+                return (p, y.clone(), t);
+            }
+        }
+        panic!("no working salt");
+    };
+    let (p1, y1c, t1c) = find(&w1, &y1, t1, 0xD1);
+    let (p2, y2c, t2c) = find(&w2, &y2, t2, 0xD2);
+    for _ in 0..20 {
+        assert!(verify(&a, &y1c, t1c, &p1).is_ok());
+        assert!(verify(&a, &y2c, t2c, &p2).is_ok());
+    }
+    let (mut sa, mut sb): (Stats, Stats) = (Stats::new(), Stats::new());
+    for _ in 0..1000 {
+        sa.push(time_ns(|| {
+            assert!(verify(&a, &y1c, t1c, &p1).is_ok());
+        }));
+        sb.push(time_ns(|| {
+            assert!(verify(&a, &y2c, t2c, &p2).is_ok());
+        }));
+    }
+    let t: f64 = sa.t_vs(&sb).abs();
+    eprintln!("dudect verify class1-vs-class2 t = {t:.2} (n=1000)");
+    assert!(t < 10.0, "verify timing depends on proof contents?");
 }

@@ -9,12 +9,12 @@
   variance review of all wire values).
 - H4 perf/size: `7361 B` fixed (v3 cutover); prover/verifier budgets from bench below.
 
-## Current (v3 cutover, 2026-10-10)
+## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 84/84 green (dev) and 84/84 green (`--release`:
+- `cargo test`: 111/111 green (dev) and 111/111 green (`--release`:
   debug asserts off, overflow wraps — same verdicts, incl. exhaustive
   packer sweep and 58,888-bitflip sweep) —
-  lib 37 (params, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  lib 37 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
   matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
@@ -30,12 +30,20 @@
   cross-splice, 20k grinding game at 0 accepts, 200-salt census,
   sparsity classes, mask diversity, decode edges, framing, limits,
   seed edges, transcript framing, zero witness),
-  `kat_hash` 3 (11/11 official BLAKE3 vectors, XOF separation, bitflip),
-  `p1_ctx_hedge` 7 (ctx roundtrip/wrong-ctx, path separation, oversize,
+  `kat_hash` 4 (11/11 official BLAKE3 vectors, XOF separation, bitflip,
+  b3sum reference cross-check on 17 sizes),
+  `canonical` 8 (decoder lengths, version sweep, reserved kinds, salt
+  binding, stride, all-slots pack check),
+  `properties` 5 (seeded completeness ×2, mutation spot, framing,
+  ground truth),
+  `prove_fuzz` 1 (2000 structured prover cases),
+  `timing` 6 (3 Welch + 3 dudect),
+  `p1_ctx_hedge` 8 (ctx roundtrip/wrong-ctx, path separation, oversize,
   hedged-under-legacy, determinism/entropy, salt-reuse exhibit, NUMS e2e),
   `fuzz_in_tree` 3 (2000-case mutation sweep, random arrays, transcript),
   `model_diff` 1 (byte-identical Python differential),
   `tiny_extract` 1 (488/488 extraction, 0/2400 direct grinds),
+  `rbin` 7 (+2048-boundary), `bin_diff` 1,
   `p7_audit` 2 (60-salt statistical gate, salt discipline),
   `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor `2^170`,
   version/reserved, salt determinism),

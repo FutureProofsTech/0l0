@@ -55,14 +55,20 @@ def main():
         k, v = line.split("=", 1)
         vals.setdefault(k, []).append(v)
     A = model.expand_matrix(bytes([11] * 32))
-    w, y, t = model.sample_witness(A, bytes([22] * 32))
-    assert model.flat_polys(y).hex() == vals["Y"][0], "y mismatch"
-    assert struct.pack("<I", t).hex() == vals["T"][0], "t mismatch"
-    assert model.verify(A, y, t, bytes.fromhex(vals["PROOF"][0])), "rust proof must verify in model"
-    for salt, hexp in zip((bytes([2] * 32), bytes([3] * 32)), vals["PROOF"]):
-        mine = model.prove(A, w, y, t, salt).hex()
-        assert mine == hexp, f"proof mismatch salt={salt.hex()}"
-    print(f"proof differential: {len(vals['PROOF'])}/{len(vals['PROOF'])} byte-identical")
+    n_proofs = 0
+    for vi, wseed in enumerate((bytes([22] * 32), bytes([23] * 32))):
+        w, y, t = model.sample_witness(A, wseed)
+        assert model.flat_polys(y).hex() == vals["Y"][vi], f"y mismatch vector {vi}"
+        assert struct.pack("<I", t).hex() == vals["T"][vi], f"t mismatch vector {vi}"
+        salts = vals["SALT"][vi * 3:vi * 3 + 3]
+        hexps = vals["PROOF"][vi * 3:vi * 3 + 3]
+        for salt_hex, hexp in zip(salts, hexps):
+            salt = bytes.fromhex(salt_hex)
+            assert model.verify(A, y, t, bytes.fromhex(hexp)), "rust proof must verify in model"
+            mine = model.prove(A, w, y, t, salt).hex()
+            assert mine == hexp, f"proof mismatch vector {vi} salt={salt_hex[:8]}"
+            n_proofs += 1
+    print(f"proof differential: {n_proofs}/{n_proofs} byte-identical")
     # Adversarial agreement: both implementations reject the same mutants.
     # (10 fixed bitflips across regions + version flip + truncation/overlong.)
     base = bytes.fromhex(vals["PROOF"][0])

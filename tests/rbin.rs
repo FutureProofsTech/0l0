@@ -79,9 +79,25 @@ fn minus_one_coefficient_refused() {
 fn bin_oversize_ctx_fails_closed() {
     let (a, b, y): (MatrixA, [Poly; M_COLS], Commitment) = setup_bin();
     let big: Vec<u8> = vec![7; 2049];
-    assert!(sq_pq::prover::prove_bin_ctx(&a, &b, &y, &[7; 32], &big).is_err());
+    // Kind pinned like the R* path (mutation-found gap class).
+    assert_eq!(
+        sq_pq::prover::prove_bin_ctx(&a, &b, &y, &[7; 32], &big).map(|_| ()),
+        Err(sq_pq::error::Error::TranscriptError)
+    );
     let (p, _): (Proof, [u8; 32]) = prove_bin_ok(&a, &b, &y, 0xB1);
-    assert!(verify_bin_ctx(&a, &y, &p, &big).is_err());
+    assert_eq!(
+        verify_bin_ctx(&a, &y, &p, &big).map(|_| ()),
+        Err(sq_pq::error::Error::TranscriptError)
+    );
+}
+
+/// Boundary: exactly 2048 B of context roundtrips on the bin path.
+#[test]
+fn bin_max_size_ctx_roundtrips() {
+    let (a, b, y): (MatrixA, [Poly; M_COLS], Commitment) = setup_bin();
+    let maxed: Vec<u8> = vec![9; 2048];
+    let (p, _): (Proof, [u8; 32]) = prove_bin_ctx_ok(&a, &b, &y, 0xB2, &maxed);
+    verify_bin_ctx(&a, &y, &p, &maxed).expect("2048 B ctx verifies");
 }
 
 #[test]

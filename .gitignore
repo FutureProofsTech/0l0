@@ -7,3 +7,5 @@ fuzz/target
 __pycache__/
 *.pyc
 sq-chain/target
+mutants.out/
+mutants.out.old/

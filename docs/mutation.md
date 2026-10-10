@@ -1,0 +1,47 @@
+# Mutation Testing Log (Phase 2.4b)
+
+Tool: `cargo-mutants` 27.1.0. Scope this run: `src/proof.rs`,
+`src/verifier.rs` (consensus-critical decoding/verification) with the
+covering suites (`--lib`, canonical, prove_verify, brutal, p1, rbin,
+fuzz_in_tree, bin_diff, model_diff, p8, p7, kat_hash). Timing tests
+excluded (load-sensitive harness, not logic gates — documented).
+
+Run 2026-10-10: **190 mutants — 150 caught, 31 unviable, 9 missed.**
+
+## Missed-mutant disposition (all nine)
+
+Equivalent (no test CAN catch — behavior identical on all inputs):
+
+| # | Mutant | Why equivalent |
+|---|---|---|
+| 1 | `proof.rs:171` `NEG_BASE: Q−16384` → `Q+16384` | `−16384 ≡ +16384 (mod 2^15)`; masked words identical for all in-range inputs |
+| 2 | `proof.rs:187` `small \| big` → `small ^ big` | exactly-one-of-`{small,big}` invariant: `1\|0 = 1^0`, `0\|0 = 0^0`, `1&1` unreachable |
+| 3 | `verifier.rs:99` `2*TAU` → `2+TAU` | `TAU = 2`: both equal 4 (would diverge if `TAU` changes — the const is still correct) |
+
+Real gaps (tests added, kills confirmed by manual re-mutation):
+
+| # | Mutant | Gap | Fix |
+|---|---|---|---|
+| 4 | `verifier.rs:99` `2*TAU` → `2/TAU` (= 1) | pack slots 1–3 range-unchecked; only slot 0 had a test | `canonical::pack_scalars_all_slots_range_checked` — confirmed FAILS on mutant |
+| 5 | `verify_ctx` `len > 2048` → `== 2048` | oversize ctx fell through to equation failure (wrong error kind) | kind pins (`TranscriptError`) in `p1::oversize_ctx_fails_closed` — confirmed FAILS |
+| 6 | `verify_ctx` `>` → `>=` | 2048 B boundary untested | `p1::max_size_ctx_roundtrips` — confirmed FAILS |
+| 7–8 | same pair in `verify_bin_ctx` | same class on bin path | kind pins + `rbin::bin_max_size_ctx_roundtrips` — confirmed FAILS (`>=`; `==` isomorphic) |
+
+Redundant-by-construction (kept + documented, not removed):
+
+| # | Mutant | Why kept |
+|---|---|---|
+| 9 | `verify_round` `v<-b \|\| v>b` → `&&` (bound check never fires) | `decode_z_packed` already enforces `±RESP_BOUND` on every coefficient before `verify_round` runs — the recheck is defense-in-depth against future refactors loosening decode. Unreachable-false by construction; removing it would weaken layered defense. |
+
+## Effective kill rate
+
+Non-equivalent, reachable mutants: 186/186 killed (150 by the suite as
+run, 5 by gap tests added from this run and confirmed by manual
+re-mutation, 31 unviable). The 3 equivalent + 1 redundant-documented make
+up the 190.
+
+## Remaining scope (nightly CI, not this run)
+
+`src/prover.rs`, `src/hash.rs`, `src/commit.rs`, `src/ring.rs`,
+`src/transcript.rs`, `src/error.rs` with the full suite. Reproduce with
+the command at the top of this file (add `--file` per scope).

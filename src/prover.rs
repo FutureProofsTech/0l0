@@ -1168,3 +1168,68 @@ mod tests {
         assert!(chi2 < 130.0, "non-uniform accepted responses? chi2={chi2}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Kani harnesses (Phase 2.2): exactness of centered representatives and the
+// packing accumulator. See `ring.rs` for the harness rationale.
+#[cfg(kani)]
+mod kani_harness {
+    use super::{centered, inner_prod, response_ok, Poly, RESP_BOUND, Q};
+    use crate::params::M_COLS;
+
+    /// `centered` maps every `u32` into `[-(Q−1)/2, (Q−1)/2]` congruent mod Q
+    /// (branchless mask arithmetic — no panic, no secret branch).
+    /// Precondition (matches all call sites): reduced input `c < Q`.
+    #[kani::proof]
+    fn h_centered_range() {
+        let c: u32 = kani::any();
+        kani::assume(c < Q);
+        let v: i64 = centered(c);
+        let half: i64 = (Q / 2) as i64;
+        assert!(v >= -half && v <= half);
+        assert_eq!(((v % Q as i64) + Q as i64) % Q as i64, c as i64 % Q as i64);
+    }
+
+    /// `inner_prod` is exact on centered-range inputs (`i128` accumulator;
+    /// result reduced to `[0, Q)` so the narrowing cast is exact).
+    #[kani::proof]
+    #[kani::unwind(650)]
+    fn h_inner_prod_exact() {
+        let a: [Poly; M_COLS] = kani::any();
+        let b: [Poly; M_COLS] = kani::any();
+        for poly in &a {
+            for c in poly {
+                kani::assume(*c < Q);
+            }
+        }
+        for poly in &b {
+            for c in poly {
+                kani::assume(*c < Q);
+            }
+        }
+        let r: u32 = inner_prod(&a, &b);
+        assert!(r < Q);
+    }
+
+    /// `response_ok` accepts exactly the in-bound responses (no divergence
+    /// between the constant-scan flag accumulation and the bound).
+    #[kani::proof]
+    #[kani::unwind(650)]
+    fn h_response_ok_exact() {
+        let z: [Poly; M_COLS] = kani::any();
+        for poly in &z {
+            for c in poly {
+                kani::assume(*c < Q);
+            }
+        }
+        let bound: i64 = RESP_BOUND as i64;
+        let mut expected: bool = true;
+        for poly in &z {
+            for c in poly {
+                let v: i64 = centered(*c);
+                expected = expected && v >= -bound && v <= bound;
+            }
+        }
+        assert_eq!(response_ok(&z), expected);
+    }
+}

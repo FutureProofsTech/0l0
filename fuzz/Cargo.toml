@@ -16,6 +16,10 @@ path = ".."
 [[bin]]
 name = "verify_parse"
 path = "fuzz_targets/verify_parse.rs"
+
+[[bin]]
+name = "prove_roundtrip"
+path = "fuzz_targets/prove_roundtrip.rs"
 test = false
 doc = false
 bench = false

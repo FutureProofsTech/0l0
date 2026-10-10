@@ -95,3 +95,41 @@ fn hash_bitflip_sensitivity() {
     b[64] ^= 1;
     assert_ne!(hash(&a), hash(&b));
 }
+
+/// Phase 2.5: byte-compare against the reference implementation itself
+/// (`b3sum`, official BLAKE3 binary) on large and boundary-unusual inputs —
+/// beyond the 11 embedded KATs. Machine-local gate like `tiny_extract`
+/// (this PC guarantees `b3sum`; CI must install the official binary).
+#[test]
+fn b3sum_reference_crosscheck() {
+    use std::process::Command;
+    let probe: std::process::Output = Command::new("b3sum")
+        .arg("--version")
+        .output()
+        .expect("b3sum (official BLAKE3 binary) must be on PATH for this gate");
+    assert!(
+        probe.status.success(),
+        "b3sum --version failed — install the official binary"
+    );
+    // Empty, tiny, block/chunk boundaries (±1), multi-chunk, max input.
+    for n in [0, 1, 3, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2048, 4096, 8192, 16384, 32768] {
+        let input: Vec<u8> = pattern(n);
+        let mut child: std::process::Child = Command::new("b3sum")
+            .arg("--raw")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn b3sum");
+        use std::io::Write as _;
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(&input)
+            .expect("write");
+        let out: std::process::Output = child.wait_with_output().expect("wait");
+        assert!(out.status.success(), "b3sum failed for n={n}");
+        assert_eq!(out.stdout.len(), 32, "b3sum --raw gives 32 bytes");
+        assert_eq!(hash(&input)[..], out.stdout[..], "reference mismatch n={n}");
+    }
+}

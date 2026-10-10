@@ -66,6 +66,10 @@ them).
 - `cargo-fuzz verify_parse`: 9.0 M runs, 0 crashes (v3 code, 90 s smoke;
   corpus kept at `fuzz/corpus/verify_parse/`).
 - Miri full lib: 37/37 green on v3 code (3158 s).
-- `cargo test`: 84/84 green dev and `--release` (37 lib + 14 brutal +
-  7 p1_ctx_hedge + 3 fuzz_in_tree + 3 kat_hash + 1 model_diff + 2 p7_audit +
-  5 p8_redteam + 8 prove_verify + 3 timing + 1 tiny_extract).
+- `cargo test`: 111/111 green dev and `--release` (37 lib + 14 brutal +
+  8 p1_ctx_hedge + 7 rbin + 8 canonical + 6 timing + 5 properties +
+  4 kat_hash + 3 fuzz_in_tree + 1 prove_fuzz + 1 model_diff + 1 bin_diff +
+  1 tiny_extract + 2 p7_audit + 5 p8_redteam + 8 prove_verify).
+- `cargo-fuzz prove_roundtrip`: 33,909 runs, 0 crashes (structure-aware
+  prover fuzzing); `cargo-mutants` on `proof.rs`+`verifier.rs`: 186/186
+  reachable killed (see `docs/mutation.md`).

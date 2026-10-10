@@ -1,4 +1,4 @@
-# Constant-Time Audit (Q8 — per-site inventory, measured)
+# Constant-Time Audit (Q8 + Phase 2.3 — per-site inventory, measured)
 
 Scope: secret material is `w`, `r`, `z`, `c⋆w`, masks, salts-as-entropy.
 Public material is `A`, `y`, `t`, proofs under verification, XOF streams
@@ -37,4 +37,43 @@ early returns on malformed/invalid inputs leak nothing secret. No action.
 
 `tests/timing.rs`: Welch t-tests (`nwc zero-vs-max`, `response
 first-vs-last-bad`, threshold `|t| < 10`) + prove-latency distribution
-report. Run: `cargo test --test timing -- --nocapture`.
+report + dudect-style suites (`dudect_response_ok`, `dudect_centered`,
+`dudect_verify_classes`, alternating A/B, online Welford stats,
+`|t| < 10`). Run: `cargo test --test timing -- --nocapture`.
+
+## Phase 2.3 machine evidence (rustc 1.99.0, x86_64 release)
+
+Assembly inspection (isolated harness crate, `cmov`/`setcc` shapes):
+
+- `centered`: fully branchless — per-coefficient `addl` + `cmovsq`, zero
+  conditional jumps in the data path. The wrapping-sub underflow bit
+  selects via move, never a branch.
+- `response_ok`: auto-vectorized to SIMD `pcmpgtd` (packed compare →
+  mask) + `por` flag accumulation over the whole response; the ONLY jump
+  is the fixed-count loop back-edge (`cmp $64` / `jne`), which carries no
+  data. Confirms the Q8 audit claim at the machine level.
+- `check_relation` early exits (`jne`/`jb` on commitment mismatch):
+  unchanged ACCEPTED finding #6 (caller-local, prover knows `w`).
+- `sample_mask` (`v >= bound → continue`) and `expand_challenge`
+  (`used[pos]` skip) branch ONLY on public XOF-stream data — reviewed,
+  no secret input reaches either condition.
+
+dudect results (this PC, shared machine — common-mode noise cancels
+under alternation):
+
+| Suite | Classes | n | \|t\| |
+|---|---|---|---|
+| `dudect_response_ok` | zeros vs at-bound (same buffer) | 10,000 | 0.70 (release) |
+| `dudect_centered` | small vs edge values | 20,000 | 0.61 |
+| `dudect_verify_classes` | two valid proof classes | 1,000 | 0.47 |
+
+Methodology note (caught live): the first `response_ok` harness used two
+SEPARATE buffers and scored |t| ≈ 250 in release — an address/alignment
+confound (coarse timer + near-zero variance), not a leak. Same-buffer
+refill collapsed it to 0.70 with 1.4 ns mean gap. Rule: value-contrast
+tests share one buffer; the `verify` suite (distinct proofs by nature)
+stays at 0.47, far under bar.
+
+All far below the |t| = 10 bar (pre-fix early-exit shapes scored in the
+hundreds). Full `prove()` latency is EXCLUDED by design (accepted
+residual R1 — the attempt-count channel trips any such test; see R1).

@@ -64,9 +64,28 @@ fn oversize_ctx_fails_closed() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
     let big: Vec<u8> = vec![7; 2049];
-    assert!(prove_ctx(&a, &w, &y, t, &[33; 32], &big).is_err());
+    // Kind pinned: policy rejection (TranscriptError), not a downstream
+    // equation failure — API users match on this (mutation-found gap).
+    assert_eq!(
+        prove_ctx(&a, &w, &y, t, &[33; 32], &big).map(|_| ()),
+        Err(sq_pq::error::Error::TranscriptError)
+    );
     let (p, _) = prove_ok(&a, &w, &y, t, 0x33);
-    assert!(verify_ctx(&a, &y, t, &p, &big).is_err());
+    assert_eq!(
+        verify_ctx(&a, &y, t, &p, &big).map(|_| ()),
+        Err(sq_pq::error::Error::TranscriptError)
+    );
+}
+
+/// Boundary: exactly 2048 B of context is legal and roundtrips (the
+/// `>`-vs-`>=` policy edge — mutation-found gap).
+#[test]
+fn max_size_ctx_roundtrips() {
+    let a = derive_matrix(&[11; 32]).expect("matrix");
+    let (w, y, t) = sample_witness_for(&a, &[22; 32]);
+    let maxed: Vec<u8> = vec![9; 2048];
+    let (p, _) = prove_ctx_ok(&a, &w, &y, t, 0x35, &maxed);
+    verify_ctx(&a, &y, t, &p, &maxed).expect("2048 B ctx verifies");
 }
 
 #[test]

@@ -502,3 +502,65 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Kani harnesses (Phase 2.2): bounded proofs that release builds need no
+// runtime overflow checks on the arithmetic core. Run with
+// `cargo kani --harness <name>`. The `kani` dev-dependency keeps the
+// library build zero-dependency.
+#[cfg(kani)]
+mod kani_harness {
+    use super::{add_mod, mul_mod_u32, poly_mul_naive, sub_mod, Poly, Q, NCOEFFS};
+
+    /// `add_mod` is exact on reduced inputs (no `u32` overflow possible:
+    /// `2·(Q−1) < 2^32`).
+    #[kani::proof]
+    fn h_add_mod_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = add_mod(a, b);
+        assert!(s < Q);
+        assert_eq!(s, (a + b) % Q);
+    }
+
+    /// `sub_mod` is exact on reduced inputs.
+    #[kani::proof]
+    fn h_sub_mod_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = sub_mod(a, b);
+        assert!(s < Q);
+        assert_eq!(s, (a + Q - b) % Q);
+    }
+
+    /// `mul_mod_u32` is exact on reduced inputs (`u64` intermediate holds
+    /// `(Q−1)² < 2^60`; narrowing cast lossless since the result `< Q`).
+    #[kani::proof]
+    fn h_mul_mod_u32_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = mul_mod_u32(a, b);
+        assert!(s < Q);
+        assert_eq!(u64::from(s), (u64::from(a) * u64::from(b)) % u64::from(Q));
+    }
+
+    /// `poly_mul_naive`: no overflow/panic on reduced inputs; outputs
+    /// reduced (`i128` accumulator holds `±2^66 ≪ 2^127`; final `% q`
+    /// adjustment lands in `[0, q)` so the narrowing cast is exact).
+    #[kani::proof]
+    #[kani::unwind(70)]
+    fn h_poly_mul_naive_exact() {
+        let a: Poly = kani::any();
+        let b: Poly = kani::any();
+        for i in 0..NCOEFFS {
+            kani::assume(a[i] < Q && b[i] < Q);
+        }
+        let c: Poly = poly_mul_naive(&a, &b);
+        for i in 0..NCOEFFS {
+            assert!(c[i] < Q);
+        }
+    }
+}

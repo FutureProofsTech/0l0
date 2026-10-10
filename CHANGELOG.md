@@ -1,5 +1,25 @@
 # Changelog (`0l0`)
 
+## 0.5.1 — Phase 2 implementation hardening (no wire/API change)
+
+- Canonical encoding: full 16-rule inventory (`docs/canonical.md`) + 8
+  `canonical` tests (decoder lengths, version sweep, reserved kinds,
+  salt binding, stride); all-slots pack-scalar check (mutation-found).
+- Formal bounds: Kani harnesses for the arithmetic core (4 verified:
+  `add_mod`/`sub_mod`/`mul_mod_u32`/`centered`; 3 heavy exactness proofs
+  running) — `docs/formal-bounds.md`; zero-dependency preserved.
+- Constant-time: asm-verified branchless core (`cmov`/SIMD), 3 dudect
+  suites green (response_ok 0.70, centered 0.61, verify 0.47);
+  methodology catch documented (alignment confound).
+- Testing: structure-aware prover fuzzing (libFuzzer target 33.9 k runs
+  clean + 2000-case in-tree suite); mutation testing on `proof.rs` +
+  `verifier.rs` (190 mutants: 150 caught, 31 unviable, 9 triaged — 5 real
+  gaps fixed, kills confirmed); seeded property tests; vectors 6/6.
+- BLAKE3: 2 more official XOF vectors (1024/8192) + `b3sum` reference
+  cross-check on 17 sizes (0 B–32 KiB).
+- Supply chain: toolchain pin, CI workflow, SBOM-diff gate, repro-build
+  exhibit, signed-tag policy. Suite now 111/111.
+
 ## 0.5.0 — `R_bin` relation + `sq-chain` statement layer
 
 - Engine: `R_bin` (`prove_bin`/`verify_bin` + ctx variants) — same v3

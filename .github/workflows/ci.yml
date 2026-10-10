@@ -1,0 +1,47 @@
+# 0l0 CI — every commit (Phase 2.6 wiring; runners: ubuntu-latest + pinned toolchain)
+#
+# Local mirror of this file (run the same commands before pushing):
+#   cargo test && cargo clippy --all-targets && cargo fmt --check
+#   cargo test --release && cargo audit
+#   python3 tools/sbom.py && git diff --exit-code sbom.json
+#   cargo run --release --example bench   (budgets: prover p50 <= 502us, verifier p50 <= 201us)
+# Nightly (not per-commit): cargo mutants (proof.rs, verifier.rs),
+#   cargo kani (arithmetic harnesses), cargo-fuzz 10min/target, Miri full lib.
+
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+          components: clippy, rustfmt
+      - run: rustc --version  # must print 1.99.0 (toolchain pin)
+      - run: cargo test --locked
+      - run: cargo test --release --locked
+      - run: cargo clippy --all-targets --locked
+      - run: cargo fmt --check
+      - run: cargo audit --locked
+      - run: python3 tools/sbom.py && git diff --exit-code sbom.json
+      - run: cargo build --no-default-features --locked
+      - run: python3 tools/diff_vectors.py
+      - run: python3 tools/diff_bin.py
+      - run: python3 tools/renyi.py
+      - run: cargo install --locked b3sum  # reference binary for kat_hash gate
+      - name: bench budgets
+        run: |
+          cargo run --release --example bench | tee /tmp/bench.txt
+          python3 -c "
+          import re
+          t = open('/tmp/bench.txt').read()
+          pp = int(re.search(r'prove\s+: min=\d+ p50=(\d+)', t).group(1))
+          vp = int(re.search(r'verifier: min=\d+ p50=(\d+)', t).group(1))
+          assert pp <= 502000, f'prover p50 {pp}ns over budget'
+          assert vp <= 201000, f'verifier p50 {vp}ns over budget'
+          print(f'budgets hold: prove p50={pp}ns verifier p50={vp}ns')"
+      - name: sq-chain
+        run: cd sq-chain && cargo test --locked && cargo clippy --all-targets --locked && cargo fmt --check
