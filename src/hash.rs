@@ -25,8 +25,6 @@ pub const BLOCK_LEN: usize = 64;
 pub const CHUNK_LEN: usize = 1024;
 /// Default output length.
 pub const OUT_LEN: usize = 32;
-/// Max input supported by one-shot [`hash`] (32 chunks = 32 KiB, stack-only).
-pub const MAX_INPUT_LEN: usize = 32 * CHUNK_LEN;
 
 const IV: [u32; 8] = [
     0x6A09_E667,
@@ -312,63 +310,72 @@ fn squeeze_output(out: &RootOutput, dest: &mut [u8]) {
 }
 
 /// Capture the [`RootOutput`] for `data` (reference `Hasher::finalize`
-/// up to the squeeze step).
-///
-/// # Errors
-/// * [`Error::InputTooLong`] if `data.len() > MAX_INPUT_LEN`.
-fn root_output(data: &[u8]) -> Result<RootOutput> {
-    if data.len() > MAX_INPUT_LEN {
-        return Err(Error::InputTooLong);
-    }
+/// up to the squeeze step). Arbitrary length: the tree splits each node
+/// at the largest power-of-two chunk count below it (left-leaning,
+/// exactly the historical carry-collapse shape), recursing to single
+/// chunks. Recursion depth is the tree height (logarithmic in input;
+/// ≤ 8 for every in-tree use, bounded ~61 for any addressable input) —
+/// no cap, no alloc, no fixed arrays.
+fn root_output(data: &[u8]) -> RootOutput {
     if data.len() <= CHUNK_LEN {
-        return Ok(chunk_tail(data, 0));
+        return chunk_tail(data, 0);
     }
-    // Multi-chunk: chunk CVs on stack, then collapse carrying words; the
-    // final pair forms the root output (never a carried middle CV: the loop
-    // below only stops at exactly two).
-    let num_chunks: usize = data.len().div_ceil(CHUNK_LEN);
-    let mut cvs: [[u32; 8]; 32] = [[0; 8]; 32];
-    for (i, chunk) in data.chunks(CHUNK_LEN).enumerate() {
-        let bytes: [u8; 32] = chunk_cv(chunk, u64::try_from(i).expect("chunk count < 32"));
-        let mut w: [u32; 8] = [0; 8];
-        for (k, slot) in w.iter_mut().enumerate() {
-            *slot = u32::from_le_bytes([
-                bytes[k * 4],
-                bytes[k * 4 + 1],
-                bytes[k * 4 + 2],
-                bytes[k * 4 + 3],
-            ]);
-        }
-        cvs[i] = w;
-    }
-    let mut n: usize = num_chunks;
-    let mut buf: [[u32; 8]; 32] = [[0; 8]; 32];
-    while n > 2 {
-        let mut m: usize = 0;
-        let mut i: usize = 0;
-        while i < n {
-            if i + 1 < n {
-                buf[m] = parent_words(&cvs[i], &cvs[i + 1]);
-                m += 1;
-                i += 2;
-            } else {
-                buf[m] = cvs[i];
-                m += 1;
-                i += 1;
-            }
-        }
-        cvs[..m].copy_from_slice(&buf[..m]);
-        n = m;
-    }
+    let n: usize = data.len().div_ceil(CHUNK_LEN);
+    let h: usize = largest_pow2_below(n);
+    let (left, right): (&[u8], &[u8]) = data.split_at(h * CHUNK_LEN);
+    let lcv: [u32; 8] = subtree_cv(left, 0);
+    let rcv: [u32; 8] = subtree_cv(right, h as u64);
     let mut block_words: [u32; 16] = [0; 16];
-    block_words[..8].copy_from_slice(&cvs[0]);
-    block_words[8..].copy_from_slice(&cvs[1]);
-    Ok(RootOutput {
+    block_words[..8].copy_from_slice(&lcv);
+    block_words[8..].copy_from_slice(&rcv);
+    RootOutput {
         input_cv: IV,
         block_words,
         block_len: BLOCK_LEN as u32,
         flags: PARENT,
-    })
+    }
+}
+
+/// Largest power of two strictly below `n` (`n ≥ 2`).
+fn largest_pow2_below(n: usize) -> usize {
+    debug_assert!(n >= 2);
+    let h: usize = 1usize << (n.bit_width() - 1);
+    if h == n {
+        h / 2
+    } else {
+        h
+    }
+}
+
+/// Chaining value of the subtree spanning `data` (≥ 1 chunk), with chunk
+/// counters starting at `counter`. Internal nodes use [`parent_words`];
+/// leaves are single-chunk CVs.
+fn subtree_cv(data: &[u8], counter: u64) -> [u32; 8] {
+    let n: usize = data.len().div_ceil(CHUNK_LEN);
+    debug_assert!(n >= 1);
+    if n == 1 {
+        return cv_bytes_to_words(&chunk_cv(data, counter));
+    }
+    let h: usize = largest_pow2_below(n);
+    let (left, right): (&[u8], &[u8]) = data.split_at(h * CHUNK_LEN);
+    parent_words(
+        &subtree_cv(left, counter),
+        &subtree_cv(right, counter + h as u64),
+    )
+}
+
+/// Chunk-CV bytes as words (shared by subtree accumulation).
+fn cv_bytes_to_words(bytes: &[u8; 32]) -> [u32; 8] {
+    let mut w: [u32; 8] = [0; 8];
+    for (k, slot) in w.iter_mut().enumerate() {
+        *slot = u32::from_le_bytes([
+            bytes[k * 4],
+            bytes[k * 4 + 1],
+            bytes[k * 4 + 2],
+            bytes[k * 4 + 3],
+        ]);
+    }
+    w
 }
 
 /// Parent chaining value as words (no `ROOT` flag; the root pair keeps its
@@ -390,26 +397,33 @@ fn parent_words(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
     ]
 }
 
-/// One-shot BLAKE3 32-byte hash, stack-only, supports `0..=MAX_INPUT_LEN` bytes.
+/// One-shot BLAKE3 32-byte hash, stack-only, arbitrary input length.
+///
+/// Total on length: the old 32 KiB cap panicked validators on valid 3+3
+/// transfers; the streaming root removed it. Scratch stays bounded
+/// (~4 KB) regardless of input size.
 ///
 /// # Panics
-/// Panics via `expect` in all profiles if input exceeds [`MAX_INPUT_LEN`]
-/// (no silent truncation). Use [`try_hash`] for the fallible API.
+/// Never (the `expect` guards future refactors reintroducing
+/// fallibility; unreachable on current code).
 #[must_use]
 pub fn hash(data: &[u8]) -> [u8; 32] {
-    try_hash(data).expect("blake3 input too long")
+    try_hash(data).expect("streaming hash has no length cap")
 }
 
 /// Fallible one-shot hash.
 ///
+/// Length is unbounded (streaming root).
+///
 /// # Errors
-/// * [`Error::InputTooLong`] if `data.len() > MAX_INPUT_LEN`.
+/// * [`Error::InputTooLong`] — retained for API stability; unreachable
+///   from length (only [`xof_into`] output caps still produce it).
 ///
 /// # Panics
-/// Never panics in practice: the chunk counter `i` stays below 32
-/// (`MAX_INPUT_LEN` bounds the chunk count); the `expect` is unreachable.
+/// Never panics in practice: chunk counters fit `u64` on all targets;
+/// the `expect`s are unreachable.
 pub fn try_hash(data: &[u8]) -> Result<[u8; 32]> {
-    let root: RootOutput = root_output(data)?;
+    let root: RootOutput = root_output(data);
     let block: [u8; 64] = root_block(&root, 0);
     let mut out: [u8; 32] = [0; 32];
     out.copy_from_slice(&block[..32]);
@@ -433,13 +447,13 @@ pub fn xof_into(input: &[u8], domain_tag: u8, out: &mut [u8]) -> Result<()> {
         let mut pre: [u8; 513] = [0; 513];
         pre[0] = domain_tag;
         pre[1..=input.len()].copy_from_slice(input);
-        root_output(&pre[..=input.len()])?
+        root_output(&pre[..=input.len()])
     } else {
         let d: [u8; 32] = try_hash(input)?;
         let mut pre: [u8; 33] = [0; 33];
         pre[0] = domain_tag;
         pre[1..].copy_from_slice(&d);
-        root_output(&pre)?
+        root_output(&pre)
     };
     squeeze_output(&root, out);
     Ok(())
@@ -535,7 +549,7 @@ mod tests {
         ];
         for (n, want) in cases {
             let input: std::vec::Vec<u8> = pattern(n);
-            let root: super::RootOutput = root_output(&input).expect("root output captures");
+            let root: super::RootOutput = root_output(&input);
             let mut out: [u8; 131] = [0; 131];
             squeeze_output(&root, &mut out);
             assert_eq!(hex(&out), want, "xof n={n}");

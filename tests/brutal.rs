@@ -267,9 +267,12 @@ fn b10_framing_lengths() {
 /// B11: API limits fail closed — oversize hash/XOF/transcript inputs.
 #[test]
 fn b11_api_limits() {
+    // try_hash has no length cap (streaming root — the old 32 KiB cap
+    // panicked validators on valid 3+3 transfers). Boundary determinism:
+    assert!(sq_pq::hash::try_hash(&vec![0u8; 32769]).is_ok());
     assert_eq!(
-        sq_pq::hash::try_hash(&vec![0u8; 32769]),
-        Err(Error::InputTooLong)
+        sq_pq::hash::try_hash(&vec![0u8; 32769]).expect("streams"),
+        sq_pq::hash::try_hash(&vec![0u8; 32769]).expect("streams"),
     );
     let mut out: [u8; 2049] = [0; 2049];
     assert_eq!(

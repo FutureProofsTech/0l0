@@ -112,9 +112,12 @@ fn b3sum_reference_crosscheck() {
         probe.status.success(),
         "b3sum --version failed — install the official binary"
     );
-    // Empty, tiny, block/chunk boundaries (±1), multi-chunk, max input.
+    // Empty, tiny, block/chunk boundaries (±1), multi-chunk, past the
+    // old 32 KiB cap (32769 boundary + 65536 + 100000 — the streaming-root
+    // regression range; a 3+3 transfer body already exceeds 32 KiB).
     for n in [
-        0, 1, 3, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2048, 4096, 8192, 16384, 32768,
+        0, 1, 3, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2048, 2049, 2050, 4096, 5121, 8192,
+        10249, 16384, 32768, 32769, 65536, 100_000,
     ] {
         let input: Vec<u8> = pattern(n);
         let mut child: std::process::Child = Command::new("b3sum")

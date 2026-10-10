@@ -22,7 +22,7 @@ running crypto.
 | C12 | `z` words in `[MIN,MAX]` | `MalformedEncoding` | `proof::z_pack_exhaustive_words` (32768/32768) |
 | C13 | body length == 3545 (slice entry) | `MalformedEncoding` | `brutal::b10_framing_lengths` |
 | C14 | transcript label ≤ 64, data ≤ 4096 | `TranscriptError` | `brutal::b11_api_limits`, `fuzz_in_tree` fuzz |
-| C15 | hash input ≤ 32 KiB; XOF out ≤ 2048 | `InputTooLong` | `brutal::b11_api_limits` |
+| C15 | hash input: NO length cap (streaming root); XOF out ≤ 2048 | `InputTooLong` (XOF only) | `brutal::b11_api_limits` (+ `kat_hash` b3sum cross-check to 100 KiB) |
 | C16 | response words in range at encode | `InvalidParams` (prover-side) | `proof::z_pack_roundtrip_edges` |
 
 `R_bin` paths share every rule above (identical wire/code paths — no

@@ -1,5 +1,20 @@
 # Changelog (`0l0`)
 
+## Unreleased — streaming BLAKE3 (consensus DoS fix, no wire change)
+
+- Production bug, found by audit (not by tests): `hash()` panicked past
+  32 KiB, and max-shape 8+8 transfer bodies are ~103 KB — every validator
+  panicked on any transfer above ~2+2 notes instead of validating.
+  BLAKE3 root is now streaming (recursive largest-power-of-two splits,
+  bounded stack, no cap, no alloc); `hash()` is total, `try_hash` keeps
+  its signature. Verified by official-`b3sum` cross-check extended to
+  23 sizes incl. the 32769 boundary, 65536, 100000 (odd chunk counts
+  3/6/11 covered) plus a max-shape 8+8 oracle transfer that validates.
+- Panic-surface audit: all production `expect`s classified
+  (fixed-seed XOF derivation and Kani-pinned arithmetic — unreachable,
+  documented); prove path already propagates via `?`; parse paths
+  covered by 9.3M fuzz runs + exhaustive sweeps.
+
 ## Unreleased — TAU=1 + reserved trim (BREAKING wires: R* v4, mixed v6)
 
 Owner decision 2026-10-10: halve all proof wires at `2^-85` ROM

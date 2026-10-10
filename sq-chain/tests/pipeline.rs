@@ -511,6 +511,154 @@ fn negatives_reject_with_right_errors() {
     );
 }
 
+/// Max-shape transfer (8+8): exercises the old 32 KiB hash cap — this
+/// body is ~103 KB and PANICKED every validator before streaming BLAKE3
+/// (`tx_body_hash` → `hash` → `expect`). With the oracle (no ZK needed —
+/// the panic was in body hashing, pre-proof), 8 funded notes → 8 outputs
+/// + fee must validate.
+#[test]
+fn max_shape_transfer_validates() {
+    let oracle: Oracle = Oracle;
+    let cid: [u8; 32] = [0xC0; 32];
+    let mut ledger: TestLedger = TestLedger::default();
+    let mut wallet: Wallet = Wallet::new();
+    // 8 distinct input keypairs (nullifiers are per-key: reuse = double spend).
+    let mut in_keys: Vec<SpendKey> = Vec::with_capacity(MAX_IN);
+    let mut in_addrs: Vec<Address> = Vec::with_capacity(MAX_IN);
+    for i in 0..MAX_IN {
+        let mut seed: [u8; 32] = [0xA1; 32];
+        seed[0] = u8::try_from(i).expect("8 notes");
+        let idx: usize = wallet.receive(&seed);
+        in_addrs.push(wallet.address(idx).expect("addr"));
+        in_keys.push(wallet.spend_key(idx).expect("spend"));
+    }
+    let bob_idx: usize = wallet.receive(&[0xB0; 32]);
+    let bob: Address = wallet.address(bob_idx).expect("bob");
+    // 8×100 in; 7×100 + 95 out + fee 5 = 800 balance.
+    let mut funds: Vec<Note> = Vec::with_capacity(MAX_IN);
+    for (k, pk) in in_addrs.iter().enumerate() {
+        let note: Note = make_note(100, pk, 30 + u8::try_from(k).expect("8 notes"));
+        let _idx: u64 = ledger
+            .tree
+            .insert(note_leaf(&flat_cm(&note.cm)))
+            .expect("insert");
+        funds.push(note);
+    }
+    // Paths only after ALL inserts (each insert re-roots the tree).
+    // Insert order is 0..8, so leaf i lives at index i.
+    let mut paths: Vec<sq_chain::merkle::MerklePath> = Vec::with_capacity(MAX_IN);
+    for i in 0..MAX_IN {
+        let idx: u64 = u64::try_from(i).expect("8 leaves");
+        paths.push(ledger.tree.path(idx).expect("path"));
+    }
+    let mut outs: Vec<Note> = Vec::with_capacity(sq_chain::MAX_OUT);
+    for k in 0..7 {
+        outs.push(make_note(100, &bob, 40 + u8::try_from(k).expect("7 notes")));
+    }
+    outs.push(make_note(95, &bob, 47));
+    let mut rest: Vec<&[Poly; 10]> = Vec::with_capacity(MAX_IN - 1 + sq_chain::MAX_OUT);
+    for f in funds.iter().skip(1) {
+        rest.push(&f.rcv);
+    }
+    for o in outs.iter() {
+        rest.push(&o.rcv);
+    }
+    // Δrcv = Σfunds − Σouts = fund0 + Σfunds[1..] − Σouts. `diff_rand`
+    // only subtracts, so add the tail funds back after (2× − Σ = +Σ).
+    let neg_rest = diff_rand(&funds[0].rcv, &rest);
+    let mut tail_sum: [Poly; 10] = [[0; sq_pq::ring::NCOEFFS]; 10];
+    let q: u32 = sq_pq::params::Q;
+    for f in funds.iter().skip(1) {
+        for (dst, src) in tail_sum.iter_mut().zip(f.rcv.iter()) {
+            for (x, y) in dst.iter_mut().zip(src.iter()) {
+                *x = (*x + *y) % q;
+            }
+        }
+    }
+    let mut delta: [Poly; 10] = neg_rest;
+    for (dst, src) in delta.iter_mut().zip(tail_sum.iter()) {
+        for (x, y) in dst.iter_mut().zip(src.iter()) {
+            *x = (*x + 2 * *y) % q;
+        }
+    }
+    let cvs_in: Vec<Commitment> = funds.iter().map(|f| f.cv).collect();
+    let cvs_out: Vec<Commitment> = outs.iter().map(|o| o.cv).collect();
+    assert!(balance_check(&cvs_in, &cvs_out, 5, &delta));
+    let mut tx: TransferTx = TransferTx {
+        cid,
+        root: ledger.root(),
+        inputs: Vec::with_capacity(MAX_IN),
+        outputs: Vec::with_capacity(sq_chain::MAX_OUT),
+        fee: 5,
+        delta_rcv: delta,
+    };
+    for (k, fund) in funds.iter().enumerate() {
+        tx.inputs.push(TxInput {
+            cv: fund.cv,
+            cm: fund.cm,
+            pk: in_addrs[k],
+            nullifier: nullifier(&in_keys[k]).expect("serial"),
+            amount: fund.amount,
+            path: paths[k].clone(),
+            proof: Vec::new(),
+        });
+    }
+    for out in &outs {
+        tx.outputs.push(TxOutput {
+            cv: out.cv,
+            cm: out.cm,
+            recipient: bob,
+            amount: out.amount,
+            proof: Vec::new(),
+        });
+    }
+    // Body must exceed the old 32 KiB panic threshold (pins the regression).
+    assert!(tx_body_bytes(&tx).len() > 32768);
+    let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
+    let ctx: Vec<u8> = build_ctx(&cid, &htx);
+    for (k, fund) in funds.iter().enumerate() {
+        let stmt: InputStatement = InputStatement {
+            cv: fund.cv,
+            cm: fund.cm,
+            pk: in_addrs[k],
+            nullifier: nullifier(&in_keys[k]).expect("serial"),
+            amount: fund.amount,
+        };
+        tx.inputs[k].proof = oracle
+            .prove_input(
+                &stmt,
+                &in_keys[k],
+                &InputRandomness {
+                    rcv: fund.rcv,
+                    bits: fund.bits,
+                    rhom: fund.rhom,
+                },
+                &ctx,
+            )
+            .expect("oracle input");
+    }
+    for (k, out) in outs.iter().enumerate() {
+        let stmt: OutputStatement = OutputStatement {
+            cv: out.cv,
+            cm: out.cm,
+            recipient: bob,
+            amount: out.amount,
+        };
+        tx.outputs[k].proof = oracle
+            .prove_output(
+                &stmt,
+                &OutputRandomness {
+                    rcv: out.rcv,
+                    bits: out.bits,
+                    rhom: out.rhom,
+                },
+                &ctx,
+            )
+            .expect("oracle output");
+    }
+    validate(&tx, &ledger, &Oracle).expect("max-shape tx validates");
+}
+
 #[test]
 fn ctx_construction_separates_chains() {
     // Pins the BINDING MECHANISM (ctx = cid ‖ proto ‖ htx): distinct cids

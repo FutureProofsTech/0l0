@@ -88,7 +88,7 @@ def cv_bytes(block, cv, counter, blen, flags):
 
 
 def blake3(data: bytes) -> bytes:
-    assert len(data) <= 32 * 1024
+    # No length cap (matches streaming Rust root; collapse loop carries).
     if len(data) <= 1024:
         return _single_chunk(data)
     n = (len(data) + 1023) // 1024
