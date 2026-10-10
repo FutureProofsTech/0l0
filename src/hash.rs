@@ -556,4 +556,22 @@ mod tests {
             assert_eq!(&out[..32], &hash(&input), "xof prefix == hash n={n}");
         }
     }
+    /// Streaming-root regression: large multi-chunk inputs hash
+    /// deterministically with no length cap (the old 32 KiB cap panicked
+    /// validators on valid 3+3 transfers). Truth comes from the `b3sum`
+    /// cross-check in `tests/kat_hash.rs`; this pins determinism plus
+    /// boundary separation at unit level (Miri-eligible: no I/O here).
+    #[test]
+    fn large_streaming_deterministic() {
+        use super::try_hash;
+        for n in [32769usize, 65536, 100_000] {
+            let a: std::vec::Vec<u8> = pattern(n);
+            let h1: [u8; 32] = try_hash(&a).expect("streams");
+            let h2: [u8; 32] = try_hash(&a).expect("streams");
+            assert_eq!(h1, h2, "deterministic n={n}");
+            let mut b: std::vec::Vec<u8> = a.clone();
+            b[n / 2] ^= 1;
+            assert_ne!(try_hash(&b).expect("streams"), h1, "sensitive n={n}");
+        }
+    }
 }

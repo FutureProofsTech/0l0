@@ -11,10 +11,10 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 128/128 green (dev; v4/v6 cutover 2026-10-10 — was
+- `cargo test`: 129/129 green (dev; v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5) incl. exhaustive packer sweep, 30,856-bitflip sweep,
   74,248-mixed-constrained sweep + O-RANGE tripwire —
-  lib 37 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  lib 42 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
   matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
@@ -57,7 +57,7 @@
   `timing` 3 (NWC value-independence, scan position-independence,
   prove-latency distribution).
 - `cargo audit`: exit 0, 0 vulnerabilities (1 crate — zero dependencies).
-- Miri full lib suite: 37/37 green on v3 code (3158 s), plus 35/35 on
+- Miri full lib suite: 37/37 green on v3 code (3158 s), targeted streaming-hash unit green (431 s, no UB/overflow/OOB in new recursion), plus 35/35 on
   v0.3.0 final, 33/33 (1789 s) and 29/29 (1401 s) on earlier snapshots.
   No UB in the 100% safe codebase under Miri's checks (expected —
   `forbid(unsafe_code)` — exhibited, not assumed).

@@ -14,6 +14,8 @@
   (fixed-seed XOF derivation and Kani-pinned arithmetic — unreachable,
   documented); prove path already propagates via `?`; parse paths
   covered by 9.3M fuzz runs + exhaustive sweeps.
+- `cargo doc` fixed (3 broken intra-doc links — not covered by CI);
+  large-input streaming unit test Miri-green (431 s).
 
 ## Unreleased — TAU=1 + reserved trim (BREAKING wires: R* v4, mixed v6)
 

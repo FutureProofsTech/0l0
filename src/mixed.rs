@@ -1100,7 +1100,7 @@ fn finish_mixed<const N: usize>(
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_in`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails
-///   [`SAMPLING_RETRIES`] attempts in any round.
+///   [`M_SAMPLING_RETRIES`] attempts in any round.
 /// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
 // 19 KB proof body frame: same `no_std` rationale as the container allows.
 #[allow(clippy::large_stack_arrays)]

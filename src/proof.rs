@@ -154,7 +154,7 @@ pub fn decode_u32(raw: &[u8]) -> Result<u32> {
 /// Pack 10 response polys into [`Z_PACKED_BYTES`] bytes (v3, 15-bit).
 ///
 /// Each coefficient must satisfy `|centered| ≤ RESP_BOUND`; values are
-/// stored offset-binary (`centered + PACK_OFFSET`) at [`PACK_BITS`] bits
+/// stored offset-binary (`centered + PACK_OFFSET`) at [`crate::params::PACK_BITS`] bits
 /// LSB-first, coeff-major. Exactly `640 × 15 = 9600` bits — no padding bits,
 /// so no reserved-bit ambiguity. Branchless over the coefficient values
 /// (prover-side secrets); out-of-range inputs fail closed.

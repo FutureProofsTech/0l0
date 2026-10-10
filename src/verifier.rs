@@ -108,7 +108,7 @@ fn verify_path(
 
 /// Verify a context-bound proof (Phase 1.7 entry point).
 ///
-/// See [`verify_path`]: `ctx` must equal the context the proof was made
+/// See `verify_path`: `ctx` must equal the context the proof was made
 /// for, byte for byte.
 ///
 /// # Errors
