@@ -74,7 +74,7 @@ let proof = prove(&a, &w, &y, t, &salt).expect("prove");
 verify(&a, &y, t, &proof).expect("verify");
 ```
 
-A full private transfer (Alice → Bob + change, fee, end-to-end proofs,
+A full private transfer (spend with change, fee, end-to-end proofs,
 validation) is worked in
 [`sq-chain/tests/real_prover.rs`](sq-chain/tests/real_prover.rs).
 
