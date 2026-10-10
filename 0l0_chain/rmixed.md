@@ -125,8 +125,12 @@ QROM/rewinding status: same as R* (quantified in the QROM analysis doc).
 ## O-RANGE — amount range unproven (OPEN, mainnet-blocker)
 
 `R_mixed` as built proves linear equations + shortness: every validated
-note opens to an amount ELEMENT with `‖a*‖∞ ≲ 2^26` (response bound +
-extraction slack), keys/linkages bound. It does NOT prove
+note opens to an amount ELEMENT with `|a*| < 2^27` centered. Why exact:
+for monomial `ab = [a,0,…]`, `(c⋆ab)[k] = ±a·c[k]`, so `‖c⋆ab‖∞ = |a|`;
+the cheater needs `ra` (`‖ra‖∞ ≤ 2^26`) with `z_a = ra + c⋆ab` inside
+`±(2^26−2^20)`, forcing `|a| ≤ M_MASK_A + M_RESP_A < 2^27` — negatives
+included. Response-level (verifier-enforced on every forgery attempt;
+extraction slack is irrelevant to the ceiling). Keys/linkages bound. It does NOT prove
 `0 ≤ a < 2^20`: `z_b` is bound-checked only (no verifier equation
 consumes the bits — exhibited by
 `tests/rmixed.rs::mixed_zb_unconstrained_range_gap`), the statement
@@ -144,9 +148,16 @@ adaptation is novel protocol design — sketched and rejected for v1
 (the scalar-challenge quadratic identity is vacuous without
 cross-binding; Stern-ternary needs ~200 rounds). Until O-RANGE closes,
 the consensus overflow theorem is UNSATISFIED and `sq-chain` consensus
-is prototype plumbing, NOT deployable. This section, the tripwire test,
-and `docs/extraction.md` §7 are the fence: if range ever closes, all
-three must be updated together.
+is prototype plumbing, NOT deployable. Measured forgery: `tools/forge_range.py` crafts a VALID input proof
+for amount 1,100,000 (above `MAX_AMOUNT`) by running the exact prover
+pipeline minus the relation asserts; `tests/forge_range.rs` feeds it to
+the real Rust verifier and asserts acceptance (6 s, deterministic).
+Bigger amounts need mask grinding (~1e7 tries at 60M, minutes in Rust);
+the `|a| < 2^27` ceiling is exact. Output-wire sweep: 58,120/58,120
+constrained mutants reject (`mixed_out_wire_exhaustive_bitflip_constrained`).
+This section, both tripwire tests, the forge gate, and
+`docs/extraction.md` §7 are the fence: if range ever closes, all must
+be updated together.
 
 ## Chain integration (`sq-chain/src/real.rs`, 2026-10-10)
 
@@ -166,4 +177,6 @@ three must be updated together.
   additionally pinned at the verifier level (`RejectedProof`).
 - `tests/real_prover.rs`: valid 100 → 70 + 25 + fee-5 transfer accepts;
   five negatives reject with the right errors; serialization roundtrip
-  preserves validation; wide randomness fails closed.
+  preserves validation; wide randomness fails closed; mismatched amount
+  labels refuse with `StatementMismatch` (the prover is the enforcement
+  point for label/commitment agreement).

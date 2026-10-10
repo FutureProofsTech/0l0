@@ -194,9 +194,9 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
 /// prover-side relation and the extractor's checklist. Consequences,
 /// all verified by this test's existence (byte 6145 = round-0 `z_b`
 /// start; these exact flips verify OK):
-/// - the proof does NOT establish `0 ≤ a < 2^20`, only `‖a*‖∞ ≲ 2^26`;
+/// - the proof does NOT establish `0 ≤ a < 2^20`, only `|a| < 2^27` centered;
 /// - a custom prover (reimplementing the documented deterministic
-///   blocks) can validate notes with true amounts up to ~2^26 under
+///   blocks) can validate notes with true amounts up to ~2^27 under
 ///   cosmetic labels — INFLATION once deployed (the chain overflow
 ///   theorem `(nin+nout)·MAX_AMOUNT < q` is UNSATISFIED);
 /// - honest APIs cannot mint (`check_relation` refuses `≥ 2^20` before
@@ -258,4 +258,47 @@ fn mixed_framing_reads_exactly_two_tau_slots() {
     }
     let p: MixedProofIn = proof.expect("high-word salt proves (deterministic scan)");
     verify_mixed_in(&a, &s, &p, None).expect("high-word-salt proof verifies");
+}
+
+/// Exhaustive single-bitflip sweep over the CONSTRAINED output-note wire.
+///
+/// Closes the input-only gap in the sweep coverage: every output proof
+/// byte EXCEPT the `z_b` region (round: `t1` 4608 B, then `z_b` 120 B at
+/// `[4609, 4729)`) must reject — 58,120 mutants. `z_b` is skipped for the
+/// same O-RANGE reason as the input sweep (bound-checked only); the input
+/// tripwire plus the forge exhibit carry the positive evidence for both
+/// sides (identical bound-only mechanism via `responses_ok_out`).
+#[test]
+fn mixed_out_wire_exhaustive_bitflip_constrained() {
+    use sq_pq::mixed::{MixedProofOut, MixedWitnessOut};
+    const ZB_OFF_OUT: usize = 4608;
+    const ZB_LEN: usize = 120;
+    let a: MixedMatsIn = mats_in();
+    let ao: MixedMatsOut = mats_out(&a);
+    let (_, s0): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
+    let (wo, so): (MixedWitnessOut, MixedStmtOut) = sample_mixed_out_for(&ao, &s0.pk, &[0xD2; 32]);
+    let (p, _): (MixedProofOut, [u8; 32]) = prove_mixed_out_ok(&ao, &wo, &so, 0xE2, None);
+    let raw: [u8; M_OUT_BYTES] = p.to_bytes();
+    let in_zb: fn(usize) -> bool = |i| (1 + ZB_OFF_OUT..1 + ZB_OFF_OUT + ZB_LEN).contains(&i);
+    let mut n: u32 = 0;
+    for i in 0..M_OUT_BYTES {
+        if in_zb(i) {
+            continue;
+        }
+        for b in 0..8u32 {
+            let mut tmp: [u8; M_OUT_BYTES] = raw;
+            tmp[i] ^= 1 << b;
+            let res: Result<(), Error> = MixedProofOut::from_slice(&tmp)
+                .map(|pp| verify_mixed_out(&ao, &so, &pp, None))
+                .and_then(|r| r);
+            assert!(res.is_err(), "output flip survived at {i}:{b}");
+            n += 1;
+        }
+    }
+    assert_eq!(
+        n,
+        u32::try_from(M_OUT_BYTES * 8 - TAU * ZB_LEN * 8).expect("fits"),
+        "sweep must cover every constrained output bit"
+    );
+    eprintln!("mixed-out constrained wire: {n}/{n} rejected");
 }

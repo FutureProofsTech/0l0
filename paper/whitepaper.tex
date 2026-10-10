@@ -177,7 +177,7 @@ shortness bounds. Non-linear properties (packing scalar, $R_{\mathrm{bin}}$
 binary-ness, $R_{\mathrm{mixed}}$ bit/consistency/range) are
 extractor-\emph{checked}, not soundness-anchored: acceptance does not entail
 them. In particular amount \emph{range} is open (O-RANGE): proofs establish
-an amount element bounded $\lesssim 2^{26}$, not $0 \le a < 2^{20}$ —
+an amount element with $|a| < 2^{27}$ centered (negatives included), not $0 \le a < 2^{20}$ —
 exhibited by surviving $z_b$ flips (tripwire test). Honest APIs cannot mint
 (pre-proof refusal); consensus is prototype plumbing, not deployable,
 until O-RANGE closes. Full analysis: \texttt{docs/extraction.md} \S7.

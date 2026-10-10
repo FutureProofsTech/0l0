@@ -368,6 +368,40 @@ fn real_negatives_reject_with_right_errors() {
     validate(&back, &ledger, &MixedVerifier).expect("roundtripped tx validates");
 }
 
+/// A mismatched amount label is refused at prove time with
+/// `StatementMismatch` (never a proof, never a panic): the statement
+/// says 70 but the openings commit 100. Labels are cosmetic to the
+/// verifier (O-RANGE), so the PROVER is the enforcement point for
+/// label/commitment agreement — pinned here.
+#[test]
+fn label_commitment_mismatch_refused() {
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("addr");
+    let note: Note = make_note(100, &alice_addr, 31);
+    let stmt: InputStatement = InputStatement {
+        cv: note.cv,
+        cm: note.cm,
+        pk: alice_addr,
+        nullifier: nullifier(&alice_key).expect("serial"),
+        amount: 70,
+    };
+    assert_eq!(
+        MixedProver.prove_input(
+            &stmt,
+            &alice_key,
+            &InputRandomness {
+                rcv: note.rcv,
+                bits: note.bits,
+                rhom: note.rhom,
+            },
+            b"ctx",
+        ),
+        Err(RealError::StatementMismatch)
+    );
+}
+
 #[test]
 fn wide_randomness_fails_closed_at_prove_time() {
     // Non-ternary commitment randomness has no `R_mixed` proof: the

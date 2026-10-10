@@ -56,7 +56,7 @@ Papers annotated as superseded snapshots.
   exhibited: `z_b` flips verify OK), the statement commits solely to
   the amount element, and bit↔element consistency is extractor-checked
   only. Proven property: linear equations + shortness (amount element
-  `≲ 2^26`). Consequence: a custom prover can validate ~2^26-scale
+  `|a| < 2^27` centered, negatives included). Consequence: a custom prover can validate ~2^27-scale
   amounts under cosmetic labels (inflation once deployed); honest APIs
   cannot mint (pre-proof refusal, pinned). Same open class covers
   `R_bin` binarity (short-not-binary as implemented) and packing
@@ -65,7 +65,11 @@ Papers annotated as superseded snapshots.
   Fence: `rmixed::mixed_zb_unconstrained_range_gap` tripwire (fails if
   range ever closes without updating it), `mixed_wire_exhaustive_
   bitflip_constrained` (150,664 non-`z_b` mutants all reject),
-  `real_prover::oversize_amount_refused`, `docs/extraction.md` §7,
+  `real_prover::oversize_amount_refused` + label-mismatch refusal,
+  output-wire sweep 58,120/58,120, measured 1.1M forgery exhibit
+  (`tools/forge_range.py` accepted by the real verifier,
+  `tests/forge_range.rs` tripwire), exact ceiling `|a| < 2^27` centered,
+  `docs/extraction.md` §7,
   `rmixed.md` O-RANGE section, `relation.md` §7 (consensus overflow
   theorem UNSATISFIED — prototype plumbing, NOT deployable).
 

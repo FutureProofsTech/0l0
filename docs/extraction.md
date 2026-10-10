@@ -99,7 +99,7 @@ any valid full witness exists. Status per property:
 | Packing `⟨w,w⟩ = t` | no (`u` scalar only) | NO (admitted §1; `biased_packing_scalars_still_verify` exhibits acceptance with false `u`) |
 | `R_bin` binarity | no (bound only) | NO — `R_bin` proves SHORT preimage; binary-ness is extractor-checked only |
 | `R_mixed` bit↔element consistency | no | NO (same class) |
-| `R_mixed` amount range `0 ≤ a < 2^20` | no (`z_b` bound-checked only; statement commits solely to the amount element) | NO — O-RANGE: proofs establish `‖a*‖∞ ≲ 2^26` only. Exhibited: `rmixed::mixed_zb_unconstrained_range_gap` (`z_b` flips verify OK). A custom prover can validate ~2^26-scale amounts under cosmetic labels (inflation once deployed); honest APIs cannot (`check_relation` refuses `≥ 2^20` pre-proof). |
+| `R_mixed` amount range `0 ≤ a < 2^20` | no (`z_b` bound-checked only; statement commits solely to the amount element) | NO — O-RANGE: proofs establish `|a*| < 2^27` centered only (response-level: `(c⋆ab)[k] = ±a·c[k]` for monomial `ab`, so `|a| ≤ M_MASK_A + M_RESP_A`; negatives included). Exhibited twice: `z_b` flips verify OK, and a hand-forged 60M-amount proof verifies (`tools/forge_range.py` + `tests/forge_range.rs`). A custom prover can validate ~2^27-scale amounts under cosmetic labels (inflation once deployed — `16·2^27 > q`, overflow reachable); honest APIs cannot (`check_relation` refuses `≥ 2^20` pre-proof). |
 
 A bound label or transcript absorb WITHOUT equation-use cannot fix this
 (vacuous — the `yrc` precedent works only because the link equation

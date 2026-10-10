@@ -94,7 +94,7 @@ validation) is worked in
 
 > [!WARNING]
 > **O-RANGE (open soundness item, mainnet-blocker):** amount *range* is not
-> proven at verify time (bounded `≲ 2²⁶`, not `< 2²⁰`). Fenced by tripwire
+> proven at verify time (`|a| < 2²⁷` centered — negatives included — not `0 ≤ a < 2²⁰`). Fenced by tripwire
 > test `mixed_zb_unconstrained_range_gap`; honest APIs refuse `≥ 2²⁰`;
 > full analysis in [`0l0_chain/rmixed.md`](0l0_chain/rmixed.md) and
 > [`docs/extraction.md`](docs/extraction.md) §7. Consensus is prototype
