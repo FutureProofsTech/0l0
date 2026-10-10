@@ -309,6 +309,113 @@ def expand_matrix(seed: bytes):
     return A
 
 
+def sample_binary(A, seed: bytes):
+    stream = xof(seed, 0x77, 1024)
+    b, pos = [], 0
+    for _ in range(MCOLS):
+        p = []
+        for _ in range(D):
+            p.append(stream[pos] % 2)
+            pos += 1
+        b.append(p)
+    return b, matvec(A, b)
+
+
+def check_relation_bin(A, b, y) -> bool:
+    if matvec(A, b) != y:
+        return False
+    for p in b:
+        for c in p:
+            v = centered(c)
+            if v < -1 or v > 1:
+                return False
+    neg2 = sum(v * (v - 1) for p in b for v in (centered(c) for c in p))
+    if neg2 != 0:
+        return False
+    return sum(centered(c) ** 2 for p in b for c in p) <= B_NORM * B_NORM
+
+
+def bin_challenge(A, y, salt: bytes, j: int, t1, u, ctx=None) -> bytes:
+    tr = T(b"sq-pq/v0.3/R*-bin-ctx" if ctx is not None else b"sq-pq/v0.3/R*-bin")
+    pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
+        + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
+        + RESP.to_bytes(4, "little") + bytes([TAU, PROOF_VERSION]) + b"\x00" * 6
+    tr.absorb(b"params", pbytes)
+    tr.absorb(b"rel", b"R-bin")
+    tr.absorb(b"A", blake3(flat_mat(A)))
+    tr.absorb(b"y", flat_polys(y))
+    if ctx is not None:
+        tr.absorb(b"ctx", ctx)
+    tr.absorb(b"salt", salt)
+    tr.absorb(b"round", bytes([j]))
+    tr.absorb(b"t1", flat_polys(t1))
+    tr.absorb(b"u", struct.pack("<I", u))
+    return tr.chal(0x50)
+
+
+def prove_bin(A, b, y, salt: bytes, ctx=None) -> bytes:
+    assert len(salt) == 32
+    assert check_relation_bin(A, b, y)
+    body = bytearray(PROOF_BYTES - 1)
+    uvs = []
+    for j in range(TAU):
+        for attempt in range(RETRIES):
+            seed = blake3(salt + bytes([j, attempt]))
+            r = sample_mask(seed)
+            t1 = matvec(A, r)
+            u = inner(r, r)
+            c = expand_chal(bin_challenge(A, y, salt, j, t1, u, ctx))
+            cw = [pmul_nwc(c, p) for p in b]
+            z = [padd(rp, cp) for rp, cp in zip(r, cw)]
+            v = 0
+            if all(abs(centered(x)) <= RESP for p in z for x in p):
+                break
+        else:
+            raise RuntimeError("sampling exhausted")
+        off = j * ROUND_N
+        body[off:off + COMMIT_N] = flat_polys(t1)
+        body[off + COMMIT_N:off + ROUND_N] = pack_z(z)
+        uvs += [u, v]
+    for i, v in enumerate(uvs):
+        body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
+    body[CHAL_BASE:CHAL_BASE + 32] = salt
+    return bytes([PROOF_VERSION]) + bytes(body)
+
+
+def verify_bin(A, y, proof: bytes, ctx=None) -> bool:
+    if len(proof) != PROOF_BYTES or proof[0] != PROOF_VERSION:
+        return False
+    body = proof[1:]
+    if any(body[PACK_BASE + 16:CHAL_BASE]) or any(body[CHAL_BASE + 32:]):
+        return False
+    if any(body[PACK_BASE + 4:PACK_BASE + 8]) or any(body[PACK_BASE + 12:PACK_BASE + 16]):
+        return False
+    salt = body[CHAL_BASE:CHAL_BASE + 32]
+    for i in range(2 * TAU):
+        if struct.unpack("<I", body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4])[0] >= Q:
+            return False
+    for j in range(TAU):
+        base = j * ROUND_N
+        t1 = [list(struct.unpack("<64I", body[base + r * 256:base + (r + 1) * 256]))
+              for r in range(NROWS)]
+        if any(c >= Q for p in t1 for c in p):
+            return False
+        zb = base + COMMIT_N
+        z = unpack_z(bytes(body[zb:zb + Z_N]))
+        u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
+        c = expand_chal(bin_challenge(A, y, salt, j, t1, u, ctx))
+        for r in range(NROWS):
+            lhs = [0] * D
+            for arow, zp in zip(A[r], z):
+                lhs = padd(lhs, pmul_nwc(arow, zp))
+            rhs = padd(t1[r], pmul_nwc(c, y[r]))
+            if lhs != rhs:
+                return False
+        if any(abs(centered(x)) > RESP for p in z for x in p):
+            return False
+    return True
+
+
 def sample_witness(A, seed: bytes):
     stream = xof(seed, 0x77, 1024)
     w, pos = [], 0

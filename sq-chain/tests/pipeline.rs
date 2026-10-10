@@ -1,0 +1,523 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 0l0 contributors. See LICENSE (in sq-pq).
+
+//! Full transfer-pipeline tests with a TESTS-ONLY oracle prover.
+//!
+//! The oracle serializes opening bundles as "proof" bytes and verifies by
+//! recomputation against the statements — it checks the VALIDATOR PIPELINE
+//! (shape, membership, freshness, statement wiring, balance), NOT privacy:
+//! bundles carry secrets in clear and MUST NEVER ship. The real `R_mixed`
+//! prover/verifier will implement the same `TransferProver`/
+//! `TransferVerifier` traits without changing consensus code.
+
+#![allow(clippy::missing_panics_doc)]
+
+use sq_chain::commitments::{balance_check, commit_note, commit_value, decompose_amount};
+use sq_chain::keys::{address_of, Address, SpendKey};
+use sq_chain::merkle::{note_leaf, verify_path, MerkleTree};
+use sq_chain::nullifier::{nullifier, serial_id, Serial, SerialId};
+use sq_chain::proof::{
+    InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
+    TransferVerifier,
+};
+use sq_chain::tx::{
+    build_ctx, tx_body_bytes, tx_body_hash, validate, LedgerView, TransferTx, TxInput, TxOutput,
+    ValidationError,
+};
+use sq_chain::wallet::Wallet;
+use sq_chain::{MAX_AMOUNT, MAX_IN};
+use sq_pq::commit::Commitment;
+use sq_pq::ring::{Poly, NCOEFFS};
+
+fn test_rand(tag: u8) -> [Poly; 10] {
+    let mut stream: [u8; 512] = [0; 512];
+    sq_pq::hash::xof_into(&[tag; 32], 0x6D, &mut stream).expect("stream");
+    let s: i64 = 13000;
+    let mut out: [Poly; 10] = [[0; NCOEFFS]; 10];
+    for poly in &mut out {
+        for (k, c) in poly.iter_mut().enumerate() {
+            let v: i64 = i64::from(stream[(k * 7) % 512]) % (2 * s + 1) - s;
+            *c = if v < 0 {
+                sq_pq::params::Q - u32::try_from(-v).expect("bounded")
+            } else {
+                u32::try_from(v).expect("bounded")
+            };
+        }
+    }
+    out
+}
+
+fn flat_cm(cm: &Commitment) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    for poly in cm {
+        for c in poly {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    v
+}
+
+// ---------------------------------------------------------------- oracle
+
+#[derive(Debug)]
+struct OracleError;
+
+#[derive(Debug, Default)]
+struct Oracle;
+
+fn put_polys(v: &mut Vec<u8>, ps: &[Poly]) {
+    for poly in ps {
+        for c in poly {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+}
+
+impl TransferProver for Oracle {
+    type Error = OracleError;
+    fn prove_input(
+        &self,
+        stmt: &InputStatement,
+        sk: &SpendKey,
+        r: &InputRandomness,
+        _ctx: &[u8],
+    ) -> Result<Vec<u8>, OracleError> {
+        // Oracle bundle (TESTS ONLY — secrets in clear, see module docs).
+        let pk: Address = address_of(sk).map_err(|_| OracleError)?;
+        let n: Serial = nullifier(sk).map_err(|_| OracleError)?;
+        assert_eq!(
+            commit_value(stmt.amount, &r.rcv).map_err(|_| OracleError)?,
+            stmt.cv
+        );
+        assert_eq!(
+            commit_note(stmt.amount, &pk, &r.rhom).map_err(|_| OracleError)?,
+            stmt.cm
+        );
+        assert_eq!(n, stmt.nullifier);
+        assert_eq!(
+            decompose_amount(stmt.amount).map_err(|_| OracleError)?,
+            r.bits
+        );
+        let mut v: Vec<u8> = vec![0x0B];
+        v.extend_from_slice(&stmt.amount.to_le_bytes());
+        put_polys(&mut v, &r.rcv);
+        for b in &r.bits {
+            v.extend_from_slice(&b.to_le_bytes());
+        }
+        put_polys(&mut v, &r.rhom);
+        put_polys(&mut v, &sk.0);
+        Ok(v)
+    }
+    fn prove_output(
+        &self,
+        stmt: &OutputStatement,
+        r: &OutputRandomness,
+        _ctx: &[u8],
+    ) -> Result<Vec<u8>, OracleError> {
+        assert_eq!(
+            commit_value(stmt.amount, &r.rcv).map_err(|_| OracleError)?,
+            stmt.cv
+        );
+        assert_eq!(
+            commit_note(stmt.amount, &stmt.recipient, &r.rhom).map_err(|_| OracleError)?,
+            stmt.cm
+        );
+        assert_eq!(
+            decompose_amount(stmt.amount).map_err(|_| OracleError)?,
+            r.bits
+        );
+        let mut v: Vec<u8> = vec![0x0C];
+        v.extend_from_slice(&stmt.amount.to_le_bytes());
+        put_polys(&mut v, &r.rcv);
+        for b in &r.bits {
+            v.extend_from_slice(&b.to_le_bytes());
+        }
+        put_polys(&mut v, &r.rhom);
+        Ok(v)
+    }
+}
+
+fn read_u32(raw: &[u8], pos: &mut usize) -> Result<u32, OracleError> {
+    if *pos + 4 > raw.len() {
+        return Err(OracleError);
+    }
+    let mut b: [u8; 4] = [0; 4];
+    b.copy_from_slice(&raw[*pos..*pos + 4]);
+    *pos += 4;
+    Ok(u32::from_le_bytes(b))
+}
+
+fn read_polys<const N: usize>(raw: &[u8], pos: &mut usize) -> Result<[Poly; N], OracleError> {
+    let mut out: [Poly; N] = [[0; NCOEFFS]; N];
+    for poly in &mut out {
+        for c in poly.iter_mut() {
+            if *pos + 4 > raw.len() {
+                return Err(OracleError);
+            }
+            let mut b: [u8; 4] = [0; 4];
+            b.copy_from_slice(&raw[*pos..*pos + 4]);
+            *pos += 4;
+            *c = u32::from_le_bytes(b);
+        }
+    }
+    Ok(out)
+}
+
+fn read_bits(raw: &[u8], pos: &mut usize) -> Result<[u32; 64], OracleError> {
+    let mut out: [u32; 64] = [0; 64];
+    for b in &mut out {
+        *b = read_u32(raw, pos)?;
+    }
+    Ok(out)
+}
+
+impl TransferVerifier for Oracle {
+    type Error = OracleError;
+    fn verify_input(
+        &self,
+        stmt: &InputStatement,
+        proof: &[u8],
+        _ctx: &[u8],
+    ) -> Result<(), OracleError> {
+        let mut pos: usize = 0;
+        if proof.first() != Some(&0x0B) {
+            return Err(OracleError);
+        }
+        pos += 1;
+        let a: u32 = read_u32(proof, &mut pos)?;
+        if a != stmt.amount || a >= MAX_AMOUNT {
+            return Err(OracleError);
+        }
+        let rcv: [Poly; 10] = read_polys(proof, &mut pos)?;
+        let bits: [u32; 64] = read_bits(proof, &mut pos)?;
+        let rhom: [Poly; 10] = read_polys(proof, &mut pos)?;
+        let skraw: [Poly; 4] = read_polys(proof, &mut pos)?;
+        if pos != proof.len() {
+            return Err(OracleError);
+        }
+        if decompose_amount(a).map_err(|_| OracleError)? != bits {
+            return Err(OracleError);
+        }
+        let sk: SpendKey = SpendKey(skraw);
+        let pk: Address = address_of(&sk).map_err(|_| OracleError)?;
+        if commit_value(a, &rcv).map_err(|_| OracleError)? != stmt.cv {
+            return Err(OracleError);
+        }
+        if commit_note(a, &pk, &rhom).map_err(|_| OracleError)? != stmt.cm {
+            return Err(OracleError);
+        }
+        if nullifier(&sk).map_err(|_| OracleError)? != stmt.nullifier {
+            return Err(OracleError);
+        }
+        Ok(())
+    }
+    fn verify_output(
+        &self,
+        stmt: &OutputStatement,
+        proof: &[u8],
+        _ctx: &[u8],
+    ) -> Result<(), OracleError> {
+        let mut pos: usize = 0;
+        if proof.first() != Some(&0x0C) {
+            return Err(OracleError);
+        }
+        pos += 1;
+        let a: u32 = read_u32(proof, &mut pos)?;
+        if a != stmt.amount || a >= MAX_AMOUNT {
+            return Err(OracleError);
+        }
+        let rcv: [Poly; 10] = read_polys(proof, &mut pos)?;
+        let bits: [u32; 64] = read_bits(proof, &mut pos)?;
+        let rhom: [Poly; 10] = read_polys(proof, &mut pos)?;
+        if pos != proof.len() {
+            return Err(OracleError);
+        }
+        if decompose_amount(a).map_err(|_| OracleError)? != bits {
+            return Err(OracleError);
+        }
+        if commit_value(a, &rcv).map_err(|_| OracleError)? != stmt.cv {
+            return Err(OracleError);
+        }
+        if commit_note(a, &stmt.recipient, &rhom).map_err(|_| OracleError)? != stmt.cm {
+            return Err(OracleError);
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- ledger
+
+#[derive(Default)]
+struct TestLedger {
+    tree: MerkleTree,
+    spent: std::collections::HashSet<SerialId>,
+}
+
+impl LedgerView for TestLedger {
+    fn root(&self) -> [u8; 32] {
+        self.tree.root()
+    }
+    fn contains_serial(&self, id: &SerialId) -> bool {
+        self.spent.contains(id)
+    }
+}
+
+// ---------------------------------------------------------------- scenario
+
+struct Note {
+    amount: u32,
+    rcv: [Poly; 10],
+    bits: [u32; 64],
+    rhom: [Poly; 10],
+    cv: Commitment,
+    cm: Commitment,
+}
+
+fn make_note(amount: u32, pk: &Address, tag: u8) -> Note {
+    let rcv: [Poly; 10] = test_rand(tag);
+    let rhom: [Poly; 10] = test_rand(tag + 100);
+    let bits: [u32; 64] = decompose_amount(amount).expect("valid amount");
+    let cv: Commitment = commit_value(amount, &rcv).expect("cv");
+    let cm: Commitment = commit_note(amount, pk, &rhom).expect("cm");
+    Note {
+        amount,
+        rcv,
+        bits,
+        rhom,
+        cv,
+        cm,
+    }
+}
+
+struct Funded {
+    wallet: Wallet,
+    alice_key: SpendKey,
+    alice_addr: Address,
+    bob_addr: Address,
+    fund: Note,
+    fund_path: sq_chain::merkle::MerklePath,
+    ledger: TestLedger,
+}
+
+fn setup_funded() -> Funded {
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let bob_idx: usize = wallet.receive(&[0xB0; 32]);
+    let bob_addr: Address = wallet.address(bob_idx).expect("bob");
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("alice addr");
+
+    // Fund Alice with a 100-note (genesis-style: tree starts with it).
+    let fund: Note = make_note(100, &alice_addr, 11);
+    let mut ledger: TestLedger = TestLedger::default();
+    let fund_idx: u64 = ledger
+        .tree
+        .insert(note_leaf(&flat_cm(&fund.cm)))
+        .expect("insert");
+    let fund_path = ledger.tree.path(fund_idx).expect("path");
+    assert!(verify_path(
+        &note_leaf(&flat_cm(&fund.cm)),
+        &fund_path,
+        &ledger.root()
+    ));
+    Funded {
+        wallet,
+        alice_key,
+        alice_addr,
+        bob_addr,
+        fund,
+        fund_path,
+        ledger,
+    }
+}
+
+/// Δrcv = `base − Σ rest` over `R_q` (balance opening for the tx).
+fn diff_rand(base: &[Poly; 10], rest: &[&[Poly; 10]]) -> [Poly; 10] {
+    let q: u32 = sq_pq::params::Q;
+    let mut delta: [Poly; 10] = *base;
+    for src in rest {
+        for (dst, s2) in delta.iter_mut().zip(src.iter()) {
+            for (x, y) in dst.iter_mut().zip(s2.iter()) {
+                *x = (*x + q - *y) % q;
+            }
+        }
+    }
+    delta
+}
+
+fn build_valid_tx() -> (TransferTx, TestLedger, Wallet) {
+    let Funded {
+        wallet,
+        alice_key,
+        alice_addr,
+        bob_addr,
+        fund,
+        fund_path,
+        ledger,
+    } = setup_funded();
+
+    // Alice spends 100 → Bob 70 + change 25 + fee 5.
+    let out1: Note = make_note(70, &bob_addr, 21);
+    let out2: Note = make_note(25, &alice_addr, 22);
+    let oracle: Oracle = Oracle;
+    let cid: [u8; 32] = [0xC0; 32];
+    let delta = diff_rand(&fund.rcv, &[&out1.rcv, &out2.rcv]);
+    assert!(balance_check(&[fund.cv], &[out1.cv, out2.cv], 5, &delta));
+
+    let in_stmt: InputStatement = InputStatement {
+        cv: fund.cv,
+        cm: fund.cm,
+        nullifier: nullifier(&alice_key).expect("serial"),
+        amount: fund.amount,
+    };
+    let in_rand: InputRandomness = InputRandomness {
+        rcv: fund.rcv,
+        bits: fund.bits,
+        rhom: fund.rhom,
+    };
+    let o1_stmt: OutputStatement = OutputStatement {
+        cv: out1.cv,
+        cm: out1.cm,
+        recipient: bob_addr,
+        amount: out1.amount,
+    };
+    let o2_stmt: OutputStatement = OutputStatement {
+        cv: out2.cv,
+        cm: out2.cm,
+        recipient: alice_addr,
+        amount: out2.amount,
+    };
+    // ctx needs htx needs body needs proofs — two-pass assembly: proofs
+    // first with provisional ctx, then final ctx, re-prove (oracle is
+    // deterministic; real provers re-run with final ctx — same flow).
+    let mut tx: TransferTx = TransferTx {
+        cid,
+        root: ledger.root(),
+        inputs: vec![TxInput {
+            cv: fund.cv,
+            cm: fund.cm,
+            nullifier: in_stmt.nullifier,
+            amount: fund.amount,
+            path: fund_path,
+            proof: Vec::new(),
+        }],
+        outputs: vec![
+            TxOutput {
+                cv: out1.cv,
+                cm: out1.cm,
+                recipient: bob_addr,
+                amount: out1.amount,
+                proof: Vec::new(),
+            },
+            TxOutput {
+                cv: out2.cv,
+                cm: out2.cm,
+                recipient: alice_addr,
+                amount: out2.amount,
+                proof: Vec::new(),
+            },
+        ],
+        fee: 5,
+        delta_rcv: delta,
+    };
+    let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
+    let ctx: Vec<u8> = build_ctx(&cid, &htx);
+    tx.inputs[0].proof = oracle
+        .prove_input(&in_stmt, &alice_key, &in_rand, &ctx)
+        .expect("oracle input");
+    tx.outputs[0].proof = oracle
+        .prove_output(
+            &o1_stmt,
+            &OutputRandomness {
+                rcv: out1.rcv,
+                bits: out1.bits,
+                rhom: out1.rhom,
+            },
+            &ctx,
+        )
+        .expect("oracle o1");
+    tx.outputs[1].proof = oracle
+        .prove_output(
+            &o2_stmt,
+            &OutputRandomness {
+                rcv: out2.rcv,
+                bits: out2.bits,
+                rhom: out2.rhom,
+            },
+            &ctx,
+        )
+        .expect("oracle o2");
+    (tx, ledger, wallet)
+}
+
+#[test]
+fn valid_transfer_accepts() {
+    let (tx, ledger, _): (TransferTx, TestLedger, Wallet) = build_valid_tx();
+    validate(&tx, &ledger, &Oracle).expect("valid tx validates");
+    assert!(tx.inputs.len() <= MAX_IN);
+}
+
+#[test]
+fn negatives_reject_with_right_errors() {
+    let (mut tx, ledger, _): (TransferTx, TestLedger, Wallet) = build_valid_tx();
+    // Tampered amount (statement/proof mismatch).
+    let mut t1: TransferTx = tx.clone();
+    t1.inputs[0].amount = 101;
+    assert_eq!(
+        validate(&t1, &ledger, &Oracle),
+        Err(ValidationError::BadInputProof)
+    );
+    // Double spend.
+    let mut spent_ledger: TestLedger = TestLedger {
+        tree: ledger.tree.clone(),
+        ..TestLedger::default()
+    };
+    spent_ledger
+        .spent
+        .insert(serial_id(&tx.inputs[0].nullifier));
+    assert_eq!(
+        validate(&tx, &spent_ledger, &Oracle),
+        Err(ValidationError::DoubleSpend)
+    );
+    // Bad membership path.
+    let mut t3: TransferTx = tx.clone();
+    t3.inputs[0].path.siblings[0][0] ^= 1;
+    assert_eq!(
+        validate(&t3, &ledger, &Oracle),
+        Err(ValidationError::BadMembership)
+    );
+    // Wrong fee breaks balance.
+    let mut t4: TransferTx = tx.clone();
+    t4.fee = 6;
+    assert_eq!(
+        validate(&t4, &ledger, &Oracle),
+        Err(ValidationError::Imbalance)
+    );
+    // Stale root.
+    let mut t5: TransferTx = tx.clone();
+    t5.root = [9; 32];
+    assert_eq!(
+        validate(&t5, &ledger, &Oracle),
+        Err(ValidationError::StaleRoot)
+    );
+    // Empty inputs.
+    tx.inputs.clear();
+    assert_eq!(
+        validate(&tx, &ledger, &Oracle),
+        Err(ValidationError::BadShape)
+    );
+}
+
+#[test]
+fn ctx_construction_separates_chains() {
+    // Pins the BINDING MECHANISM (ctx = cid ‖ proto ‖ htx): distinct cids
+    // give distinct contexts, which real verifiers enforce. The oracle
+    // ignores ctx by design (documented limitation — this test does NOT
+    // show replay protection, only that the mechanism inputs differ).
+    let (tx, _, _): (TransferTx, TestLedger, Wallet) = build_valid_tx();
+    let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
+    let c1: Vec<u8> = build_ctx(&[0xC0; 32], &htx);
+    let c2: Vec<u8> = build_ctx(&[0xC1; 32], &htx);
+    assert_ne!(c1, c2);
+    assert_eq!(c1.len(), 68);
+}

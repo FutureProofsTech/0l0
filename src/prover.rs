@@ -43,6 +43,48 @@ pub const fn centered(c: u32) -> i64 {
     (c as i64) - m * (Q as i64)
 }
 
+/// Check `R_bin(a, b, y)`: `A·b = y` with binary `b` (all coefficients
+/// `0`/`1`) — the range-gadget relation for `0l0_chain` (see the `R_bin`
+/// section in `0l0_chain/gadgets.md`).
+///
+/// Ternary bound + the integer equation `Σ(b_i² − b_i) = 0` forces bit-ness:
+/// each term is `2` for `−1` and `0` otherwise, and the sum (`≤ 1280 < q`)
+/// vanishes iff no `−1` occurs. Same rewind-extraction architecture as
+/// `R*` (the extractor checks all three claims on recovered material).
+#[must_use]
+pub fn check_relation_bin(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment) -> bool {
+    // Linear part (fast path).
+    let got: Commitment = commit(a, b);
+    if got != *y {
+        return false;
+    }
+    // Ternary gate first (bounds every coefficient before squaring).
+    for poly in b {
+        for c in poly {
+            let v: i64 = centered(*c);
+            if !(-1..=1).contains(&v) {
+                return false;
+            }
+        }
+    }
+    // Binary equation over integers: Σ(b²−b) = 2·N_{−1} ≤ 2·640 < q,
+    // so exact zero (no modular wrap possible) means bit-ness.
+    let mut neg2: u64 = 0;
+    let mut sum_sq: u64 = 0;
+    for poly in b {
+        for c in poly {
+            let v: i64 = centered(*c);
+            neg2 += (v * (v - 1)) as u64;
+            sum_sq += (v * v) as u64;
+        }
+    }
+    if neg2 != 0 {
+        return false;
+    }
+    let b2: u64 = u64::from(B_NORM) * u64::from(B_NORM);
+    sum_sq <= b2
+}
+
 /// Check `R*(a, w, y, t)`: `A·w = y`, `‖w‖_∞ ≤ BETA`, `‖w‖_2 ≤ B_NORM`,
 /// and `⟨w,w⟩ = t (mod Q)` over centered representatives.
 ///
@@ -120,6 +162,7 @@ pub fn prove(
             round: j,
             u_bias: 0,
             ctx: None,
+            bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1, &z)?;
@@ -180,6 +223,8 @@ struct RoundInputs<'a> {
     round: usize,
     u_bias: u32,
     ctx: Option<&'a [u8]>,
+    /// `R_bin` path (binary relation, no `t`): uses [`round_challenge_bin`].
+    bin: bool,
 }
 
 /// One round: mask → commit → challenge → respond (with rejection retries).
@@ -209,9 +254,13 @@ fn prove_round(
         let r: [Poly; M_COLS] = sample_mask(&seed)?;
         let t1: Commitment = commit_precomputed(antt, &r);
         let u: u32 = inner_prod(&r, &r).wrapping_add(inp.u_bias);
-        let c_seed: [u8; 32] = match inp.ctx {
-            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)?,
-            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)?,
+        let c_seed: [u8; 32] = if inp.bin {
+            round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1, u, inp.ctx)?
+        } else {
+            match inp.ctx {
+                Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)?,
+                None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)?,
+            }
         };
         let c: Poly = expand_challenge(&c_seed);
         // `cw = c⋆w`, `z = r + cw`, `v = ⟨r,cw⟩`.
@@ -275,6 +324,7 @@ pub(crate) fn prove_with_u_bias(
             round: j,
             u_bias: bias,
             ctx: None,
+            bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1, &z)?;
@@ -551,7 +601,56 @@ pub(crate) fn round_challenge_ctx(
     tr.challenge32(TAG_PROJ)
 }
 
-/// Hedged mask base (Phase 1.6): `H(flatten(w) ‖ salt ‖ entropy)`.
+/// Round challenge, `R_bin` path (binary relation, no `t`).
+///
+/// Own domains (`sq-pq/v0.3/R*-bin`, `.../R*-bin-ctx` with `ctx` absorbed):
+/// `R_bin` proofs never verify under any `R*` entry point or vice versa.
+/// Absorbs the params block, `A`, `y`, optional `ctx`, `salt`, `round`,
+/// `t1`, `u`, plus the relation label `R-bin` (defense in depth alongside
+/// the domain). There is no `t`: the binary equation has no free scalar.
+///
+/// # Errors
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub(crate) fn round_challenge_bin(
+    pubs: &Publics,
+    salt: &[u8; 32],
+    round: usize,
+    t1: &Commitment,
+    u: u32,
+    ctx: Option<&[u8]>,
+) -> Result<[u8; 32]> {
+    let mut tr: Transcript = Transcript::new(match ctx {
+        Some(_) => b"sq-pq/v0.3/R*-bin-ctx",
+        None => b"sq-pq/v0.3/R*-bin",
+    });
+    let mut pbytes: [u8; 32] = [0; 32];
+    pbytes[0..8].copy_from_slice(&(crate::params::D as u64).to_le_bytes());
+    pbytes[8..12].copy_from_slice(&Q.to_le_bytes());
+    pbytes[12..16].copy_from_slice(&BETA.to_le_bytes());
+    pbytes[16..20].copy_from_slice(&B_NORM.to_le_bytes());
+    pbytes[20..24].copy_from_slice(&RESP_BOUND.to_le_bytes());
+    pbytes[24] = TAU as u8;
+    pbytes[25] = crate::params::PROOF_VERSION;
+    tr.absorb(b"params", &pbytes)?;
+    tr.absorb(b"rel", b"R-bin")?;
+    tr.absorb(b"A", &pubs.a_digest)?;
+    tr.absorb(b"y", &pubs.ybytes)?;
+    if let Some(c) = ctx {
+        tr.absorb(b"ctx", c)?;
+    }
+    tr.absorb(b"salt", salt)?;
+    tr.absorb(b"round", &[round as u8])?;
+    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
+    for (r, poly) in t1.iter().enumerate() {
+        for (k, coeff) in poly.iter().enumerate() {
+            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
+                .copy_from_slice(&coeff.to_le_bytes());
+        }
+    }
+    tr.absorb(b"t1", &t1bytes)?;
+    tr.absorb(b"u", &u.to_le_bytes())?;
+    tr.challenge32(TAG_PROJ)
+}
 ///
 /// Mask randomness derives from `XOF(witness ‖ salt ‖ OS randomness)` per
 /// the plan: a caller salt mistake alone no longer fixes the masks. The
@@ -561,6 +660,7 @@ pub(crate) fn round_challenge_ctx(
 /// [`crate::verifier::verify`]. `entropy` SHOULD be 32 fresh OS bytes per
 /// proof; all-zero entropy degrades to witness+salt hedging (documented,
 /// still strictly better than salt-only determinism).
+/// Hedged mask base (Phase 1.6): `H(flatten(w) ‖ salt ‖ entropy)`.
 fn hedge_digest(w: &[Poly; M_COLS], salt: &[u8; 32], entropy: &[u8; 32]) -> [u8; 32] {
     let mut input: [u8; M_COLS * NCOEFFS * 4 + 64] = [0; M_COLS * NCOEFFS * 4 + 64];
     for (c, poly) in w.iter().enumerate() {
@@ -609,6 +709,7 @@ fn prove_path(
             round: j,
             u_bias: 0,
             ctx,
+            bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1, &z)?;
@@ -694,6 +795,89 @@ pub fn prove_ctx_hedged(
     )
 }
 
+/// Shared body of the `R_bin` provers (binary relation for `0l0_chain`
+/// range gadgets; same wire format, dedicated challenge domains).
+fn prove_bin_path(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    salt: &[u8; 32],
+    ctx: Option<&[u8]>,
+) -> Result<Proof> {
+    if !check_relation_bin(a, b, y) {
+        return Err(Error::UnsatisfiedRelation);
+    }
+    if let Some(c) = ctx {
+        if c.len() > 2048 {
+            return Err(Error::TranscriptError);
+        }
+    }
+    let pubs: Publics = digest_publics(a, y);
+    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
+    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
+    for j in 0..TAU {
+        let inp: RoundInputs<'_> = RoundInputs {
+            w: b,
+            pubs: &pubs,
+            t: 0,
+            mask_base: salt,
+            salt,
+            round: j,
+            u_bias: 0,
+            ctx,
+            bin: true,
+        };
+        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
+        store_round(&mut body, j, &t1, &z)?;
+        uvs[2 * j] = u;
+        uvs[2 * j + 1] = v;
+    }
+    finish_proof(&mut body, &uvs, salt);
+    Ok(Proof {
+        version: PROOF_VERSION,
+        body,
+    })
+}
+
+/// Prove knowledge of a binary witness for `(a, y)` (`R_bin`: `A·b = y`
+/// with all coefficients `0`/`1`).
+///
+/// Same response machinery and wire format as [`prove`], dedicated
+/// challenge domain (`R*-bin`): proofs never verify under any `R*` entry
+/// point or vice versa. Range-gadget relation for `0l0_chain`.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`
+///   (in particular any `−1` coefficient fails the binary equation).
+/// * [`Error::SamplingExhausted`] if rejection sampling fails
+///   [`SAMPLING_RETRIES`] attempts in any round.
+pub fn prove_bin(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    salt: &[u8; 32],
+) -> Result<Proof> {
+    prove_bin_path(a, b, y, salt, None)
+}
+
+/// Context-bound `R_bin` prover. Verifies under
+/// [`crate::verifier::verify_bin_ctx`] with the same `ctx`.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn prove_bin_ctx(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    salt: &[u8; 32],
+    ctx: &[u8],
+) -> Result<Proof> {
+    prove_bin_path(a, b, y, salt, Some(ctx))
+}
+
 /// Deterministic ternary witness sampler for tests/benches.
 ///
 /// Coefficients from `XOF(seed) mod 3` → `{0, 1, Q-1}`; `y = commit(a, w)`,
@@ -721,6 +905,30 @@ pub fn sample_witness_for(a: &MatrixA, seed: &[u8; 32]) -> ([Poly; M_COLS], Comm
     let y: Commitment = commit(a, &w);
     let t: u32 = inner_prod(&w, &w);
     (w, y, t)
+}
+
+/// Deterministic binary witness sampler for `R_bin` tests.
+///
+/// Coefficients from `XOF(seed) mod 2` → `{0, 1}`; `y = commit(a, b)`.
+/// Bit-ness holds by construction (`check_relation_bin` must accept).
+///
+/// # Panics
+/// Panics if the fixed 1024-byte XOF stream fails (unreachable: under the
+/// 2048-byte cap by construction).
+#[must_use]
+pub fn sample_binary_for(a: &MatrixA, seed: &[u8; 32]) -> ([Poly; M_COLS], Commitment) {
+    let mut stream: [u8; 1024] = [0; 1024];
+    xof_into(seed, TAG_WITNESS, &mut stream).expect("fixed 1024B stream");
+    let mut b: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    let mut pos: usize = 0;
+    for poly in &mut b {
+        for c in poly.iter_mut() {
+            *c = u32::from(stream[pos % stream.len()] % 2);
+            pos += 1;
+        }
+    }
+    let y: Commitment = commit(a, &b);
+    (b, y)
 }
 
 #[cfg(test)]

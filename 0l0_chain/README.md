@@ -14,6 +14,8 @@ before Phase 1 parameter estimation for chain use). Reading order:
 3. `consensus.md` — constants, ctx format, ledger rules, owner decisions.
 
 Parent docs: `docs/phase0.md` (target statement `S_chain`),
-`0l0-hardening-plan.md` (phase gates). Next work (in order): owner
-decisions in `consensus.md` → `R_mixed` protocol design → estimator runs
-→ implementation → review. Do NOT implement from this draft alone.
+`0l0-hardening-plan.md` (phase gates). Implementation: `sq-chain/`
+(statement layer, validation, wallet — production) + `R_bin` in the
+engine (range-gadget building block, tested, differentials green).
+Next work (in order): `R_mixed` protocol design → estimator runs →
+fill the proof traits → review. The ZK proofs do NOT exist yet.

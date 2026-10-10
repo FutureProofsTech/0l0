@@ -1,0 +1,29 @@
+[package]
+name = "sq-chain"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+description = "0l0_chain statement layer: confidential-transfer notes, nullifiers, Merkle membership, tx validation (proofs via R_mixed interface)"
+license = "GPL-3.0-only"
+readme = "README.md"
+keywords = ["zero-knowledge", "post-quantum", "lattice"]
+categories = ["cryptography"]
+
+[dependencies]
+sq-pq = { path = "..", version = "0.5.0" }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+nursery = "warn"
+cargo = "allow"
+correctness = "deny"
+suspicious = "deny"
+complexity = "warn"
+perf = "warn"
+style = "warn"

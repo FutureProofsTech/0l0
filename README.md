@@ -11,7 +11,8 @@ every known limit is published — start with
 [`docs/negative-results.md`](docs/negative-results.md).
 
 - **License:** GPLv3 — see [`LICENSE`](LICENSE).
-- **Version:** 0.3.0 ([changelog](CHANGELOG.md), [roadmap](ROADMAP.md)).
+- **Version:** 0.5.0 ([changelog](CHANGELOG.md), [roadmap](ROADMAP.md)).
+- **Chain layer:** [`sq-chain/`](sq-chain/) implements the [`0l0_chain`](0l0_chain/) transfer statement (notes, nullifiers, Merkle membership, tx validation); ZK proofs pending `R_mixed`.
 - **Papers:** [`paper/whitepaper.pdf`](paper/whitepaper.pdf) (protocol and
   theorems) · [`paper/yellowpaper.pdf`](paper/yellowpaper.pdf) (formal
   specification).
@@ -22,6 +23,8 @@ Relation `R*` over `R_q = Z_q[X]/(X^64+1)` with `q = 1073750017`:
 knowledge of a ternary witness `w ∈ R_q^10` such that `A·w = y`,
 `‖w‖∞ ≤ 1`, `‖w‖₂ ≤ 64`, and `⟨w,w⟩ = t`. Two-round Lyubashevsky proofs
 (Fiat–Shamir, BLAKE3 transcript), versioned `7361 B` wire format.
+Plus relation `R_bin`: same machinery proving a BINARY witness
+(`A·b = y`, all coefficients `0`/`1` — the `0l0_chain` range gadget).
 
 ```rust
 use sq_pq::commit::derive_matrix;
@@ -93,6 +96,9 @@ implementations mirror the check.
 ```
 src/        zero-dependency engine (ring, hash, transcript, commit, prover,
             verifier, proof, params, error)
+sq-chain/   statement layer (keys, notes, nullifier, Merkle tree, tx,
+            wallet, proof traits) + end-to-end pipeline tests
+0l0_chain/  chain relation spec (draft: relation, gadgets, consensus)
 tests/      84 tests: unit, KAT, brutal red-team (exhaustive bitflips,
             20k grinding game), audit, timing, extractor gates
 tools/      independent Python model, tiny extractor, Rényi + SVP scripts
@@ -105,7 +111,8 @@ paper/      whitepaper.pdf + yellowpaper.pdf (LaTeX sources included)
 ## Verification (all green on release day)
 
 ```sh
-cargo test                                        # 84/84 (dev and --release)
+cargo test                                        # 91/91 (dev and --release)
+(cd sq-chain && cargo test)                      # 15/15 statement + pipeline
 cargo clippy --all-targets && cargo fmt --check  # deny(warnings), clean
 cargo build --no-default-features                 # no_std
 cargo build --no-default-features --target thumbv7em-none-eabihf

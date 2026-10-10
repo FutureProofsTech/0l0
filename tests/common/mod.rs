@@ -13,7 +13,7 @@
 use sq_pq::commit::{Commitment, MatrixA};
 use sq_pq::params::M_COLS;
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, prove_ctx, prove_ctx_hedged, prove_hedged};
+use sq_pq::prover::{prove, prove_bin, prove_bin_ctx, prove_ctx, prove_ctx_hedged, prove_hedged};
 use sq_pq::ring::Poly;
 
 /// First working proof over deterministic salts `[tag; 32]` with the low
@@ -82,6 +82,40 @@ pub fn prove_hedged_ok(
         }
     }
     panic!("no working hedged salt in 1000 tries — sampler suspect");
+}
+
+/// First working `R_bin` proof over deterministic salts (see [`prove_ok`]).
+#[must_use]
+#[allow(dead_code)]
+pub fn prove_bin_ok(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment, tag: u8) -> (Proof, [u8; 32]) {
+    for i in 0..1000u32 {
+        let mut salt: [u8; 32] = [tag; 32];
+        salt[..4].copy_from_slice(&i.to_le_bytes());
+        if let Ok(p) = prove_bin(a, b, y, &salt) {
+            return (p, salt);
+        }
+    }
+    panic!("no working bin salt in 1000 tries — sampler suspect");
+}
+
+/// First working ctx-bound `R_bin` proof (see [`prove_ok`]).
+#[must_use]
+#[allow(dead_code)]
+pub fn prove_bin_ctx_ok(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    tag: u8,
+    ctx: &[u8],
+) -> (Proof, [u8; 32]) {
+    for i in 0..1000u32 {
+        let mut salt: [u8; 32] = [tag; 32];
+        salt[..4].copy_from_slice(&i.to_le_bytes());
+        if let Ok(p) = prove_bin_ctx(a, b, y, &salt, ctx) {
+            return (p, salt);
+        }
+    }
+    panic!("no working bin-ctx salt in 1000 tries — sampler suspect");
 }
 
 /// First working ctx+hedged proof over deterministic salts (see [`prove_ok`]).

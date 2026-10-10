@@ -42,13 +42,15 @@ Recommended total ≤ 128 B (transcript ctx policy caps at 2048 B).
 - Fresh OS entropy per proof (use hedged entry points).
 - Unique `cid` per chain; never reuse salts.
 
-## ★ Owner decisions required before implementation
+## ★ Owner decisions — DECIDED 2026-10-10 (owner delegated)
 
-1. `MAX_AMOUNT` / supply design (2^20 proposed; denominations/decimals?).
-2. Chain-proof size envelope (est. 40–60 KB/tx — accept, or demand
-   aggregation research first?).
-3. Implementation crate name: `0l0_chain` is NOT a valid Cargo package
-   name (leading digit forbidden — same constraint as `0l0`/`sq-pq`).
-   Candidates: `sq-chain`, `ol0-chain`, or keep chain code in `sq-pq`.
-4. Address diversification (one `sk`, many `pk_d`) now or later?
-5. Memo/fee model (fees are NOT in the relation — explicit gap).
+1. `MAX_AMOUNT = 2^20` base units CONFIRMED (overflow margin 256×).
+2. Chain-proof envelope ACCEPTED (~40–60 KB/tx worst case); aggregation
+   research stays a separate project.
+3. Implementation crate: **`sq-chain`** (Cargo forbids the leading digit
+   of `0l0_chain`; matches the `sq-pq` convention; lives at `sq-chain/`
+   in the same repo). Statement layer IMPLEMENTED (v0.1.0).
+4. Address diversification: LATER (fresh-keys-per-note enforced by wallet
+   + nullifier set now).
+5. Fees: TRANSPARENT public fee output (balance `Σin = Σout + fee`,
+   `MAX_FEE = 2^24`) — IMPLEMENTED in `sq-chain` validation (no ZK needed).

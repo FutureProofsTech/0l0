@@ -1,6 +1,23 @@
 # Changelog (`0l0`)
 
-## Unreleased — v0.4.0-dev: Phase 1 hardening (v3 cutover, BREAKING)
+## 0.5.0 — `R_bin` relation + `sq-chain` statement layer
+
+- Engine: `R_bin` (`prove_bin`/`verify_bin` + ctx variants) — same v3
+  response machinery and wire format under dedicated domains, proving a
+  BINARY witness (`A·b = y`, ternary bound + integer `Σ(b²−b) = 0`
+  equation; `−1` refusal tested). Range-gadget building block for
+  `0l0_chain`. Independent Python model mirrored (1/1 byte-identical +
+  6/6 mutant agreement). Full suite now 91/91 (6 `rbin` + 1 `bin_diff`).
+- New crate `sq-chain` 0.1.0 (same repo): keys/addresses, value+note
+  commitments, amount codec, nullifier serials, depth-32 Merkle tree,
+  tx type with canonical body+proof codecs, full validator pipeline
+  (shape→membership→freshness→proofs→balance with transparent fee),
+  wallet rotation helpers, stable proof traits for `R_mixed`, and
+  end-to-end pipeline tests with a tests-only oracle (15/15).
+- Decisions: `MAX_AMOUNT 2^20`, transparent fees (`MAX_FEE 2^24`,
+  implemented), ~64 KB/tx envelope accepted, fresh-keys-per-note.
+
+## 0.4.0: Phase 1 hardening (v3 cutover, BREAKING)
 
 - Params (Phase 1.2, `tools/param_search.py`): `N_ROWS 4→9`, `M_COLS 8→10`,
   `MASK/RESP 65536/65472→13000/12972` (15-bit packing), `CHAL_WEIGHT 16→26`,

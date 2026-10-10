@@ -23,7 +23,8 @@ use crate::proof::{
     decode_poly, decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF,
 };
 use crate::prover::{
-    centered, digest_publics, expand_challenge, round_challenge, round_challenge_ctx, Publics,
+    centered, digest_publics, expand_challenge, round_challenge, round_challenge_bin,
+    round_challenge_ctx, Publics,
 };
 use crate::ring::{add_mod, poly_mul_nwc, Poly, NCOEFFS};
 
@@ -40,7 +41,7 @@ use crate::ring::{add_mod, poly_mul_nwc, Poly, NCOEFFS};
 /// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
 pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> {
-    verify_path(a, y, t, proof, None)
+    verify_path(a, y, t, proof, None, false)
 }
 
 /// Verify a context-bound proof (Phase 1.7) against `(a, y, t, ctx)`.
@@ -61,6 +62,7 @@ fn verify_path(
     t: u32,
     proof: &Proof,
     ctx: Option<&[u8]>,
+    bin: bool,
 ) -> Result<()> {
     if proof.version != PROOF_VERSION {
         return Err(Error::MalformedEncoding);
@@ -109,6 +111,7 @@ fn verify_path(
             round: j,
             proof,
             ctx,
+            bin,
         };
         verify_round(&antt, &inp)?;
     }
@@ -128,7 +131,36 @@ pub fn verify_ctx(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]
     if ctx.len() > 2048 {
         return Err(Error::TranscriptError);
     }
-    verify_path(a, y, t, proof, Some(ctx))
+    verify_path(a, y, t, proof, Some(ctx), false)
+}
+
+/// Verify an `R_bin` proof (binary witness) against `(a, y)`.
+///
+/// Same wire format as [`verify`], dedicated challenge domain: accepts iff
+/// the proof was made by [`crate::prover::prove_bin`] for exactly `(a, y)`.
+/// `R*` proofs always fail here and `R_bin` proofs always fail under
+/// [`verify`]/[`verify_ctx`] — domain separation is total.
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
+pub fn verify_bin(a: &MatrixA, y: &Commitment, proof: &Proof) -> Result<()> {
+    verify_path(a, y, 0, proof, None, true)
+}
+
+/// Verify a context-bound `R_bin` proof against `(a, y, ctx)`.
+///
+/// See [`verify_bin`]: `ctx` must equal the context the proof was made for.
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn verify_bin_ctx(a: &MatrixA, y: &Commitment, proof: &Proof, ctx: &[u8]) -> Result<()> {
+    if ctx.len() > 2048 {
+        return Err(Error::TranscriptError);
+    }
+    verify_path(a, y, 0, proof, Some(ctx), true)
 }
 
 /// Per-round verifier inputs, bundled so [`verify_round`] stays under the
@@ -141,6 +173,8 @@ struct VerifyRound<'a> {
     round: usize,
     proof: &'a Proof,
     ctx: Option<&'a [u8]>,
+    /// `R_bin` path: challenge via [`round_challenge_bin`], no `t`.
+    bin: bool,
 }
 
 /// One round: decode → challenge → linear equation → bounds.
@@ -160,11 +194,16 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
     let u: u32 = decode_u32(
         &inp.proof.body[PACK_OFF + (2 * inp.round) * 4..PACK_OFF + (2 * inp.round + 1) * 4],
     )?;
-    let c_seed: [u8; 32] = match inp.ctx {
-        Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)
-            .map_err(|_| Error::VerificationFailed)?,
-        None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)
-            .map_err(|_| Error::VerificationFailed)?,
+    let c_seed: [u8; 32] = if inp.bin {
+        round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1, u, inp.ctx)
+            .map_err(|_| Error::VerificationFailed)?
+    } else {
+        match inp.ctx {
+            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)
+                .map_err(|_| Error::VerificationFailed)?,
+            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)
+                .map_err(|_| Error::VerificationFailed)?,
+        }
     };
     let c: Poly = expand_challenge(&c_seed);
     // Linear equation: `A·z = t1 + c⋆y` per row (fast NTT path with
