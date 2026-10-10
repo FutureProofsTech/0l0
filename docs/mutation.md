@@ -45,3 +45,33 @@ up the 190.
 `src/prover.rs`, `src/hash.rs`, `src/commit.rs`, `src/ring.rs`,
 `src/transcript.rs`, `src/error.rs` with the full suite. Reproduce with
 the command at the top of this file (add `--file` per scope).
+
+## v4/v6 cutover re-triage (2026-10-10, TAU=1 + reserved trim)
+
+The cutover changed killability: dispositions baked with `TAU = 2`
+assumptions needed re-verification. Targeted manual re-mutation of
+every cutover-touched line (full campaign stays nightly-CI scope):
+
+| # | Mutant | Verdict |
+|---|---|---|
+| R1 | `verifier.rs` u-loop `0..2*TAU` → `0..2+TAU` (old row #3, was *equivalent* at TAU=2 where both equal 4) | LIVE now, KILLED by new `canonical::framing_reads_exactly_two_tau_slots` (confirmed FAILS on mutant; roundtrips alone do NOT kill — see salt finding below) |
+| R2 | `verifier.rs` delete `v`-slot zero check | KILLED by `brutal::b1_exhaustive_single_bitflip` (confirmed FAILS) |
+| R3 | `mixed.rs` delete `v`-slot zero check | KILLED by `rmixed::mixed_wire_exhaustive_bitflip_constrained` (confirmed FAILS, 26 s) |
+| R4 | `mixed.rs` salt offset `M_QUAD_BYTES` → `288` (pre-trim) | KILLED by mixed roundtrips (confirmed FAILS) |
+| R5 | `params.rs` `TAU` 1→2 revert | CAUGHT at compile time (wire-size const asserts fire) |
+| R6 | `params.rs` `PROOF_VERSION` 4→3 revert | KILLED by `canonical::version_byte_sweep` (confirmed FAILS) |
+
+6/6 killed or caught. Row #3 disposition updated: equivalent-at-TAU=2 →
+live-and-killed (the exactness tests exist because of it).
+
+### Salt-shape blind spot (found by R1, fixed globally)
+
+R1 survived roundtrips because every test salt had small low words:
+all scan helpers built `[tag; 32]` with a low-4-byte counter, so any
+code path consuming salt bytes as integers saw small values. Any
+over-read mutant was systematically unkilled — not bad luck. Fix: all
+8 helpers in `tests/common/mod.rs` (+ `brutal` B6/B7 and `p1` scans)
+now use full-width `BLAKE3(tag ‖ i)` salts via [`full_salt`]; `timing.rs`
+keeps counters deliberately (measures, not logic gates). The two
+framing-exactness tests additionally pin exactness with guaranteed
+high-word (`0xFF…`) salts, deterministically.

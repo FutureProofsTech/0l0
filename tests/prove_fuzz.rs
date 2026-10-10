@@ -48,24 +48,23 @@ fn prover_structured_fuzz() {
         let wseed: [u8; 32] = seed32(0xB2);
         let sseed: [u8; 32] = seed32(0xC3);
         let a: MatrixA = derive_matrix(&aseed).expect("matrix derives");
-        let (mut w, y, t): ([Poly; M_COLS], Commitment, u32) =
-            sample_witness_for(&a, &wseed);
+        let (mut w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &wseed);
         let mut ym: Commitment = y;
         match splitmix(&mut s) % 4 {
             1 => {
-                let r: usize = (splitmix(&mut s) % N_ROWS as u64) as usize;
+                let r: usize = usize::try_from(splitmix(&mut s) % N_ROWS as u64).expect("small");
                 let k: usize = (splitmix(&mut s) % 64) as usize;
                 ym[r][k] = (ym[r][k] + 1) % Q;
             }
             2 => {
-                let c: usize = (splitmix(&mut s) % M_COLS as u64) as usize;
+                let c: usize = usize::try_from(splitmix(&mut s) % M_COLS as u64).expect("small");
                 let k: usize = (splitmix(&mut s) % 64) as usize;
                 w[c][k] = 2;
             }
             3 => {
-                let c: usize = (splitmix(&mut s) % M_COLS as u64) as usize;
+                let c: usize = usize::try_from(splitmix(&mut s) % M_COLS as u64).expect("small");
                 let k: usize = (splitmix(&mut s) % 64) as usize;
-                w[c][k] = (splitmix(&mut s) % u64::from(Q)) as u32;
+                w[c][k] = u32::try_from(splitmix(&mut s) % u64::from(Q)).expect("mod q");
             }
             _ => {}
         }

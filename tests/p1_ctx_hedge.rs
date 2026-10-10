@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{prove_ctx_hedged_ok, prove_ctx_ok, prove_hedged_ok, prove_ok};
+use common::{full_salt, prove_ctx_hedged_ok, prove_ctx_ok, prove_hedged_ok, prove_ok};
 use sq_pq::commit::{derive_matrix, nums_matrix};
 use sq_pq::prover::{prove, prove_ctx, prove_hedged, sample_witness_for};
 use sq_pq::verifier::{verify, verify_ctx};
@@ -66,15 +66,15 @@ fn oversize_ctx_fails_closed() {
     let big: Vec<u8> = vec![7; 2049];
     // Kind pinned: policy rejection (TranscriptError), not a downstream
     // equation failure — API users match on this (mutation-found gap).
-    assert_eq!(
-        prove_ctx(&a, &w, &y, t, &[33; 32], &big).map(|_| ()),
+    assert!(matches!(
+        prove_ctx(&a, &w, &y, t, &[33; 32], &big),
         Err(sq_pq::error::Error::TranscriptError)
-    );
+    ));
     let (p, _) = prove_ok(&a, &w, &y, t, 0x33);
-    assert_eq!(
-        verify_ctx(&a, &y, t, &p, &big).map(|_| ()),
+    assert!(matches!(
+        verify_ctx(&a, &y, t, &p, &big),
         Err(sq_pq::error::Error::TranscriptError)
-    );
+    ));
 }
 
 /// Boundary: exactly 2048 B of context is legal and roundtrips (the
@@ -129,8 +129,7 @@ fn salt_reuse_hazard_documented_and_hedge_fixes_cross_witness() {
     // fully deterministic under frozen params).
     let mut done: bool = false;
     for i in 0..50u32 {
-        let mut salt: [u8; 32] = [0x33; 32];
-        salt[..4].copy_from_slice(&i.to_le_bytes());
+        let salt: [u8; 32] = full_salt(0x33, i);
         if let (Ok(h1), Ok(h2)) = (
             prove_hedged(&a, &w1, &y1, t1, &salt, &[0; 32]),
             prove_hedged(&a, &w2, &y2, t2, &salt, &[0; 32]),

@@ -67,24 +67,12 @@ fn verify_path(
     if proof.version != PROOF_VERSION {
         return Err(Error::MalformedEncoding);
     }
-    // Reserved regions must be zero (pack tail, challenge tail).
-    for b in &proof.body[PACK_OFF + 16..CHAL_OFF] {
-        if *b != 0 {
-            return Err(Error::MalformedEncoding);
-        }
-    }
-    for b in &proof.body[CHAL_OFF + 32..] {
-        if *b != 0 {
-            return Err(Error::MalformedEncoding);
-        }
-    }
-    // Pack `v` slots are canonically zero (the `v = ⟨r,c⋆w⟩` wire value was
+    // Pack `v` slot is canonically zero (the `v = ⟨r,c⋆w⟩` wire value was
     // removed: unenforced zeros would be a malleability vector — flipping
-    // them changes no checked equation. Audit finding F24.)
-    for b in proof.body[PACK_OFF + 4..PACK_OFF + 8]
-        .iter()
-        .chain(&proof.body[PACK_OFF + 12..PACK_OFF + 16])
-    {
+    // them changes no checked equation. Audit finding F24. No reserved
+    // tails exist to check (v6/v4 cutover removed them; the wire is exact).
+
+    for b in &proof.body[PACK_OFF + 4..PACK_OFF + 8] {
         if *b != 0 {
             return Err(Error::MalformedEncoding);
         }

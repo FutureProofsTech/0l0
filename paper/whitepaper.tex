@@ -10,30 +10,34 @@
 \theoremstyle{remark}
 \newtheorem*{remark}{Remark}
 
-\title{0l0: A Lattice-Concise Post-Quantum Non-Interactive\\ Zero-Knowledge Proof for a Fixed Relation}
-\author{0l0 contributors\\ \texttt{0l0} v0.4.0-dev prototype (Phase 1.2)}
-\date{2026-09-30}
+\title{0l0: Lattice-Concise Post-Quantum Zero-Knowledge Proofs\\ for Confidential Transfers}
+\author{0l0 contributors\\ \texttt{0l0} v0.5.1 prototype}
+\date{2026-10-10}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We describe a non-interactive zero-knowledge proof of knowledge for a fixed
-relation $R^*$ over the cyclotomic ring $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$,
-implemented from scratch in safe, dependency-free Rust. Proofs are
-$7361$ bytes, proving takes $\approx 460\,\mu\mathrm{s}$ and verification
-$\approx 180\,\mu\mathrm{s}$ (p50, x86-64). The construction is a two-round
-Lyubashevsky identification scheme compiled with Fiat--Shamir over a BLAKE3
-transcript. This paper states the protocol, the exact parameters, three
-theorems (completeness, knowledge soundness via extraction, quantified
-zero knowledge) with their measured evidence, and the explicitly open
-items. It is a prototype specification, not a security audit.
+We describe a post-quantum zero-knowledge proof engine and the
+confidential-transfer protocol it serves, implemented from scratch in
+safe, dependency-free Rust. Three relations share one Lyubashevsky
+engine over $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$: $R^*$ (short preimage,
+3545-byte proofs), $R_{\mathrm{bin}}$ (binary witness, same wire), and
+$R_{\mathrm{mixed}}$ (full transfer notes: value and note commitments,
+address linkage, nullifiers, amount elements — 9401/7385-byte proofs).
+The chain layer validates transfers fail-closed with genuine proofs
+($\approx 34$ KB per 2-in-2-out transaction, $\approx 2$ ms to verify).
+No trusted setup; nothing in the design is vulnerable to Shor's
+algorithm. This paper states the protocols, exact parameters, three
+theorems with their measured evidence, and the explicitly open items —
+including one open soundness item (amount range). Prototype
+specification, not a security audit.
 \end{abstract}
 
 \tableofcontents
 \newpage
 
-\section{Relation and parameters}
+\section{Relations and parameters}
 
 \begin{definition}[Relation $R^*$]
 Public inputs are an Ajtai matrix $A \in R_q^{9\times 10}$, a commitment
@@ -41,6 +45,26 @@ $y = A\cdot w$ and a scalar $t$. A witness is $w \in R_q^{10}$ with ternary
 coefficients such that {\rm (i)} $A\cdot w = y$, {\rm (ii)}
 $\lVert w\rVert_\infty \le 1$, $\lVert w\rVert_2 \le 64$, and
 {\rm (iii)} $\langle w,w\rangle = t \pmod q$ over centered representatives.
+\end{definition}
+
+\begin{definition}[Relation $R_{\mathrm{bin}}$]
+Same machinery with a binary witness: $A\cdot b = y$ with every
+coefficient of $b$ in $\{0,1\}$. Building block for range arguments.
+As implemented, verification establishes a \emph{short} preimage; binary-ness
+is prover-side plus extractor-checked (see Section~4).
+\end{definition}
+
+\begin{definition}[Relation $R_{\mathrm{mixed}}$ (transfer notes)]
+Witness blocks for an input note: amount bits $b$ (20 used, binary),
+amount element $a = [a_0,0,\dots]$ with $a_0 < 2^{20}$, spending key
+$sk$ (4 ternary polys), randomness $r_v, r_m$ (10 ternary polys each).
+Statement: value commitment $c_v = A_v r_v + a$,
+note commitment $c_m = A_m r_m + a + A_{pk}\cdot\mathit{pk}$ with public
+recipient $\mathit{pk}$, address $\mathit{pk} = A_p\cdot sk$ and nullifier
+$N = A_n\cdot sk$ ($3\times 4$ submatrices, 3-polys each).
+Output notes drop the key blocks. The verifier checks the linear
+equations plus response bounds; bit/consistency properties are
+prover-side plus extractor-checked (Section~4, open item O-RANGE).
 \end{definition}
 
 \begin{table}[h]
@@ -53,106 +77,144 @@ $D$ & $64$ & ring degree, $R_q = \mathbb{Z}_q[X]/(X^D+1)$ \\
 $q$ & $1073750017 = 2^{30}+2^{13}+1$ & prime, $q \equiv 1 \pmod{128}$ \\
 $n \times m$ & $9 \times 10$ & Ajtai matrix shape over $R_q$ \\
 $\beta$, $B$ & $1$, $64$ & witness infinity / Euclidean bounds \\
-$S$, $S'$ & $13000$, $12972$ & mask half-width / response bound \\
+$S$, $S'$ & $13000$, $12972$ & $R^*$ mask half-width / response bound \\
+$S_m$, $S'_m$ & $16384$, $16356$ & mixed mask / response bounds \\
+$S_a$ & $2^{26}$ & amount-element mask half-width \\
 $w_c$ & $26$ & challenge weight (nonzero $\pm 1$ coefficients) \\
-$\tau$ & $2$ & independent rounds \\
-retries & $8$ & rejection attempts per round \\
-proof & $7361$ bytes & $1 + 2\cdot(2304+1200) + 288 + 64$ \\
+$\tau$ & $1$ & rounds (v4 cutover; was $2$) \\
+retries & $8$ ($R^*$), $16$ (mixed) & rejection attempts per round/salt \\
+proofs & $3545$ / $9401$ / $7385$ & $R^*$, mixed-in, mixed-out (bytes) \\
 \bottomrule
 \end{tabular}
-\caption{Frozen v0.4.0-dev parameters (Phase 1.2).}
+\caption{Frozen parameters (v4/v6 cutover, 2026-10-10).}
 \end{table}
 
 The modulus admits primitive $64$-th roots of unity, so all ring products
 use a from-scratch number-theoretic transform ($W_{64} = 817737403$,
-verified of exact order $64$). Responses satisfy
+verified of exact order $64$). $R^*$ responses satisfy
 $\lVert z\rVert_\infty \le 12972 < 2^{15}$ and are stored at 15 bits each:
-$640 \times 15 = 9600$ bits $= 1200$ bytes exactly, with no padding bits.
-A single range check on $[64,131008]$ enforces canonicality and the
-response bound together.
+$640 \times 15 = 9600$ bits $= 1200$ bytes exactly, with no padding bits;
+a single range check enforces canonicality and bound together. Mixed
+amount responses ride 27-bit words ($2\cdot(2^{26}-2^{20})+1 < 2^{27}$).
+All wires are exact: the TAU=1 cutover removed every reserved tail, so
+each byte is functional-and-bound or enforced-zero (audit finding F24).
 
-\section{Protocol}
+\section{Protocols}
 
-Per round $j \in \{0,1\}$ with caller salt $s$:
+$R^*$ per proof with caller salt $s$ (one round at v4):
 \begin{enumerate}
-\item Sample a uniform mask $r \in [-S,S]^{512}$ from the XOF stream
-  keyed by the salt, the round index, and the attempt counter.
+\item Sample a uniform mask $r \in [-S,S]^{640}$ from the XOF stream
+  keyed by the salt and the attempt counter (BLAKE3 seek mode).
 \item Commit $t_1 = A\cdot r$ and $u = \langle r,r\rangle \pmod q$.
-\item Derive the challenge $c$ (sparse ternary, exactly $16$ nonzero
-  $\pm 1$ coefficients) from the transcript over
-  $(\mathit{params},A,y,t,s,j,t_1,u)$.
+\item Derive the challenge $c$ (sparse ternary, exactly $26$ nonzero
+  $\pm 1$ entries: XOF output picks distinct positions, then signs) from
+  the transcript over $(\mathit{params},A,y,t,s,t_1,u)$.
 \item Respond $z = r + c\star w$; accept iff $\lVert z\rVert_\infty \le S'$,
   else retry (at most $8$ attempts, else \textsf{SamplingExhausted}).
 \end{enumerate}
 The proof is
-$\mathit{version}\Vert t_{1,0}\Vert z_0\Vert t_{1,1}\Vert z_1\Vert
-u_0\,0\,u_1\,0\Vert s$ ($7361$ bytes, version $3$). The verifier
-re-derives both challenges and checks, per round,
-$A\cdot z = t_1 + c\star y$, the response bound, decoding canonicality,
-and reserved-zero regions.
+$\mathit{version}\Vert t_1\Vert z\Vert u_0\,v_0\Vert s$ ($3545$ bytes,
+version $4$; $v_0$ canonically zero). The verifier re-derives the
+challenge and checks $A\cdot z = t_1 + c\star y$, the response bound,
+decoding canonicality, and the $v_0$ zero. The challenge space is
+$\binom{64}{26}\cdot 2^{26} = 2^{85.06}$: forking error $\approx 2^{-85.1}$
+(owner decision, 2026-10-10; was $2^{-170.1}$ over two rounds).
 
-The challenge space per round is $\binom{64}{26}\cdot 2^{26} = 2^{85.06}$,
-giving forking error $\approx 2^{-170.1}$ over two rounds.
+$R_{\mathrm{mixed}}$ follows the same shape per block (independent mask
+streams with domain tags \texttt{0xB0}--\texttt{0xB4}), one sparse
+challenge for all blocks, per-block responses $z = r + c\star\mathit{secret}$,
+a packing scalar $u = \sum\langle r,r\rangle$ over the round's blocks, and
+per-equation $t_1$ sections. The output-note challenge additionally binds
+the flat recipient (\texttt{yrc}, v5 change); the input challenge binds
+address and nullifier (\texttt{ypk}, \texttt{yn}). Caller salt search
+($64$ transcript-bound salts) covers rejection sampling: miss
+$\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output).
+
+The chain layer (\texttt{sq-chain}) assembles transfers
+($1$--$8$ inputs, $1$--$8$ outputs, transparent fee) and validates
+shape $\to$ membership $\to$ freshness $\to$ proofs $\to$ balance,
+fail-closed with the first violation. Proof contexts bind
+$\mathit{cid}\Vert\mathit{proto}\Vert h_{tx}$ (no cross-chain/cross-tx
+replay, exhibited). A reference 2-in-2-out transaction is $\approx 34$ KB
+and verifies in $\approx 2$ ms ($\approx 500$/s per core, bandwidth-bound
+network-wide; see \texttt{0l0\_chain/tps-estimate.md}).
 
 \section{Theorems}
 
 \begin{theorem}[Completeness]
-An honest prover outputs an accepting proof with probability at least
-$1 - 1.3\times 10^{-3}$ per proof (else \textsf{SamplingExhausted}, and
-the caller retries with fresh salt).
+An honest prover finds an accepting salt with probability
+$1 - 10^{-11}$ or better (64-salt search; per-salt success $\approx 0.86$
+for $R^*$, $\approx 0.33$/$0.21$ for mixed output/input). Deterministic
+salt scans make exhaustion a non-event (200-salt census stays in band).
 \end{theorem}
 \noindent\textit{Sketch.} $A\cdot z = A\cdot r + c\star A\cdot w = t_1 +
-c\star y$ by $R_q$-linearity. Since $\lVert c\star w\rVert_\infty \le 16$,
+c\star y$ by $R_q$-linearity. Since $\lVert c\star w\rVert_\infty \le 26$,
 per-coefficient acceptance is $(2S'+1)/(2S+1)$ and independence gives
-per-round accept $\approx 0.606$ (measured $14$--$34/40$); two rounds with
-$8$ retries fail with probability $\approx 1.3\times 10^{-3}$ (measured
-$\le 2/60$). \hfill $\square$
+per-attempt accept $\approx 0.215$ ($R^*$); retries and salt search do
+the rest. Mixed blocks compose identically with the amount-block factor
+($\approx 0.37$) accounted. \hfill $\square$
 
-\begin{theorem}[Knowledge soundness]
-From two accepting transcripts sharing $(t_1,u)$ with distinct challenges,
-either the extractor recovers $w^*$ satisfying all three claims of $R^*$
-exactly, or the challenge difference vanishes (discarded; usability
-$\approx 1-64/q$ per pair, measured $0/200$ non-invertible). Forgery
-without extraction needs transcript grinding at $\approx 2^{-130}$ (ROM),
-each attempt additionally facing a $q^{-256}$ direct-equation barrier.
+\begin{theorem}[Knowledge soundness, linear part]
+From two accepting transcripts sharing the mask commitments with distinct
+challenges, either the extractor recovers $w^*$ satisfying the linear
+equations with shortness bounds, or the challenge difference vanishes
+(discarded; usability $\approx 1-64/q$ per pair, measured $0/200$
+non-invertible on full params). Forgery without extraction needs
+transcript grinding at $\approx 2^{-85}$ (ROM), each attempt additionally
+facing a $q^{-576}$ direct-equation barrier (20,000-trial game, 0 accepts).
 \end{theorem}
-\noindent\textit{Sketch.} Same mask $r$ at the fork gives
+\noindent\textit{Sketch.} Same masks at the fork give
 $\Delta z = \Delta c\star w$; invertible $\Delta c$ yields
-$w^* = \Delta c^{-1}\star\Delta z = w$ exactly, and all claims are checked
+$w^* = \Delta c^{-1}\star\Delta z$ exactly, and the linear claims are checked
 on $w^*$ directly — no slack bound is needed. No verifier equation can pin
-$\langle w,w\rangle = t$ on its own (kernel-ambiguity argument); packing
-closes through extraction, exhibited at $488/488$ on a tiny model with
-all three claims checked. \hfill $\square$
+exact-equality quadratics on its own (kernel-ambiguity argument); packing,
+binarity, and amount consistency close through extraction \emph{as
+completeness} — see the scope remark below. \hfill $\square$
+
+\begin{remark}[Scope: what extraction does not close]
+Rewinding yields witnesses satisfying the \emph{linear} equations with
+shortness bounds. Non-linear properties (packing scalar, $R_{\mathrm{bin}}$
+binary-ness, $R_{\mathrm{mixed}}$ bit/consistency/range) are
+extractor-\emph{checked}, not soundness-anchored: acceptance does not entail
+them. In particular amount \emph{range} is open (O-RANGE): proofs establish
+an amount element bounded $\lesssim 2^{26}$, not $0 \le a < 2^{20}$ —
+exhibited by surviving $z_b$ flips (tripwire test). Honest APIs cannot mint
+(pre-proof refusal); consensus is prototype plumbing, not deployable,
+until O-RANGE closes. Full analysis: \texttt{docs/extraction.md} \S7.
+\end{remark}
 
 \begin{theorem}[Zero knowledge, quantified]
-Accepted responses are exactly uniform on $[-S',S']^{512}$.
+Accepted responses are exactly uniform on $[-S',S']^{640}$.
 For fixed shift $|s| \le S-S'$, acceptance keeps precisely the values
 mapping bijectively onto the response range, so the conditional distance
 is zero in total variation (exhibited by a $\chi^2$ test).
-Mask commitments are
-functions of uniform randomness only. Computational hiding rests on mask
-recovery, in the unique-SVP regime at gap $2^{11.3}$ over the Gaussian
-heuristic (no longer marginal; Sage estimator confirmation pending).
+Mask commitments are functions of uniform randomness only. Computational
+hiding rests on mask recovery, in the unique-SVP regime at gap $2^{11.3}$
+over the Gaussian heuristic for $R^*$ masks, and ternary-secret legs at
+gap $2^{25+}$ for chain notes ($2^{25.6}$ address leg, in-house estimator).
 \end{theorem}
 \noindent\textit{Sketch.} The uniformity claim is per-coefficient exact
 arithmetic, lifted jointly by independence. A former packing scalar
 $v = \langle r,c\star w\rangle$ was removed from the wire after variance
-analysis showed it encodes $\lVert cw\rVert_2$ ($w=0$ forces $v\equiv0$);
-its slots are canonically zero and enforced. \hfill $\square$
+analysis showed it encodes $\lVert cw\rVert_2$; its slot is canonically
+zero and enforced. \hfill $\square$
 
-\section{Measured evidence (release day, x86-64)}
+\section{Measured evidence (release, x86-64, i5-14400F)}
 
-111/111 tests green (dev and \texttt{--release}); 11/11 official BLAKE3
-KATs plus 4 official XOF extended-output vectors plus a 17-size
-reference-binary cross-check; Kani-verified arithmetic core (4 harnesses);
-mutation-tested decoders (186/186 reachable killed); dudect timing suites;
-an independent Python
-model produces byte-identical proofs (2/2); a tiny-model extractor recovers
-witnesses on all 488 usable challenge pairs with 0/2400 direct grinds;
-exhaustive single-bitflip sweep 58,888/58,888 reject; 20,000-trial
-random-wire grinding game at 0 accepts; `cargo-fuzz` 9.0M runs clean on v3;
-full Miri lib run 37/37 (v3 run pending at publication; v0.3.0 was green);
-prover p50 $456\,\mu\mathrm{s}$, verifier p50 $183\,\mu\mathrm{s}$.
+125/125 engine tests plus 19/19 chain tests green; 11/11 official BLAKE3
+KATs plus official XOF vectors plus a 17-size reference-binary cross-check;
+Kani harness suite (\texttt{docs/formal-bounds.md}, incl. three mixed
+amount-bound harnesses, re-verified post-cutover); targeted re-mutation of
+every cutover-touched line 6/6 killed (plus the 190-mutant baseline
+campaign); dudect timing suites; an independent Python model produces
+byte-identical proofs (6/6 $R^*$, 1/1 $R_{\mathrm{bin}}$, 2/2 $R_{\mathrm{mixed}}$
+plus mutant agreement); tiny-model extractors recover witnesses on all
+488 usable challenge pairs per relation with zero direct grinds;
+exhaustive single-bitflip sweeps (30,856 $R^*$, 74,248 constrained mixed)
+all reject; libFuzzer 9.3M + 25.8k runs clean; full Miri lib run green;
+$R^*$ prove p50 $282\,\mu\mathrm{s}$, verify p50 $123\,\mu\mathrm{s}$;
+mixed-in prove $\approx 2.8$ ms / verify $532\,\mu\mathrm{s}$, mixed-out
+prove $\approx 0.57$ ms / verify $418\,\mu\mathrm{s}$.
 
 \section{Open items (exact statements)}
 
@@ -162,13 +224,13 @@ prover p50 $456\,\mu\mathrm{s}$, verifier p50 $183\,\mu\mathrm{s}$.
 \item Closed-form forking-reduction constants: structure proven,
   constants explicitly out of prototype scope.
 \item Hiding beyond conditional uniformity: superseded (responses are
-  exactly uniform); computational leg in the unique-SVP regime (gap
-  $2^{11.3}$); joint union bound vacuous by construction, answered by
-  conditional-exactness plus abort locality.
-\item Slot-wise attack surface: analyzed interim (no per-slot advantage);
-  Sage estimator confirmation, quantum rewinding (O4), external audit, lab
-  side channels: roadmap or out-of-scope items, tracked in
-  \texttt{ROADMAP.md}.
+  exactly uniform); computational legs in unique-SVP regimes above.
+\item Slot-wise attack surface, Sage estimator confirmation, quantum
+  rewinding (O4), external audit, lab side channels: roadmap or
+  out-of-scope items, tracked in \texttt{ROADMAP.md}.
+\item \textbf{O-RANGE (open soundness item):} amount range unproven at
+  verify time; fenced by tripwire test, honest-API refusal pins, and
+  \texttt{0l0\_chain/rmixed.md}. Mainnet-blocker.
 \end{enumerate}
 
 \section*{License}

@@ -27,11 +27,11 @@ the `zero-sq` design). Hedged Fiat-Shamir binds domain, ring params, `A`,
 `y`, `t`, commitment, and every opening. XOF is the documented
 `hash(input‖tag‖LE64 ctr)` cascade, not official `compress_xof` seek mode.
 
-## 4. Proof core (P5, Lyubashevsky, two rounds)
+## 4. Proof core (P5, Lyubashevsky, one round at v4)
 
 Per round: short uniform mask `r ∈ [-13000, 13000]^640`, commitment
 `t1 = A·r`, packing scalar `u = ⟨r,r⟩`, transcript challenge `c` (sparse
-ternary, weight 16, `≈2^-65` grind-resistance per round), response
+ternary, weight 26, `≈2^-85` grind-resistance — one round at v4), response
 `z = r + c⋆w` with rejection on `‖z‖_∞ ≤ 12972`. Accepted responses are
 exactly uniform on `[-B,B]^640` (χ²-exhibited); the former `v = ⟨r,c⋆w⟩`
 slots are zero — analysis showed its variance encodes `‖cw‖₂`, so it was
@@ -42,21 +42,23 @@ two transcripts, recover `w*`, check all three claims — exhibited on the
 tiny model at 488/488), NOT through a verifier equation (impossible by
 the kernel-ambiguity argument, §1 there). `u` is an extractor input
 plus malleability binding. Forgery without a satisfying witness must
-grind the transcript (`≈2^-170` over two rounds, ROM) or break SIS.
+grind the transcript (`≈2^-85` one round, ROM — v4 cutover halved the
+rounds; owner decision, 2026-10-10) or break SIS.
 Hiding-distance numbers are quantified (O3, closed marginal); the only
 analytic remainder is closed-form reduction constants (O2, out of scope).
 
-## 5. Wire (v3, `7361 B`)
+## 5. Wire (v4, `3545 B`)
 
-`version:u8 (=3)` + per round `t1 (2304 B) ‖ z (1200 B, 15-bit packed)` ×2 + packing block
-(`u0 0 u1 0` + reserved, 288 B) + challenge block (master salt + reserved,
-64 B) = `7361 B` total (`PROOF_BYTES`, compile-time asserted inside
-`[2048, 10240]`).
+`version:u8 (=4)` + one round `t1 (2304 B) ‖ z (1200 B, 15-bit packed)` +
+packing block (`u0 v0`, 8 B, `v0` canonically zero) + challenge block
+(master salt, 32 B) = `3545 B` total (`PROOF_BYTES`, compile-time
+asserted; reserved tails removed in the TAU=1 cutover — the wire is
+exact).
 
 ## 6. Pre-registered hypotheses (v0.3 verdicts)
 
 - H1 completeness: honest ternary `w` always verifies. ✅ (roundtrips green)
-- H2 soundness: linear forgery must grind `≈2^-170` (wrong-`y`/`t`,
+- H2 soundness: linear forgery must grind `≈2^-85` (wrong-`y`/`t`,
   tamper, bitflip sweeps all reject); packing closes via extraction
   (`tests/tiny_extract.rs` 488/488 three-claim, `docs/extraction.md`). ✅
   (O1 closed by analysis; O2 closed-form constants out of scope).

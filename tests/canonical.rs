@@ -83,12 +83,12 @@ fn decode_z_packed_length_rule() {
     }
 }
 
-/// Rule C4: every version byte other than 3 rejects at parse.
+/// Rule C4: every version byte other than `PROOF_VERSION` rejects at parse.
 #[test]
 fn version_byte_sweep() {
     let (_, _, _, _, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    for v in [0u8, 1, 2, 4, 5, 127, 255] {
+    for v in [0u8, 1, 2, 3, 5, 127, 255] {
         let mut tmp: [u8; PROOF_BYTES] = raw;
         tmp[0] = v;
         assert_eq!(
@@ -102,31 +102,25 @@ fn version_byte_sweep() {
     assert!(Proof::from_bytes(&ok).is_ok());
 }
 
-/// Rules C5–C7: each reserved region flips to `MalformedEncoding` (kind
-/// pinned — a reserved flip must never reach equation checking, and must
-/// never accept).
+/// Rules C5–C7: reserved regions are GONE (trimmed cutover — the wire is
+/// exact, so there is nothing to flip). The sole remaining canonical-zero
+/// rule is the pack `v` slot: flipping it must fail as `MalformedEncoding`
+/// (kind pinned — must never reach equation checking, and must never
+/// accept). Length framing (B10) covers the old tail positions.
 #[test]
 fn reserved_regions_kinds() {
     let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    // Pack tail, challenge tail, both v-slots.
-    let positions: [usize; 4] = [
-        1 + PACK_OFF + 16,
-        1 + CHAL_OFF + 32,
-        1 + PACK_OFF + 4,
-        1 + PACK_OFF + 12,
-    ];
-    for pos in positions {
-        let mut tmp: [u8; PROOF_BYTES] = raw;
-        tmp[pos] ^= 0xFF;
-        assert_eq!(
-            Proof::from_bytes(&tmp)
-                .map(|pp| verify(&a, &y, t, &pp))
-                .and_then(|r| r),
-            Err(Error::MalformedEncoding),
-            "reserved flip at {pos} must be MalformedEncoding"
-        );
-    }
+    let pos: usize = 1 + PACK_OFF + 4;
+    let mut tmp: [u8; PROOF_BYTES] = raw;
+    tmp[pos] ^= 0xFF;
+    assert_eq!(
+        Proof::from_bytes(&tmp)
+            .map(|pp| verify(&a, &y, t, &pp))
+            .and_then(|r| r),
+        Err(Error::MalformedEncoding),
+        "v-slot flip at {pos} must be MalformedEncoding"
+    );
 }
 
 /// Rule C8: the salt has NO canonicality rule — it is challenge-bound, not
@@ -150,18 +144,20 @@ fn salt_is_bound_not_canonicalized() {
 /// Rule C9: round-block offsets are exact — `t1`/`z` region confusion fails.
 /// Flipping the last byte of round-0 `t1` (wire `COMMIT_BYTES`) must reject.
 #[test]
-fn round_block_boundary() {    let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
+fn round_block_boundary() {
+    let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     let mut tmp: [u8; PROOF_BYTES] = raw;
     tmp[1 + sq_pq::params::COMMIT_BYTES - 1] ^= 0x01;
-    assert!(
-        Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
-            .and_then(|r| r)
-            .is_err()
+    assert!(Proof::from_bytes(&tmp)
+        .map(|pp| verify(&a, &y, t, &pp))
+        .and_then(|r| r)
+        .is_err());
+    // Sanity: ROUND_BYTES really is the round stride (t1 ++ z).
+    assert_eq!(
+        ROUND_BYTES,
+        sq_pq::params::COMMIT_BYTES + sq_pq::params::Z_PACKED_BYTES
     );
-    // Sanity: ROUND_BYTES really is the stride (round-1 t1 starts there).
-    assert_eq!(ROUND_BYTES, sq_pq::params::COMMIT_BYTES + sq_pq::params::Z_PACKED_BYTES);
 }
 
 /// Rule C11 (all slots): EVERY pack scalar position enforces `< Q`, not
@@ -171,10 +167,9 @@ fn round_block_boundary() {    let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Co
 fn pack_scalars_all_slots_range_checked() {
     let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    for slot in 0..4 {
+    for slot in 0..2 * sq_pq::params::TAU {
         let mut tmp: [u8; PROOF_BYTES] = raw;
-        tmp[1 + PACK_OFF + slot * 4..1 + PACK_OFF + (slot + 1) * 4]
-            .copy_from_slice(&[0xFF; 4]);
+        tmp[1 + PACK_OFF + slot * 4..1 + PACK_OFF + (slot + 1) * 4].copy_from_slice(&[0xFF; 4]);
         assert_eq!(
             Proof::from_bytes(&tmp)
                 .map(|pp| verify(&a, &y, t, &pp))
@@ -183,4 +178,35 @@ fn pack_scalars_all_slots_range_checked() {
             "pack slot {slot} must enforce < Q"
         );
     }
+}
+
+/// Rule C17: framing reads EXACTLY `2·TAU` pack slots — salt bytes are
+/// never consumed as scalars.
+///
+/// Re-mutation finding (2026-10-10): the `2*TAU → 2+TAU` mutant survived
+/// roundtrips because every test salt had small low words (low-counter
+/// scan pattern — since fixed via `common::full_salt`, but this test
+/// pins exactness deterministically regardless of salt discipline). A
+/// proof made under a HIGH-word salt (`0xFF…`, first word `≥ Q`)
+/// verifies honestly; any framing that over-reads into the salt fails
+/// it as `MalformedEncoding`.
+#[test]
+fn framing_reads_exactly_two_tau_slots() {
+    use sq_pq::prover::prove;
+    let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
+    let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
+    let mut proof: Option<Proof> = None;
+    for tail in 0..100u8 {
+        let mut salt: [u8; 32] = [0xFF; 32];
+        salt[31] = 0xFF - tail;
+        if u32::from_le_bytes([salt[0], salt[1], salt[2], salt[3]]) < sq_pq::params::Q {
+            continue; // keep the first salt word above Q (the point)
+        }
+        if let Ok(p) = prove(&a, &w, &y, t, &salt) {
+            proof = Some(p);
+            break;
+        }
+    }
+    let p: Proof = proof.expect("high-word salt proves (deterministic scan)");
+    verify(&a, &y, t, &p).expect("high-word-salt proof verifies");
 }

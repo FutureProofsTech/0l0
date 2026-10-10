@@ -7,13 +7,13 @@
 - H2 soundness: forgery / norm smuggling / grinding / bitflips rejected.
 - H3 ZK: responses statistically hide `w` (conditional uniformity +
   variance review of all wire values).
-- H4 perf/size: `7361 B` fixed (v3 cutover); prover/verifier budgets from bench below.
+- H4 perf/size: `3545 B` fixed (v4 cutover; was `7361 B` at v3); prover/verifier budgets from bench below.
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 111/111 green (dev) and 111/111 green (`--release`:
-  debug asserts off, overflow wraps — same verdicts, incl. exhaustive
-  packer sweep and 58,888-bitflip sweep) —
+- `cargo test`: 125/125 green (dev; v4/v6 cutover 2026-10-10 — was
+  111/111 at v3/v5) incl. exhaustive packer sweep, 30,856-bitflip sweep,
+  74,248-mixed-constrained sweep + O-RANGE tripwire —
   lib 37 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
@@ -26,14 +26,14 @@
   shift bound, joint-TV arithmetic pin, χ² conditional-uniformity exhibit,
   biased-packing gap demo,
   XOF seek-mode KATs),
-  `brutal` 14 (exhaustive 58,888-bitflip sweep, 5k pairs, round swap,
+  `brutal` 13 (exhaustive 30,856-bitflip sweep, 5k pairs, round-swap retired,
   cross-splice, 20k grinding game at 0 accepts, 200-salt census,
   sparsity classes, mask diversity, decode edges, framing, limits,
   seed edges, transcript framing, zero witness),
   `kat_hash` 4 (11/11 official BLAKE3 vectors, XOF separation, bitflip,
   b3sum reference cross-check on 17 sizes),
-  `canonical` 8 (decoder lengths, version sweep, reserved kinds, salt
-  binding, stride, all-slots pack check),
+  `canonical` 9 (decoder lengths, version sweep, reserved kinds, salt
+  binding, stride, all-slots pack check, framing exactness),
   `properties` 5 (seeded completeness ×2, mutation spot, framing,
   ground truth),
   `prove_fuzz` 1 (2000 structured prover cases),
@@ -42,10 +42,14 @@
   hedged-under-legacy, determinism/entropy, salt-reuse exhibit, NUMS e2e),
   `fuzz_in_tree` 3 (2000-case mutation sweep, random arrays, transcript),
   `model_diff` 1 (byte-identical Python differential),
-  `tiny_extract` 1 (488/488 extraction, 0/2400 direct grinds),
+  `tiny_extract` 2 (488/488 extraction, 0/2400 direct grinds; mixed
+  488/488 consistency, 0/2000 grinds),
+  `rmixed` 8 (roundtrips, refusals, domain separation, ctx binding, framing exactness,
+  NUMS e2e, 74,248-constrained sweep, O-RANGE tripwire),
+  `mixed_diff` 1 (byte-identical Python differential + mutants),
   `rbin` 7 (+2048-boundary), `bin_diff` 1,
   `p7_audit` 2 (60-salt statistical gate, salt discipline),
-  `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor `2^170`,
+  `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor `2^85`/round (v3 log said `2^170` two-round total),
   version/reserved, salt determinism),
   `prove_verify` 8 (roundtrips ×2 salts, prover refusal, wrong-`y`/`t`,
   tamper ×2, 65-position bitflip sweep),
@@ -88,7 +92,8 @@
 ## Hypothesis verdicts (v0.1 prototype, Build A revision)
 
 - H1: PASS (roundtrips across salts).
-- H2: PASS for linear/binding (grind-bound `≈2^-170`, sweeps green);
+- H2: PASS for linear/binding (grind-bound `≈2^-85` at TAU=1, v4 cutover;
+  was `≈2^-170`; sweeps green);
   packing closes via extraction (`docs/extraction.md`, `tiny_extract`
   488/488) with quantified opens O1/O2 — PARTIAL label retired.
 - H3: STRONG conditional (accepted responses exactly uniform, χ²-pinned
@@ -96,7 +101,9 @@
   unconditional joint union bound vacuous by construction (0.64) — hiding
   rests on conditional-exact + abort locality + computational mask leg at
   unique-SVP gap `2^11.3` (no longer marginal).
-- H4: PASS (`7361 B`; prover p50 `456us`, verifier p50 `183us`).
+- H4: PASS (`3545 B` v4 wire; R* verify ~143 µs release; mixed-in
+  9401 B prove ~2.8 ms / verify 532 µs, mixed-out 7385 B prove ~0.57 ms /
+  verify 418 µs — see `0l0_chain/rmixed.md`).
 
 ## Per-phase gates (status, Build B)
 

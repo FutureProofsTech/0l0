@@ -3,7 +3,7 @@
 
 //! BRUTAL red-team suite: every feasible attack vector, measured.
 //!
-//! - Exhaustive single-bitflip sweep (all 7361 bytes × all 8 bits).
+//! - Exhaustive single-bitflip sweep (all `PROOF_BYTES` × all 8 bits).
 //!
 //! - Random two-bit pairs, round-block swaps, cross-proof splices.
 //! - 20k-trial direct-grinding game on random wire bytes.
@@ -18,11 +18,11 @@
 
 mod common;
 
-use common::prove_ok;
+use common::{full_salt, prove_ok};
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{COMMIT_BYTES, M_COLS, N_ROWS, PROOF_BYTES, PROOF_VERSION, Q};
-use sq_pq::proof::{Proof, CHAL_OFF, PACK_OFF, ROUND_BYTES};
+use sq_pq::proof::{Proof, PACK_OFF};
 use sq_pq::prover::{prove, sample_witness_for};
 use sq_pq::ring::Poly;
 use sq_pq::transcript::Transcript;
@@ -48,8 +48,8 @@ fn check(raw: &[u8; PROOF_BYTES], a: &MatrixA, y: &Commitment, t: u32) -> Result
         .and_then(|r| r)
 }
 
-/// B1: exhaustive single-bitflip sweep — all 7361 positions × all 8 bits
-/// (58,888 mutants), every one must reject.
+/// B1: exhaustive single-bitflip sweep — all `PROOF_BYTES` positions × all 8
+/// bits (30,856 mutants at TAU=1), every one must reject.
 #[test]
 fn b1_exhaustive_single_bitflip() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
@@ -64,7 +64,11 @@ fn b1_exhaustive_single_bitflip() {
             n += 1;
         }
     }
-    assert_eq!(n, 7361 * 8, "sweep must cover every bit");
+    assert_eq!(
+        n,
+        u32::try_from(PROOF_BYTES * 8).expect("sweep size fits u32"),
+        "sweep must cover every bit"
+    );
     eprintln!("B1 exhaustive bitflip: {n}/{n} rejected");
 }
 
@@ -88,19 +92,14 @@ fn b2_random_two_bit_pairs() {
     }
 }
 
-/// B3: round-block swap (round 0 ↔ round 1 bodies) must reject — the round
-/// index is bound in the challenge.
-#[test]
-fn b3_round_block_swap() {
-    let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
-    let mut tmp: [u8; PROOF_BYTES] = p.to_bytes();
-    // Round blocks: body[0..ROUND] ↔ body[ROUND..2·ROUND] (wire offset +1).
-    for i in 0..ROUND_BYTES {
-        tmp.swap(1 + i, 1 + ROUND_BYTES + i);
-    }
-    assert!(check(&tmp, &a, &y, t).is_err());
-}
+// B3: round-block swap — RETIRED at TAU=1 (v4 cutover).
+//
+// The test swapped round 0 ↔ round 1 bodies to pin round-index challenge
+// binding. With one round there is no second block to swap (the wire is
+// `1 + ROUND`, not `1 + 2·ROUND`); the `round` absorb still exists in the
+// transcript (always byte 0 — verified by construction, and any tamper
+// with the single round body is covered by B1/B2/B4). Restored
+// automatically if TAU ever exceeds 1 — search for this note.
 
 /// B4: cross-proof splice — `t1_0` from a second proof (same `y`, other
 /// salt) transplanted in must reject in both directions.
@@ -119,9 +118,10 @@ fn b4_cross_proof_splice() {
 }
 
 /// B5: direct-grinding game — 20,000 fully random wire proofs (valid
-/// version byte, half with zeroed reserved regions so they reach the
+/// version byte, half with zeroed `v` slot so they reach the
 /// linear equations). Expectation: 0 accepts (each trial faces
-/// `q^-576`-scale equation odds).
+/// `q^-576`-scale equation odds). No reserved regions exist to zero
+/// (trimmed cutover — the wire is exact).
 #[test]
 fn b5_grinding_random_wire() {
     let (a, _w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
@@ -134,9 +134,8 @@ fn b5_grinding_random_wire() {
         }
         raw[0] = PROOF_VERSION;
         if i % 2 == 0 {
-            // Zero the reserved regions to force evaluation of every check.
-            raw[1 + PACK_OFF + 16..=CHAL_OFF].copy_from_slice(&[0; 272]);
-            raw[1 + CHAL_OFF + 32..PROOF_BYTES].copy_from_slice(&[0; 32]);
+            // Zero the `v` slot to force evaluation of every check.
+            raw[1 + PACK_OFF + 4..1 + PACK_OFF + 8].copy_from_slice(&[0; 4]);
         }
         if check(&raw, &a, &y, t).is_ok() {
             accepts += 1;
@@ -147,16 +146,16 @@ fn b5_grinding_random_wire() {
 }
 
 /// B6: 200-salt exhaustion census — honest proving exhausts at the analyzed
-/// rate (per-proof fail ≈ 0.19 → expect ≈ 38/200, σ ≈ 5.5). The band
-/// `[10, 70]` catches a broken sampler (→ ~200) and a disabled rejection
-/// (→ ~0, which would be unsound, not lucky).
+/// rate (TAU=1: per-salt = per-round ≈ 0.86 success → fail ≈ 0.14, expect
+/// ≈ 29/200, σ ≈ 5). The band `[10, 70]` catches a broken sampler
+/// (→ ~200) and a disabled rejection (→ ~0, which would be unsound,
+/// not lucky).
 #[test]
 fn b6_census_200_salts() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let mut exhausted: u32 = 0;
     for i in 0..200u32 {
-        let mut salt: [u8; 32] = [0xC0; 32];
-        salt[..4].copy_from_slice(&i.to_le_bytes());
+        let salt: [u8; 32] = full_salt(0xC0, i);
         match prove(&a, &w, &y, t, &salt) {
             Ok(p) => verify(&a, &y, t, &p).expect("honest verifies"),
             Err(Error::SamplingExhausted) => exhausted += 1,
@@ -183,8 +182,7 @@ fn b7_sparsity_classes() {
     for (w, y, t, tag) in [(w0, y0, 0, "sparse"), (wd, yd, td, "dense")] {
         let mut exhausted: u32 = 0;
         for i in 0..40u32 {
-            let mut salt: [u8; 32] = [0xD0; 32];
-            salt[..4].copy_from_slice(&i.to_le_bytes());
+            let salt: [u8; 32] = full_salt(0xD0, i);
             match prove(&a, &w, &y, t, &salt) {
                 Ok(p) => verify(&a, &y, t, &p).expect("verifies"),
                 Err(Error::SamplingExhausted) => exhausted += 1,
@@ -250,20 +248,20 @@ fn b9_decode_edges() {
     );
 }
 
-/// B10: framing lengths — 0, 7360, 7362, 4577 bytes rejected; exact 7361
-/// with valid content accepted.
+/// B10: framing lengths — 0, `PROOF_BYTES`−1, `PROOF_BYTES`+1, and an interior
+/// wrong length rejected; exact `PROOF_BYTES` with valid content accepted.
 #[test]
 fn b10_framing_lengths() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     assert!(Proof::from_slice(&[]).is_err());
-    assert!(Proof::from_slice(&raw[..7360]).is_err());
+    assert!(Proof::from_slice(&raw[..PROOF_BYTES - 1]).is_err());
     assert!(Proof::from_slice(&raw).is_ok());
     let mut long: Vec<u8> = raw.to_vec();
     long.push(0);
     assert!(Proof::from_slice(&long).is_err());
-    assert!(Proof::from_slice(&[0u8; 4577]).is_err());
+    assert!(Proof::from_slice(&[0u8; 2048]).is_err());
 }
 
 /// B11: API limits fail closed — oversize hash/XOF/transcript inputs.

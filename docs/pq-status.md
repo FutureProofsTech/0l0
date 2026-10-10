@@ -22,8 +22,10 @@ Dilithium held for years before standardization. Not NIST-grade, not fake.
    the Gaussian heuristic under those models.
 4. **256-bit hash.** BLAKE3-256 ⇒ ~128-bit PQ via Grover — standard,
    uncontroversial, vector-pinned (plus reference-binary cross-check).
-5. **Huge ROM margin** (`2^-170`): even steep QROM lifting losses start
-   from a deep buffer, not from the edge.
+5. **ROM grinding bound** (`2^-85` at TAU=1, v4 cutover — was `2^-170`):
+   the QROM analysis (`docs/qrom.md`) was already vacuous under generic
+   reduction at `2^-170`; the cutover does not change that verdict, only
+   the classical-grinding figure (still infeasible at ~2^85 work).
 
 ## What is NOT yet real (the gaps, owned)
 

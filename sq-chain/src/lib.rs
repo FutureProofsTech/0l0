@@ -7,16 +7,17 @@
 //! Contents: spending keys / LWE addresses ([`keys`]), value + note
 //! commitments ([`commitments`]), nullifier serials ([`nullifier`]),
 //! membership Merkle tree ([`merkle`]), transfer transactions with the full
-//! validator pipeline ([`tx`]), wallet helpers ([`wallet`]), and the proof
-//! interface the `R_mixed` protocol will fill ([`proof`]).
+//! validator pipeline ([`tx`]), wallet helpers ([`wallet`]), the proof
+//! interface ([`proof`]), and its real `R_mixed` implementation ([`real`]).
 //!
 //! Status: the statement layer, validation logic, and serialization are
-//! production code (tested). ZERO-KNOWLEDGE PROOFS ARE NOT IMPLEMENTED:
-//! [`proof`] defines stable traits; `tests/` carries a naive oracle
-//! implementation that checks openings by recomputation (pipeline tests
-//! only — it is not zero-knowledge and never ships). The `R_mixed`
-//! protocol (`R_bin` already exists in `sq-pq` as its first building
-//! block) is the next work package; see `../0l0_chain/gadgets.md`.
+//! production code (tested). ZERO-KNOWLEDGE PROOFS ARE REAL: [`real`] wires
+//! the `R_mixed` protocol (`sq_pq::mixed`) into the [`proof`] traits, and
+//! `tests/real_prover.rs` runs the full transfer pipeline on genuine
+//! proofs. `tests/pipeline.rs` keeps the naive oracle (statement wiring
+//! only) as a second, independent pipeline check. The `R_bin` base
+//! protocol already exists in `sq-pq` as the first building block;
+//! see `../0l0_chain/gadgets.md`.
 //!
 //! Owner decisions (made 2026-10-10, recorded in `../0l0_chain/`):
 //! crate `sq-chain` (Cargo forbids the leading digit of `0l0_chain`),
@@ -28,6 +29,7 @@ pub mod keys;
 pub mod merkle;
 pub mod nullifier;
 pub mod proof;
+pub mod real;
 pub mod tx;
 pub mod wallet;
 

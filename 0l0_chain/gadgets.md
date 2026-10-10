@@ -26,6 +26,19 @@ statement meaning — documented, not constrained).
 
 **Cost:** one `R*`-shaped proof per ranged value (~7.4 KB at v3 sizes).
 
+**Status correction (2026-10-10):** the Claim above is pure integer
+mathematics (proven, stands). But "closes through extraction" does NOT
+establish binarity at verify time: rewinding yields a SHORT preimage
+(`A·b* = y` + bounds), and the quadratic is extractor-CHECKED
+(completeness), not soundness-anchored — a prover answering from a
+short non-binary preimage verifies (same open class as O-RANGE; see
+`docs/extraction.md` §7 and the exhibited `R_mixed` case
+`tests/rmixed.rs::mixed_zb_unconstrained_range_gap`). As implemented,
+`R_bin` proves knowledge of a SHORT preimage; its use as a range gadget
+(promised below for `cv`) is UNSOUND until a verifier-side binary
+mechanism exists. Tracked alongside O-RANGE; do not wire `R_bin` into
+consensus on the strength of this section.
+
 ## Value commitment and balance
 
 - `cv = A_v·rcv + a·1` (key-free). Opening knowledge + range on `a` is one

@@ -85,6 +85,7 @@ impl TransferProver for Oracle {
         // Oracle bundle (TESTS ONLY — secrets in clear, see module docs).
         let pk: Address = address_of(sk).map_err(|_| OracleError)?;
         let n: Serial = nullifier(sk).map_err(|_| OracleError)?;
+        assert_eq!(pk, stmt.pk);
         assert_eq!(
             commit_value(stmt.amount, &r.rcv).map_err(|_| OracleError)?,
             stmt.cv
@@ -367,6 +368,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger, Wallet) {
     let in_stmt: InputStatement = InputStatement {
         cv: fund.cv,
         cm: fund.cm,
+        pk: alice_addr,
         nullifier: nullifier(&alice_key).expect("serial"),
         amount: fund.amount,
     };
@@ -396,6 +398,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger, Wallet) {
         inputs: vec![TxInput {
             cv: fund.cv,
             cm: fund.cm,
+            pk: alice_addr,
             nullifier: in_stmt.nullifier,
             amount: fund.amount,
             path: fund_path,

@@ -10,7 +10,7 @@ new XOF, new wire); its F24 finding stays recorded below.
 
 | ID | Vector | Method | Trials | Result |
 |---|---|---|---|---|
-| B1 | Single-bitflip forgery | all 7361 bytes × all 8 bits flipped, one at a time | 58,888 | **58,888/58,888 reject** |
+| B1 | Single-bitflip forgery | all 7361 bytes × all 8 bits flipped, one at a time (v3; v4: 3545 B → 30,856/30,856 reject) | 58,888 | **58,888/58,888 reject** |
 | B2 | Two-bit forgery | 5000 random distinct position pairs, 1 bit each | 5,000 | **5,000/5,000 reject** |
 | B3 | Round confusion | swap round-0 ↔ round-1 body blocks | 1 | reject (round index bound) |
 | B4 | Cross-proof splice | `t1_0` transplant between two proofs (same `y`), both directions | 2 | reject both |
@@ -73,3 +73,14 @@ them).
 - `cargo-fuzz prove_roundtrip`: 33,909 runs, 0 crashes (structure-aware
   prover fuzzing); `cargo-mutants` on `proof.rs`+`verifier.rs`: 186/186
   reachable killed (see `docs/mutation.md`).
+
+## v4/v6 cutover note (2026-10-10, TAU=1 + reserved trim)
+
+Campaign rows above record the v3 wire (7361 B, TAU=2) accurately and
+stand as history. Current wire: R* 3545 B (v4), mixed 9401/7385 B (v6),
+soundness `2^-85` ROM (owner decision). Deltas: B1 re-runs at
+30,856/30,856 reject; B3 round-swap retired (no second round — the
+`round` absorb remains); B5 zeroes the `v` slot (no reserved tails);
+B10 lengths 0/3544/3546/2048; grinding floor per-round unchanged
+(`≥ 2^85`), total now `2^-85` for one round. Mixed sweep: 74,248/74,248
+constrained mutants reject + O-RANGE tripwire (see `rmixed.md`).

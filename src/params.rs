@@ -34,14 +34,19 @@ pub const MASK_BOUND: u32 = 13_000;
 /// weight 26 × ternary witness) with margin 2 (a theorem, not heuristic).
 pub const RESP_BOUND: u32 = 12_972;
 /// Challenge weight: number of nonzero `±1` coefficients per round.
-/// Phase 1.2: weight 26 gives `C(64,26)·2^26 ≈ 2^85` per round,
-/// `≈2^-170` grind-resistance over two rounds (ROM).
+/// Phase 1.2: weight 26 gives `C(64,26)·2^26 ≈ 2^85` per round;
+/// v4 cutover (TAU=1): `≈2^-85` grind-resistance (ROM).
 pub const CHAL_WEIGHT: usize = 26;
 /// Fixed rejection-sampling retry budget for the prover (deterministic salt
 /// derivation; verifier never retries).
 pub const SAMPLING_RETRIES: u8 = 8;
 /// Soundness repetitions (independent mask/challenge draws per round).
-pub const TAU: usize = 2;
+///
+/// 1, not 2 (v4 cutover): one round at 2^-85 challenge space halves all
+/// proof wires. Forgery needs ~2^85 grind work per proof — infeasible —
+/// but this deliberately steps down from the 2^-170 bar (owner decision,
+/// 2026-10-10; see `docs/extraction.md` section 4).
+pub const TAU: usize = 1;
 
 /// Proof-size budget (bytes, wire, versioned). Target: `≤ 10 KB` envelope.
 ///
@@ -50,7 +55,7 @@ pub const TAU: usize = 2;
 /// scalars `u = ⟨r,r⟩`, `v = ⟨r,c⋆w⟩` + reserved) and one challenge block
 /// ([`CHALLENGE_BYTES`]: master salt + reserved; challenge seeds re-derive
 /// from the transcript).
-pub const PROOF_VERSION: u8 = 3;
+pub const PROOF_VERSION: u8 = 4;
 /// Ajtai commitment opening (`N_ROWS` ring elements).
 pub const COMMIT_BYTES: usize = N_ROWS * D * 4;
 /// Response block per repetition, v1 unpacked (`M_COLS` ring elements).
@@ -72,10 +77,15 @@ pub const Z_PACKED_BYTES: usize = 1200;
 pub const Z_PACK_MIN: u32 = PACK_OFFSET - RESP_BOUND;
 /// See [`Z_PACK_MIN`].
 pub const Z_PACK_MAX: u32 = PACK_OFFSET + RESP_BOUND;
-/// Packing block: `u[4] ‖ v[4]` + reserved.
-pub const QUAD_OPEN_BYTES: usize = D * 4 + 32;
-/// Challenge block: master salt (32 B) + reserved (32 B).
-pub const CHALLENGE_BYTES: usize = 64;
+/// Packing block: exactly the `2·TAU` `u/v` scalars.
+///
+/// No reserved tail (TAU=1 cutover removed 280 B of zeros — unenforced
+/// zeros are a malleability vector per audit finding F24, and enforced
+/// zeros are dead weight; future extensions bump the version instead).
+pub const QUAD_OPEN_BYTES: usize = 2 * TAU * 4;
+/// Challenge block: master salt only (32 B reserved tail removed, same
+/// cutover — challenge seeds re-derive from the transcript).
+pub const CHALLENGE_BYTES: usize = 32;
 /// Total wire bytes: 1 version byte + `TAU` rounds + packing + challenge.
 /// Must stay `≤ 10240` (10 KB envelope) with margin.
 pub const PROOF_BYTES: usize =

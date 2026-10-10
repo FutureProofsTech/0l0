@@ -17,5 +17,10 @@ Parent docs: `docs/phase0.md` (target statement `S_chain`),
 `0l0-hardening-plan.md` (phase gates). Implementation: `sq-chain/`
 (statement layer, validation, wallet — production) + `R_bin` in the
 engine (range-gadget building block, tested, differentials green).
-Next work (in order): `R_mixed` protocol design → estimator runs →
-fill the proof traits → review. The ZK proofs do NOT exist yet.
+Status (2026-10-10): `R_mixed` v5 is DESIGNED, IMPLEMENTED
+(`sq_pq::mixed`), and WIRED into the chain (`sq-chain/src/real.rs`,
+`tests/real_prover.rs` green on genuine proofs). Design details and
+measured numbers: `rmixed.md`. OPEN SOUNDNESS ITEM: O-RANGE (amount
+range unproven at verify time — `rmixed.md`, tripwire
+`sq-pq/tests/rmixed.rs::mixed_zb_unconstrained_range_gap`;
+consensus NOT deployable until it closes).

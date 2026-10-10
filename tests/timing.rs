@@ -35,7 +35,8 @@ fn time_it(f: impl Fn()) -> f64 {
 /// Null control: field products must not depend on coefficient values
 /// (fixed loop bounds, branchless reduction).
 #[test]
-fn nwc_timing_independent_of_values() {    let zero: Poly = [0; 64];
+fn nwc_timing_independent_of_values() {
+    let zero: Poly = [0; 64];
     let max: Poly = [Q - 1; 64];
     // Warmup.
     for _ in 0..50 {
@@ -133,13 +134,17 @@ struct Stats {
 
 impl Stats {
     const fn new() -> Self {
-        Self { n: 0, mean: 0.0, m2: 0.0 }
+        Self {
+            n: 0,
+            mean: 0.0,
+            m2: 0.0,
+        }
     }
     fn push(&mut self, x: f64) {
         self.n += 1;
         let d: f64 = x - self.mean;
         self.mean += d / self.n as f64;
-        self.m2 += d * (x - self.mean);
+        self.m2 = d.mul_add(x - self.mean, self.m2);
     }
     fn t_vs(&self, other: &Self) -> f64 {
         let v1: f64 = self.m2 / (self.n - 1) as f64;
@@ -167,9 +172,10 @@ fn dudect_response_ok() {
     let fill = |buf: &mut [Poly; M_COLS], v: u32| {
         for poly in buf.iter_mut() {
             for c in poly.iter_mut() {
-                std::hint::black_box(*c = v);
+                *c = v;
             }
         }
+        std::hint::black_box(&*buf);
     };
     let (mut sa, mut sb): (Stats, Stats) = (Stats::new(), Stats::new());
     for _ in 0..10_000 {
@@ -226,7 +232,7 @@ fn dudect_verify_classes() {
             let mut s: [u8; 32] = [tag; 32];
             s[..4].copy_from_slice(&i.to_le_bytes());
             if let Ok(p) = prove(&a, w, y, t, &s) {
-                return (p, y.clone(), t);
+                return (p, *y, t);
             }
         }
         panic!("no working salt");

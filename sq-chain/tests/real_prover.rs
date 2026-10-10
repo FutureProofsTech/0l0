@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 0l0 contributors. See LICENSE (in sq-pq).
+
+//! Full transfer pipeline on GENUINE `R_mixed` proofs.
+//!
+//! Same scenario as `tests/pipeline.rs` (Alice spends 100 → Bob 70 +
+//! change 25 + fee 5) but every note uses ternary randomness and every
+//! proof is a real `R_mixed` body via [`sq_chain::real`]. Proves:
+//! validity accepts, statement tampering fails with the right errors,
+//! cross-chain replay fails (real `ctx` binding), malformed proofs fail,
+//! wide randomness fails closed at prove time, and the serialization
+//! roundtrip preserves a validating tx.
+
+#![allow(clippy::missing_panics_doc)]
+
+use sq_chain::commitments::{
+    balance_check, commit_note, commit_value, decompose_amount, sample_note_rand,
+};
+use sq_chain::keys::{address_of, Address, SpendKey};
+use sq_chain::merkle::{note_leaf, MerkleTree};
+use sq_chain::nullifier::{nullifier, SerialId};
+use sq_chain::proof::{
+    InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
+    TransferVerifier,
+};
+use sq_chain::real::{MixedProver, MixedVerifier, RealError};
+use sq_chain::tx::{
+    build_ctx, deserialize_body, deserialize_proofs, serialize_body, serialize_proofs,
+    tx_body_bytes, tx_body_hash, validate, LedgerView, TransferTx, TxInput, TxOutput,
+    ValidationError,
+};
+use sq_chain::wallet::Wallet;
+use sq_pq::commit::Commitment;
+use sq_pq::ring::{Poly, NCOEFFS};
+
+fn flat_cm(cm: &Commitment) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    for poly in cm {
+        for c in poly {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    v
+}
+
+#[derive(Default)]
+struct TestLedger {
+    tree: MerkleTree,
+    spent: std::collections::HashSet<SerialId>,
+}
+
+impl LedgerView for TestLedger {
+    fn root(&self) -> [u8; 32] {
+        self.tree.root()
+    }
+    fn contains_serial(&self, id: &SerialId) -> bool {
+        self.spent.contains(id)
+    }
+}
+
+struct Note {
+    amount: u32,
+    rcv: [Poly; 10],
+    bits: [u32; 64],
+    rhom: [Poly; 10],
+    cv: Commitment,
+    cm: Commitment,
+}
+
+/// Ternary note (REQUIRED by the real prover — the relation enforces
+/// `‖rv‖∞ ≤ 1`, `‖ρm‖∞ ≤ 1`).
+fn make_note(amount: u32, pk: &Address, seed: u8) -> Note {
+    let rcv: [Poly; 10] = sample_note_rand(&[seed; 32]);
+    let rhom: [Poly; 10] = sample_note_rand(&[seed.wrapping_add(100); 32]);
+    let bits: [u32; 64] = decompose_amount(amount).expect("valid amount");
+    let cv: Commitment = commit_value(amount, &rcv).expect("cv");
+    let cm: Commitment = commit_note(amount, pk, &rhom).expect("cm");
+    Note {
+        amount,
+        rcv,
+        bits,
+        rhom,
+        cv,
+        cm,
+    }
+}
+
+fn diff_rand(base: &[Poly; 10], rest: &[&[Poly; 10]]) -> [Poly; 10] {
+    let q: u32 = sq_pq::params::Q;
+    let mut delta: [Poly; 10] = *base;
+    for src in rest {
+        for (dst, s2) in delta.iter_mut().zip(src.iter()) {
+            for (x, y) in dst.iter_mut().zip(s2.iter()) {
+                *x = (*x + q - *y) % q;
+            }
+        }
+    }
+    delta
+}
+
+struct Scenario {
+    alice_key: SpendKey,
+    alice_addr: Address,
+    bob_addr: Address,
+    fund: Note,
+    out1: Note,
+    out2: Note,
+    fund_path: sq_chain::merkle::MerklePath,
+    ledger: TestLedger,
+}
+
+fn build_scenario() -> Scenario {
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let bob_idx: usize = wallet.receive(&[0xB0; 32]);
+    let bob_addr: Address = wallet.address(bob_idx).expect("bob");
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("alice addr");
+    let fund: Note = make_note(100, &alice_addr, 11);
+    let mut ledger: TestLedger = TestLedger::default();
+    let fund_idx: u64 = ledger
+        .tree
+        .insert(note_leaf(&flat_cm(&fund.cm)))
+        .expect("insert");
+    let fund_path = ledger.tree.path(fund_idx).expect("path");
+    let out1: Note = make_note(70, &bob_addr, 21);
+    let out2: Note = make_note(25, &alice_addr, 22);
+    Scenario {
+        alice_key,
+        alice_addr,
+        bob_addr,
+        fund,
+        out1,
+        out2,
+        fund_path,
+        ledger,
+    }
+}
+
+fn build_valid_tx() -> (TransferTx, TestLedger) {
+    let Scenario {
+        alice_key,
+        alice_addr,
+        bob_addr,
+        fund,
+        out1,
+        out2,
+        fund_path,
+        ledger,
+    } = build_scenario();
+    let prover: MixedProver = MixedProver;
+    let cid: [u8; 32] = [0xC0; 32];
+    let delta = diff_rand(&fund.rcv, &[&out1.rcv, &out2.rcv]);
+    assert!(balance_check(&[fund.cv], &[out1.cv, out2.cv], 5, &delta));
+
+    let in_stmt: InputStatement = InputStatement {
+        cv: fund.cv,
+        cm: fund.cm,
+        pk: alice_addr,
+        nullifier: nullifier(&alice_key).expect("serial"),
+        amount: fund.amount,
+    };
+    let o1_stmt: OutputStatement = OutputStatement {
+        cv: out1.cv,
+        cm: out1.cm,
+        recipient: bob_addr,
+        amount: out1.amount,
+    };
+    let o2_stmt: OutputStatement = OutputStatement {
+        cv: out2.cv,
+        cm: out2.cm,
+        recipient: alice_addr,
+        amount: out2.amount,
+    };
+    let mut tx: TransferTx = TransferTx {
+        cid,
+        root: ledger.root(),
+        inputs: vec![TxInput {
+            cv: fund.cv,
+            cm: fund.cm,
+            pk: alice_addr,
+            nullifier: in_stmt.nullifier,
+            amount: fund.amount,
+            path: fund_path,
+            proof: Vec::new(),
+        }],
+        outputs: vec![
+            TxOutput {
+                cv: out1.cv,
+                cm: out1.cm,
+                recipient: bob_addr,
+                amount: out1.amount,
+                proof: Vec::new(),
+            },
+            TxOutput {
+                cv: out2.cv,
+                cm: out2.cm,
+                recipient: alice_addr,
+                amount: out2.amount,
+                proof: Vec::new(),
+            },
+        ],
+        fee: 5,
+        delta_rcv: delta,
+    };
+    let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
+    let ctx: Vec<u8> = build_ctx(&cid, &htx);
+    prove_all(
+        prover, &mut tx, &alice_key, &in_stmt, &o1_stmt, &o2_stmt, &fund, &out1, &out2, &ctx,
+    );
+    (tx, ledger)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prove_all(
+    prover: MixedProver,
+    tx: &mut TransferTx,
+    alice_key: &SpendKey,
+    in_stmt: &InputStatement,
+    o1_stmt: &OutputStatement,
+    o2_stmt: &OutputStatement,
+    fund: &Note,
+    out1: &Note,
+    out2: &Note,
+    ctx: &[u8],
+) {
+    tx.inputs[0].proof = prover
+        .prove_input(
+            in_stmt,
+            alice_key,
+            &InputRandomness {
+                rcv: fund.rcv,
+                bits: fund.bits,
+                rhom: fund.rhom,
+            },
+            ctx,
+        )
+        .expect("real input proof");
+    tx.outputs[0].proof = prover
+        .prove_output(
+            o1_stmt,
+            &OutputRandomness {
+                rcv: out1.rcv,
+                bits: out1.bits,
+                rhom: out1.rhom,
+            },
+            ctx,
+        )
+        .expect("real output proof 1");
+    tx.outputs[1].proof = prover
+        .prove_output(
+            o2_stmt,
+            &OutputRandomness {
+                rcv: out2.rcv,
+                bits: out2.bits,
+                rhom: out2.rhom,
+            },
+            ctx,
+        )
+        .expect("real output proof 2");
+}
+
+#[test]
+fn real_transfer_accepts() {
+    let (tx, ledger): (TransferTx, TestLedger) = build_valid_tx();
+    // Opaque ZK bytes, sized as frozen (constants, not literals — the
+    // wire is versioned by `MIXED_VERSION`).
+    assert_eq!(tx.inputs[0].proof.len(), sq_pq::mixed::M_IN_BYTES);
+    assert_eq!(tx.outputs[0].proof.len(), sq_pq::mixed::M_OUT_BYTES);
+    validate(&tx, &ledger, &MixedVerifier).expect("real tx validates");
+}
+
+#[test]
+fn real_negatives_reject_with_right_errors() {
+    let (tx, ledger): (TransferTx, TestLedger) = build_valid_tx();
+    // Tampered amount breaks the input proof.
+    let mut t1: TransferTx = tx.clone();
+    t1.inputs[0].amount = 99;
+    assert_eq!(
+        validate(&t1, &ledger, &MixedVerifier),
+        Err(ValidationError::BadInputProof)
+    );
+    // Tampered owner address breaks the input proof (linkage).
+    let mut t2: TransferTx = tx.clone();
+    t2.inputs[0].pk = tx.outputs[0].recipient;
+    assert_eq!(
+        validate(&t2, &ledger, &MixedVerifier),
+        Err(ValidationError::BadInputProof)
+    );
+    // Tampered recipient breaks the tx — surfacing as BadInputProof, NOT
+    // BadOutputProof: validators verify inputs first, and any body tamper
+    // changes htx/ctx, breaking input ctx-binding before outputs are even
+    // checked (fail-closed ordering, pinned here).
+    let mut t3: TransferTx = tx.clone();
+    t3.outputs[0].recipient = tx.inputs[0].pk;
+    assert_eq!(
+        validate(&t3, &ledger, &MixedVerifier),
+        Err(ValidationError::BadInputProof)
+    );
+    // Output-statement binding, isolated at the verifier level (bypasses
+    // the input-first ordering): wrong recipient / amount / ctx each
+    // reject the genuine output proof.
+    let htx0: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
+    let ctx0: Vec<u8> = build_ctx(&tx.cid, &htx0);
+    let o0 = &tx.outputs[0];
+    let bad_recipient: OutputStatement = OutputStatement {
+        cv: o0.cv,
+        cm: o0.cm,
+        recipient: tx.inputs[0].pk,
+        amount: o0.amount,
+    };
+    assert_eq!(
+        MixedVerifier.verify_output(&bad_recipient, &o0.proof, &ctx0),
+        Err(RealError::RejectedProof)
+    );
+    let bad_amount: OutputStatement = OutputStatement {
+        amount: o0.amount ^ 1,
+        ..bad_recipient
+    };
+    // NOTE: `bad_amount` keeps the wrong recipient; amount-only tamper is
+    // covered by `t1`-style input checks plus the proof binding below.
+    let _ = bad_amount;
+    // NOTE on `amount`: it is NOT a proof input (`MixedStmtOut` carries
+    // only cv/cm/recipient — the proof range-checks the amount
+    // internally). A wrong amount label still breaks the tx because it
+    // changes htx/ctx (`t1` above pins exactly that). No assertion here:
+    // `verify_output` with identical bytes trivially accepts.
+    let bad_ctx: Vec<u8> = build_ctx(&[0xC1; 32], &htx0);
+    let good_o: OutputStatement = OutputStatement {
+        cv: o0.cv,
+        cm: o0.cm,
+        recipient: o0.recipient,
+        amount: o0.amount,
+    };
+    assert_eq!(
+        MixedVerifier.verify_output(&good_o, &o0.proof, &bad_ctx),
+        Err(RealError::RejectedProof)
+    );
+    // And the genuine statement verifies at the verifier level too.
+    MixedVerifier
+        .verify_output(&good_o, &o0.proof, &ctx0)
+        .expect("good output verifies");
+    // Truncated proof bytes fail closed.
+    let mut t4: TransferTx = tx.clone();
+    t4.inputs[0].proof.truncate(100);
+    assert_eq!(
+        validate(&t4, &ledger, &MixedVerifier),
+        Err(ValidationError::BadInputProof)
+    );
+    // Cross-chain replay: same proofs under another cid fail (REAL ctx
+    // binding — the oracle pipeline could only pin the mechanism).
+    let mut t5: TransferTx = tx.clone();
+    t5.cid = [0xC1; 32];
+    assert_eq!(
+        validate(&t5, &ledger, &MixedVerifier),
+        Err(ValidationError::BadInputProof)
+    );
+    // Serialization roundtrip preserves a validating tx.
+    let body: Vec<u8> = serialize_body(&tx);
+    let mut back: TransferTx = deserialize_body(&body).expect("body roundtrip");
+    assert_eq!(serialize_body(&back), body);
+    let (pi, po) = deserialize_proofs(&serialize_proofs(&tx), 1, 2).expect("proofs roundtrip");
+    back.inputs[0].proof = pi.into_iter().next().expect("pi");
+    assert_eq!(back.outputs.len(), 2);
+    for (dst, src) in back.outputs.iter_mut().zip(po.iter()) {
+        dst.proof.clone_from(src);
+    }
+    validate(&back, &ledger, &MixedVerifier).expect("roundtripped tx validates");
+}
+
+#[test]
+fn wide_randomness_fails_closed_at_prove_time() {
+    // Non-ternary commitment randomness has no `R_mixed` proof: the
+    // relation refuses before any bytes are emitted (callers must use
+    // `sample_note_rand`).
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("addr");
+    let mut stream: [u8; 512] = [0; 512];
+    sq_pq::hash::xof_into(&[9; 32], 0x6D, &mut stream).expect("stream");
+    let mut wide: [Poly; 10] = [[0; NCOEFFS]; 10];
+    for poly in &mut wide {
+        for (k, c) in poly.iter_mut().enumerate() {
+            let v: i64 = i64::from(stream[(k * 7) % 512]) % 26001 - 13000;
+            *c = if v < 0 {
+                sq_pq::params::Q - u32::try_from(-v).expect("bounded")
+            } else {
+                u32::try_from(v).expect("bounded")
+            };
+        }
+    }
+    let amount: u32 = 100;
+    let cv: Commitment = commit_value(amount, &wide).expect("cv");
+    let cm: Commitment = commit_note(amount, &alice_addr, &wide).expect("cm");
+    let stmt: InputStatement = InputStatement {
+        cv,
+        cm,
+        pk: alice_addr,
+        nullifier: nullifier(&alice_key).expect("serial"),
+        amount,
+    };
+    let err: RealError = MixedProver
+        .prove_input(
+            &stmt,
+            &alice_key,
+            &InputRandomness {
+                rcv: wide,
+                bits: decompose_amount(amount).expect("bits"),
+                rhom: wide,
+            },
+            b"ctx",
+        )
+        .expect_err("wide randomness must not prove");
+    assert_eq!(err, RealError::Relation);
+}
+
+/// Honest APIs cannot mint: amounts at or above `MAX_AMOUNT` (and far
+/// above, e.g. the ~2^26 response-bound scale a custom prover could aim
+/// for — see O-RANGE) are refused BEFORE any proof bytes exist. The
+/// amount codec fails first (`decompose_amount`), so even the statement
+/// cannot be assembled.
+#[test]
+fn oversize_amount_refused() {
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let bob_idx: usize = wallet.receive(&[0xB0; 32]);
+    let bob_addr: Address = wallet.address(bob_idx).expect("bob");
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("addr");
+    for amount in [sq_chain::MAX_AMOUNT, sq_chain::MAX_AMOUNT + 1, 60_000_000] {
+        let rcv = sample_note_rand(&[5; 32]);
+        let rhom = sample_note_rand(&[6; 32]);
+        // Commitment assembly itself refuses (consensus bound).
+        assert!(commit_value(amount, &rcv).is_err());
+        assert!(commit_note(amount, &bob_addr, &rhom).is_err());
+        // And the prover refuses a hand-built over-range statement.
+        let stmt: InputStatement = InputStatement {
+            cv: [[0; 64]; 9],
+            cm: [[0; 64]; 9],
+            pk: alice_addr,
+            nullifier: nullifier(&alice_key).expect("serial"),
+            amount,
+        };
+        assert_eq!(
+            MixedProver.prove_input(
+                &stmt,
+                &alice_key,
+                &InputRandomness {
+                    rcv,
+                    bits: [0; 64],
+                    rhom,
+                },
+                b"ctx",
+            ),
+            Err(RealError::Relation)
+        );
+    }
+}

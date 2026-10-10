@@ -38,8 +38,9 @@ Gap table (GH over planted upper bound — the comparable figure):
   exhibited) + abort locality. The `(t1, u)` signal is answered by the
   mask leg above — no longer marginal. See `tools/renyi.py` (v3 verdict)
   and `docs/reduction.md` O3–O5.
-- **Forgery is grind-plus-unique-SVP defense in depth:** `≈2^-170` ROM
-  transcript grinding × per-attempt kernel BDD at gap `2^10.3`.
+- **Forgery is grind-plus-unique-SVP defense in depth:** `≈2^-85` ROM
+  transcript grinding at TAU=1 (v4 cutover; was `2^-170`) × per-attempt
+  kernel BDD at gap `2^10.3`.
 
 ## What would change the verdict
 

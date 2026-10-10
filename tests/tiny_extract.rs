@@ -52,3 +52,32 @@ fn tiny_extraction_total() {
     // Direct grinding: 8 equations over Z_17 per trial -> expect 0 accepts.
     assert_eq!(grind, 0, "no random trial may satisfy 8 equations");
 }
+
+/// Tiny-model `R_mixed` consistency gate: shells out to `tools/tiny_mixed.py`.
+///
+/// Pins the EXTRACTOR (completeness direction): every rewind-usable
+/// challenge pair over HONEST transcripts extracts `(b*, ab*, r*)` with
+/// `y1 = A1.r*+ab*` AND `ab*` consistent with `b*` AND the exact packing
+/// scalar; direct grinding accepts nothing. This is NOT a soundness
+/// argument for range (see `docs/extraction.md` section 7 and O-RANGE):
+/// it exhibits the checks, which acceptance does not entail.
+#[test]
+fn tiny_mixed_consistency_total() {
+    let out: std::process::Output = Command::new("python3")
+        .arg("tools/tiny_mixed.py")
+        .output()
+        .expect("python3 must run tools/tiny_mixed.py on this PC");
+    assert!(out.status.success(), "tiny mixed model failed");
+    let report: String = String::from_utf8(out.stdout).expect("utf8 report");
+    let (inv, total, ext, inv2, grind, trials): (u32, u32, u32, u32, u32, u32) =
+        result_line(&report);
+    assert_eq!(total, 552, "24 challenges -> 552 ordered pairs");
+    assert_eq!(inv, inv2, "consistent denominators");
+    assert_eq!(trials, 2000);
+    assert!(inv >= 400, "rewind-usable pairs {inv}/{total}");
+    // Extraction-closed consistency exhibited: linear claim + amount
+    // agreement + packing scalar hold for EVERY usable pair.
+    assert_eq!(ext, inv, "mixed extraction must be total over usable pairs");
+    // Direct grinding: 4 equations over Z_17 per trial -> expect 0 accepts.
+    assert_eq!(grind, 0, "no random trial may satisfy 4 equations");
+}

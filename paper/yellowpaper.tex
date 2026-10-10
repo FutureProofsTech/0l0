@@ -7,20 +7,22 @@
 
 \newtheorem{definition}{Definition}[section]
 
-\title{0l0 Yellow Paper: Formal Specification of the v2 Proof System}
-\author{0l0 contributors\\ \texttt{0l0} v0.3.0 prototype}
-\date{2026-09-30}
+\title{0l0 Yellow Paper: Formal Specification of the v4/v6 System}
+\author{0l0 contributors\\ \texttt{0l0} v0.5.1 prototype}
+\date{2026-10-10}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-This document normatively specifies the \texttt{0l0} v0.3.0 proof
+This document normatively specifies the current \texttt{0l0} proof
 system: symbols, domains, data structures with exact byte layouts,
 deterministic algorithms for proving and verification, the Fiat--Shamir
-transcript schedule, and test vectors. It is the companion to the
-whitepaper (protocol and theorems); in case of divergence between prose
-and code, the test suite decides, and this paper is amended.
+transcript schedules, the chain statement, and test vectors. It covers
+$R^*$ (v4), $R_{\mathrm{bin}}$ (v4), $R_{\mathrm{mixed}}$ (v6), and the
+\texttt{sq-chain} transfer statement. Companion to the whitepaper
+(protocol and theorems); in case of divergence between prose and code,
+the test suite decides, and this paper is amended.
 \end{abstract}
 
 \tableofcontents
@@ -35,12 +37,14 @@ and code, the test suite decides, and this paper is amended.
 Symbol & Value & Definition \\
 \midrule
 $D$ & $64$ & ring degree, $R_q = \mathbb{Z}_q[X]/(X^D+1)$ \\
-$q$ & $1073750017$ & prime field modulus, $q = 2^{30}+2^{13}+1$ \\
+$q$ & $1073750017$ & prime, $q = 2^{30}+2^{13}+1$ \\
 $n, m$ & $9$, $10$ & commitment matrix shape over $R_q$ \\
 $\beta, B$ & $1$, $64$ & witness norm bounds \\
-$S, S'$ & $13000$, $12972$ & mask / response bounds \\
+$S, S'$ & $13000$, $12972$ & $R^*$ mask / response bounds \\
+$S_m, S'_m$ & $16384$, $16356$ & mixed mask / response bounds \\
+$S_a$ & $2^{26}$ & amount-element mask half-width \\
 $w_c$ & $26$ & challenge weight \\
-$\tau$ & $2$ & rounds \\
+$\tau$ & $1$ & rounds (v4 cutover) \\
 $W_{64}$ & $817737403$ & primitive $64$-th root of unity mod $q$ \\
 $\psi$ & $187094501$ & $128$-th root with $\psi^2 = W_{64}$ \\
 \bottomrule
@@ -48,10 +52,17 @@ $\psi$ & $187094501$ & $128$-th root with $\psi^2 = W_{64}$ \\
 \caption{Frozen constants. All integers are unsigned unless stated.}
 \end{table}
 
-Domain tags (single bytes): matrix expansion $0x41$; round challenges
-$0x50$; mask sampling $0x42$; test witness sampler $0x77$.
+Domain tags (single bytes): matrix expansion $0x41$; mask sampling
+$0x42$ with per-poly suffix $0x6D\Vert c$; round challenges $0x50$;
+test witness sampler $0x77$ ($R^*$) / $0x79$ (mixed); mixed mask blocks
+$0xB0$ (bits), $0xB1$ (key), $0xB2$ (value randomness), $0xB3$ (note
+randomness), $0xB4$ (amount element); chain keys $0x6B$, chain test
+randomness $0x6D$, chain note randomness $0x6E$. Transcript roots:
+\texttt{sq-pq/v0.3/R*} (legacy; ctx variant \texttt{/R*-ctx}),
+\texttt{sq-pq/v0.3/R*-bin} (+ \texttt{-ctx}),
+\texttt{sq-pq/v0.4/R*-mixed} (+ \texttt{-ctx}).
 
-\section{Data structures}
+\section{$R^*$ data structures}
 
 Polynomials are $64$ coefficients in $[0,q)$, coefficient-major,
 little-endian 32-bit words unless packed. A \emph{centered} value is
@@ -64,19 +75,23 @@ $c - q$ if $c > q/2$ else $c$.
 Object & Bytes & Layout \\
 \midrule
 \texttt{t1} round commitment & $2304$ & $9$ polys $\times$ LE32 coeffs \\
-\texttt{z} response (unpacked) & $2560$ & $10$ polys $\times$ LE32 coeffs \\
 \texttt{z} response (packed) & $1200$ & $640 \times 15$-bit offset-binary words, LSB-first \\
-\texttt{pack} block & $288$ & $u_0[4]\,0[4]\,u_1[4]\,0[4]$ then $272$ zero bytes \\
-\texttt{chal} block & $64$ & master salt ($32$) then $32$ zero bytes \\
-proof & $7361$ & version byte ($3$) then round$_0$, round$_1$, pack, chal \\
+\texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ canonically zero \\
+\texttt{chal} block & $32$ & master salt (no reserved tail) \\
+proof & $3545$ & version byte ($4$) then round, pack, chal \\
 \bottomrule
 \end{tabular}
-\caption{Exact wire layout. Packed words are offset-binary
+\caption{Exact v4 wire layout. Packed words are offset-binary
 $w = \bar{z} + 16384$ for centered $\bar{z}$; valid iff
-$3412 \le w \le 29356$ (one check enforces canonicality and bound).}
+$28 \le w \le 32740$ (one check enforces canonicality and bound).
+No reserved regions exist.}
 \end{table}
 
-\section{Algorithms}
+$R_{\mathrm{bin}}$ uses the identical wire and algorithms under the
+\texttt{R-bin} rel label (no $t$); witness bits are $0/1$ with high
+coefficients zero.
+
+\section{$R^*$ algorithms}
 
 \begin{definition}[Commit]
 $t = A\cdot w$ with negacyclic products via negative wrapped convolution:
@@ -84,46 +99,123 @@ twist by $\psi^j$, size-64 NTT, pointwise multiply, inverse NTT, untwist.
 Normative result equals schoolbook $O(D^2)$ multiplication bitwise.
 \end{definition}
 
-\begin{definition}[Prove, per round $j$ with salt $s$]
+\begin{definition}[Sample masks]
+Per poly $c$: XOF stream from $\mathit{seed}\Vert\texttt{0x6D}\Vert c$
+under tag $0x42$; consume LE32 words with rejection (unbiased mod
+$2S+1$); center to $[-S,S]$ as mod-$q$ representatives. Shortfall is
+\textsf{SamplingExhausted}.
+\end{definition}
+
+\begin{definition}[Prove, round $j=0$ with salt $s$]
 For $\mathit{attempt} \in \{0,\dots,7\}$: seed
 $\gets H(s\Vert j\Vert\mathit{attempt})$; sample mask $r$ uniform on
-$[-S,S]^{640}$ by rejection from the XOF stream; $t_1 \gets A\cdot r$;
+$[-S,S]^{640}$; $t_1 \gets A\cdot r$;
 $u \gets \langle r,r\rangle$. Let $h$ be the transcript output of
-Section~4; the challenge $c \gets \texttt{Expand}(h)$
-is sparse ternary with exactly $26$ nonzero $\pm 1$ entries.
+Section~5; the challenge $c \gets \texttt{Expand}(h)$
+is sparse ternary with exactly $26$ nonzero $\pm 1$ entries (distinct
+positions from XOF bytes $0..96$, signs from bytes $96..$).
 Respond $z \gets r + c\star w$; accept iff
 $\lVert z\rVert_\infty \le S'$.
 \end{definition}
 
 \begin{definition}[Verify]
-Parse version ($=3$), enforce zero regions and packed-word ranges, then per
-round re-derive $c$ and check $A\cdot z = t_1 + c\star y$ and
+Parse version ($=4$), enforce the $v_0$ zero and packed-word ranges and
+$u_0 < q$, then re-derive $c$ and check $A\cdot z = t_1 + c\star y$ and
 $\lVert z\rVert_\infty \le S'$. Reject on any failure
 (\textsf{MalformedEncoding} for encoding, \textsf{VerificationFailed} else).
 \end{definition}
 
-\section{Transcript schedule}
+\section{$R_{\mathrm{mixed}}$ algorithms}
 
-\texttt{FS} absorbs, in order: \texttt{params} ($D,q,\beta,B,S',\tau$,
+Witness blocks (input): bits $b$ (20 binary + 44 zero), amount element
+$a = [a_0,0,\dots]$ ($a_0 < 2^{20}$), key $sk$ (4 ternary), $r_v, r_m$
+(10 ternary each); output drops $sk$. Masks ride independent block seeds
+$H(\mathit{seed}\Vert\mathit{tag})$, $\mathit{tag} \in$
+\texttt{0xB0}--\texttt{0xB4}, at block scales ($2^{26}$ for $a$). Response
+$z = r + c\star\mathit{secret}$ per block; accept iff small blocks
+$\le 16356$ and amount block $\le 2^{26}-2^{20}$ (16 attempts per salt;
+64-salt outer search by chain callers).
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lll}
+\toprule
+Object & Bytes & Layout \\
+\midrule
+\texttt{t1cv}, \texttt{t1cm} & $2304$ each & $9$ polys $\times$ LE32 \\
+\texttt{t1pk}, \texttt{t1n} & $768$ each & $3$ polys (input only) \\
+\texttt{z} small blocks & $3000$ in / $2520$ out & 15-bit words \\
+\texttt{z} amount block & $216$ & $64 \times 27$-bit words \\
+\texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ zero \\
+\texttt{chal} block & $32$ & master salt \\
+input proof & $9401$ & version ($6$) + round + pack + chal \\
+output proof & $7385$ & version ($6$) + round + pack + chal \\
+\bottomrule
+\end{tabular}
+\caption{Exact v6 mixed wire layout. No reserved regions.}
+\end{table}
+
+Verification per round: $A_v z_{rv} + z_a = t_{1,cv} + c\star c_v$;
+$A_m z_{rm} + z_a + c\star\mathit{link} = t_{1,cm} + c\star c_m$ with
+$\mathit{link} = A_{pk}\cdot(\mathit{recipient}\Vert 0)$;
+$A_p z_{sk} = t_{1,pk} + c\star\mathit{pk}$ and
+$A_n z_{sk} = t_{1,n} + c\star N$ (input only); response bounds on all
+blocks. Amount range is \emph{not} established here (O-RANGE):
+verification bounds the amount element ($\lesssim 2^{26}$); the binary
+decomposition and bit/element consistency are prover-side plus
+extractor-checked only.
+
+\section{Transcript schedules}
+
+$R^*$ absorbs, in order: \texttt{params} ($D,q,\beta,B,S',\tau$,
 version), \texttt{A} ($H$ of the flattened matrix), \texttt{y} (2304 B),
 \texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} (2304 B),
-\texttt{u}. Absorption is $H(\mathit{state}\Vert\mathit{label}\Vert
+\texttt{u}. $R_{\mathrm{bin}}$ adds \texttt{rel} = \texttt{R-bin} and
+drops \texttt{t} (ctx variants absorb \texttt{ctx} after the statement).
+$R_{\mathrm{mixed}}$ absorbs: \texttt{params}, \texttt{rel} =
+\texttt{R-mixed-in/out}, matrix digests (\texttt{Adv}, \texttt{Adm},
+\texttt{Apk}, plus \texttt{Ap}, \texttt{An} for inputs), statement
+(\texttt{ycv}, \texttt{ycm}, plus \texttt{ypk}, \texttt{yn} for inputs
+or \texttt{yrc} recipient for outputs), optional \texttt{ctx},
+\texttt{salt}, \texttt{round}, per-equation \texttt{t1}s, \texttt{u}.
+Absorption is $H(\mathit{state}\Vert\mathit{label}\Vert
 \mathit{len}_{16}\Vert\mathit{data})$ (data over 1024 B is digested first);
-labels $\le 64$ B, data $\le 4096$ B. Challenges squeeze 32 B under tag
-$0x50$. The hash and XOF are BLAKE3-32 official seek mode (spec-exact,
-vector-pinned).
+labels $\le 64$ B, data $\le 4096$ B ($\mathit{ctx} \le 2048$ B).
+Challenges squeeze 32 B under tag $0x50$. The hash and XOF are BLAKE3-32
+official seek mode (spec-exact, vector-pinned).
+
+\section{Chain statement (\texttt{sq-chain})}
+
+Matrices (NUMS, hashed seed strings): value
+(\texttt{0l0-chain/value-commitment/v0}), note
+(\texttt{0l0-chain/note-commitment/v0}), address-link
+(\texttt{0l0-chain/addr-link/v0}), address
+(\texttt{0l0-chain/address/v0}, $3\times 4$ submatrix),
+serial (\texttt{0l0-chain/serial/v0}, $3\times 4$ submatrix).
+Notes: $c_v = A_v r_v + a$, $c_m = A_m r_m + a + A_{pk}(pk\Vert 0)$,
+$a < 2^{20}$, ternary randomness; $\mathit{pk} = A_p sk$,
+$N = A_n sk$. Transactions ($1$--$8$ inputs/outputs, fee $\le 2^{24}$)
+validate shape $\to$ membership (depth-32 Merkle paths) $\to$ freshness
+$\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
+\Vert h_{tx}$ (68 B) $\to$ balance
+$A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$.
+Envelope cap 80 KB; reference 2-in-2-out $\approx 34$ KB. Input proofs
+take the public owner address ($pk_{in}$) as statement input.
 
 \section{Test vectors}
 
 Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[2;32]$
 (full values: run \texttt{examples/vectors}):
 \begin{itemize}
-\item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots}.
+\item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots} (unchanged by
+  the cutover — commitments are TAU-independent).
 \item $t = $ \texttt{97010000} (LE32 of $407$, the witness support weight).
-\item proof ($7361$ B, version byte \texttt{03}),
-  first $32$ bytes \texttt{034f1488\ldots}; SHA-256:
-{\footnotesize\begin{verbatim}81a471b2cc6f8d76baca3ce33ec96b4ae22cbb4a1f04
-32f47098e107b7cd60fd\end{verbatim}}
+\item $R^*$ proof ($3545$ B, version byte \texttt{04}), begins
+  \texttt{044f1488\ldots} (full bytes: run the example; byte-identical in
+  \texttt{tools/model.py} via \texttt{tools/diff\_vectors.py}).
+\item Mixed vectors: run \texttt{examples/vectors\_mixed} (byte-identical
+  via \texttt{tools/diff\_mixed.py}); $R_{\mathrm{bin}}$ via
+  \texttt{examples/vectors\_bin} (\texttt{tools/diff\_bin.py}).
 \end{itemize}
 BLAKE3 vectors: the 11 official $n \in \{0,1,2,31,32,63,64,65,1023,1024,
 1025\}$ cases with input $i \bmod 251$ (see \texttt{tests/kat\_hash.rs}).

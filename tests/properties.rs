@@ -21,7 +21,7 @@ use common::prove_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION, Q};
-use sq_pq::proof::Proof;
+use sq_pq::proof::{Proof, CHAL_OFF, PACK_OFF};
 use sq_pq::prover::{check_relation, check_relation_bin, sample_binary_for, sample_witness_for};
 use sq_pq::ring::Poly;
 use sq_pq::verifier::{verify, verify_bin};
@@ -46,14 +46,20 @@ fn seed32(s: &mut u64, tag: u8) -> [u8; 32] {
 /// Completeness: 60 random (matrix, ternary-witness) pairs roundtrip.
 #[test]
 fn prop_completeness_star() {
-    let mut s: u64 = 0xC0FFEE;
+    let mut s: u64 = 0x00C0_FFEE;
     for i in 0..60u64 {
         let a: MatrixA = derive_matrix(&seed32(&mut s, 0xA1)).expect("matrix");
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) =
             sample_witness_for(&a, &seed32(&mut s, 0xB2));
-        assert!(check_relation(&a, &w, &y, t), "case {i}: sampled must satisfy");
+        assert!(
+            check_relation(&a, &w, &y, t),
+            "case {i}: sampled must satisfy"
+        );
         let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, (i % 251) as u8);
-        assert!(verify(&a, &y, t, &p).is_ok(), "case {i}: honest must verify");
+        assert!(
+            verify(&a, &y, t, &p).is_ok(),
+            "case {i}: honest must verify"
+        );
     }
 }
 
@@ -64,9 +70,15 @@ fn prop_completeness_bin() {
     for i in 0..60u64 {
         let a: MatrixA = derive_matrix(&seed32(&mut s, 0xA1)).expect("matrix");
         let (b, y): ([Poly; M_COLS], Commitment) = sample_binary_for(&a, &seed32(&mut s, 0xB2));
-        assert!(check_relation_bin(&a, &b, &y), "case {i}: sampled must satisfy");
+        assert!(
+            check_relation_bin(&a, &b, &y),
+            "case {i}: sampled must satisfy"
+        );
         let (p, _): (Proof, [u8; 32]) = prove_bin_ok(&a, &b, &y, (i % 251) as u8);
-        assert!(verify_bin(&a, &y, &p).is_ok(), "case {i}: honest must verify");
+        assert!(
+            verify_bin(&a, &y, &p).is_ok(),
+            "case {i}: honest must verify"
+        );
     }
 }
 
@@ -81,13 +93,14 @@ fn prop_mutation_rejects() {
     for i in 0..200 {
         let mut tmp: [u8; PROOF_BYTES] = raw;
         // Mutate exactly one of: version, t1 byte, z byte, pack word, salt.
+        // Offsets symbolic (trimmed wire: quads are 2·TAU scalars, no tails).
         let region: u64 = splitmix(&mut s) % 5;
         let pos: usize = match region {
             0 => 0,
             1 => 1 + (splitmix(&mut s) % 2304) as usize,
             2 => 1 + 2304 + (splitmix(&mut s) % 1200) as usize,
-            3 => 1 + 7008 + (splitmix(&mut s) % 16) as usize,
-            _ => 1 + 7296 + (splitmix(&mut s) % 32) as usize,
+            3 => 1 + PACK_OFF + (splitmix(&mut s) % 8) as usize,
+            _ => 1 + CHAL_OFF + (splitmix(&mut s) % 32) as usize,
         };
         tmp[pos] ^= 1 << (splitmix(&mut s) % 8);
         let res: Result<(), Error> = Proof::from_bytes(&tmp)
@@ -146,7 +159,7 @@ fn prop_relation_ground_truth() {
         let y: Commitment = sq_pq::commit::commit(&a, &w);
         let t: u32 = sq_pq::prover::inner_prod(&w, &w);
         assert!(check_relation(&a, &w, &y, t), "case {i}: honest holds");
-        let c: usize = (splitmix(&mut s) % M_COLS as u64) as usize;
+        let c: usize = usize::try_from(splitmix(&mut s) % M_COLS as u64).expect("small");
         let k: usize = (splitmix(&mut s) % 64) as usize;
         w[c][k] = 2;
         assert!(

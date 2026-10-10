@@ -25,6 +25,9 @@ pub struct InputStatement {
     pub cv: Commitment,
     /// Note commitment of the spent note.
     pub cm: Commitment,
+    /// Claimed owner address (public — bound inside the proof via the
+    /// address-link equation; `relation.md` §5 `pk_in`).
+    pub pk: Address,
     /// Nullifier (must be fresh in the ledger set).
     pub nullifier: Serial,
     /// Claimed amount (checked against openings by the prover/oracle;

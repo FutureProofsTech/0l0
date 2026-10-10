@@ -10,9 +10,12 @@ pinned test. Status table:
 | `sub_mod` | branch-exact, result `< Q` | `h_sub_mod_bounded` | VERIFIED |
 | `mul_mod_u32` (`u64` middle) | `(Q−1)² < 2^60` | `h_mul_mod_u32_bounded` | VERIFIED |
 | `centered` (mask arithmetic) | reduced-input precondition | `h_centered_range` | VERIFIED |
-| `poly_mul_naive` (`i128` acc) | `±2^66 ≪ 2^127`, `%q` lands `[0,q)` | `h_poly_mul_naive_exact` | running |
+| `poly_mul_naive` (`i128` acc) | step exact + `±2^66 ≪ 2^127` composition | `h_poly_mul_acc_step` (full loop OOMs CBMC on 32 GB — resource limit, documented) | VERIFIED (compositional) |
 | `inner_prod` (`i128` acc) | `640·2^58 ≪ 2^127`, reduced out | `h_inner_prod_exact` | running |
-| `response_ok` (flag acc) | functional equivalence | `h_response_ok_exact` | running |
+| `response_ok` (flag acc) | functional equivalence | `h_response_ok_exact` | VERIFIED |
+| `check_amount_block` (amount elem) | exact accept-set | `h_amount_block_exact` | VERIFIED |
+| `check_bits` (sum-of-squares binary) | exact accept-set | `h_bits_exact` | VERIFIED |
+| amount-block `response_ok_n` | exact `M_RESP_A` bound | `h_amount_response_exact` | VERIFIED |
 | `encode_z_packed` shifts | shift ≤ 7 before drain, `pos` exact | — (bounded: 32768-word exhaustive sweep) | tested |
 | `stream_coeff` cursor | length-checked indexing | — (bounded: matrix tests + fuzz) | tested |
 

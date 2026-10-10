@@ -58,7 +58,8 @@ invertibility frequency itself (`challenge_differences_invertible`).
   `0/2400` (expectation `≈ 6e-7`). Full: `(2^30)^-576 = 2^-17280`/trial.
 - Forking error (same commitment, fresh challenge): `1/|C|` per round.
   Tiny: `1/24` (exact, enumerated). Full: `1/(C(64,26)·2^26) = 2^-85.1`
-  per round, `≈2^-170` over two rounds (pinned by `grinding_space_floor`).
+  per round, `≈2^-85` over one round (v4 cutover halved TAU=2→1; pinned
+  by `grinding_space_floor`).
 
 ## 5. Quantified items (final status)
 
@@ -78,3 +79,33 @@ invertibility frequency itself (`challenge_differences_invertible`).
   spectrum is the right question (`nwc_has_zero`); weight-2 negacyclic
   differences are provably always invertible (`ζ^d = ±1` impossible for
   `0 < |d| < 64`). Heuristics lose to measurement; both are recorded.
+
+## 7. What extraction does NOT close (O-RANGE correction, 2026-10-10)
+
+§1's impossibility argument cuts both ways, and §§2–3 overclaim in one
+sentence: "the checks then pass iff the prover knew a satisfying
+witness" proves extraction-COMPLETENESS (honest prover ⇒ checks pass),
+not soundness (acceptance ⇒ valid witness exists). Rewinding a
+convincing prover yields `w*` satisfying the LINEAR equations with
+shortness-derived bounds — nothing more. Any NON-LINEAR property
+(packing, binarity, amount consistency, amount range) is
+extractor-CHECKED, not soundness-anchored: a prover whose responses
+satisfy the linear equations + response bounds verifies, whether or not
+any valid full witness exists. Status per property:
+
+| Property | Verifier equation? | Proven at verify time? |
+|---|---|---|
+| Linear `A·w = y` + shortness | yes (per-row + bounds) | YES (standard forking) |
+| Packing `⟨w,w⟩ = t` | no (`u` scalar only) | NO (admitted §1; `biased_packing_scalars_still_verify` exhibits acceptance with false `u`) |
+| `R_bin` binarity | no (bound only) | NO — `R_bin` proves SHORT preimage; binary-ness is extractor-checked only |
+| `R_mixed` bit↔element consistency | no | NO (same class) |
+| `R_mixed` amount range `0 ≤ a < 2^20` | no (`z_b` bound-checked only; statement commits solely to the amount element) | NO — O-RANGE: proofs establish `‖a*‖∞ ≲ 2^26` only. Exhibited: `rmixed::mixed_zb_unconstrained_range_gap` (`z_b` flips verify OK). A custom prover can validate ~2^26-scale amounts under cosmetic labels (inflation once deployed); honest APIs cannot (`check_relation` refuses `≥ 2^20` pre-proof). |
+
+A bound label or transcript absorb WITHOUT equation-use cannot fix this
+(vacuous — the `yrc` precedent works only because the link equation
+consumes it). A sound range needs Stern-grade binary machinery
+(scalar-challenge quadratic cross-check), which does not adapt to NWC
+challenges without novel protocol design — out of v1 scope, tracked as
+O-RANGE in `0l0_chain/rmixed.md`. The chain overflow theorem
+(`(nin+nout)·MAX_AMOUNT < q`) is therefore UNSATISFIED: prototype
+plumbing is complete and correct, consensus is NOT deployable.

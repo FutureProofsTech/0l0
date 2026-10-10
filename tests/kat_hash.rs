@@ -8,6 +8,7 @@
 
 use core::fmt::Write as _;
 use sq_pq::hash::{hash, xof_into};
+use std::io::Write as _;
 
 fn pattern(n: usize) -> Vec<u8> {
     (0..n)
@@ -112,7 +113,9 @@ fn b3sum_reference_crosscheck() {
         "b3sum --version failed — install the official binary"
     );
     // Empty, tiny, block/chunk boundaries (±1), multi-chunk, max input.
-    for n in [0, 1, 3, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2048, 4096, 8192, 16384, 32768] {
+    for n in [
+        0, 1, 3, 63, 64, 65, 127, 128, 129, 1023, 1024, 1025, 2048, 4096, 8192, 16384, 32768,
+    ] {
         let input: Vec<u8> = pattern(n);
         let mut child: std::process::Child = Command::new("b3sum")
             .arg("--raw")
@@ -120,7 +123,6 @@ fn b3sum_reference_crosscheck() {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("spawn b3sum");
-        use std::io::Write as _;
         child
             .stdin
             .as_mut()

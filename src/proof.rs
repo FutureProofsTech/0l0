@@ -20,8 +20,8 @@
 
 use crate::error::{Error, Result};
 use crate::params::{
-    CHALLENGE_BYTES, COMMIT_BYTES, M_COLS, PACK_BITS, PACK_OFFSET, PROOF_BYTES, PROOF_VERSION,
-    QUAD_OPEN_BYTES, TAU, Z_PACKED_BYTES,
+    CHALLENGE_BYTES, COMMIT_BYTES, M_COLS, PROOF_BYTES, PROOF_VERSION, QUAD_OPEN_BYTES, TAU,
+    Z_PACKED_BYTES,
 };
 use crate::ring::{Poly, NCOEFFS};
 
@@ -42,7 +42,7 @@ const _: () = assert!(
     "layout fills body"
 );
 const _: () = assert!(ROUND_BYTES == 3504, "round layout");
-const _: () = assert!(PROOF_BYTES == 7361, "v3 wire size");
+const _: () = assert!(PROOF_BYTES == 3545, "v4 wire size");
 
 /// Versioned proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,38 +165,78 @@ pub fn decode_u32(raw: &[u8]) -> Result<u32> {
 ///   `≥ Q` are a caller bug: debug-asserted; release encodes them to words
 ///   the decoder range-checks, so verification still fails closed.)
 pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
-    use crate::params::{Q, RESP_BOUND, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
-    // Offset base `Q - PACK_OFFSET`: upper-range coefficients subtract it.
+    use crate::params::{
+        PACK_BITS, PACK_OFFSET, RESP_BOUND, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN,
+    };
+    pack_words(
+        z,
+        out,
+        &PackSpec {
+            expect_len: Z_PACKED_BYTES,
+            offset: PACK_OFFSET,
+            min: Z_PACK_MIN,
+            max: Z_PACK_MAX,
+            bits: PACK_BITS,
+            resp: RESP_BOUND,
+        },
+    )
+}
+
+/// Packing parameters bundle (avoids argument-count creep across users).
+pub(crate) struct PackSpec {
+    /// Expected output length.
+    pub expect_len: usize,
+    /// Offset bias.
+    pub offset: u32,
+    /// Valid word minimum.
+    pub min: u32,
+    /// Valid word maximum.
+    pub max: u32,
+    /// Word bit-width.
+    pub bits: u32,
+    /// Centered validity range.
+    pub resp: u32,
+}
+
+/// Shared offset-binary packing core (v3 + `R_mixed`).
+///
+/// `spec` carries offset/min/max/bits/resp (see [`PackSpec`]).
+pub(crate) fn pack_words(z: &[Poly], out: &mut [u8], spec: &PackSpec) -> Result<()> {
+    use crate::params::Q;
+    // Offset base `Q - offset`: upper-range coefficients subtract it.
     // (Item first in the body: `items_after_statements` lint.)
-    const NEG_BASE: u32 = 1_073_750_017 - 16_384;
-    const WORD_MASK: u32 = (1 << PACK_BITS) - 1;
-    if out.len() != Z_PACKED_BYTES {
+    let neg_base: u32 = Q.wrapping_sub(spec.offset);
+    let word_mask: u32 = (1 << spec.bits) - 1;
+    if out.len() != spec.expect_len {
         return Err(Error::InvalidParams);
     }
-    let mut acc: u32 = 0;
+    // `u64` accumulator: 27-bit words shifted by up to 7 would overflow
+    // `u32` (`(2^27−1) << 7` needs 34 bits) — found by R_mixed failing
+    // closed with garbage words. Same values for 15/17-bit users.
+    let mut acc: u64 = 0;
     let mut bits: u32 = 0;
     let mut pos: usize = 0;
     for poly in z {
         for c in poly {
-            // Classify without branches: `small` iff `c ≤ RESP_BOUND`,
-            // `big` iff `c ≥ Q − RESP_BOUND`; exactly one holds on valid
+            // Classify without branches: `small` iff `c ≤ resp`,
+            // `big` iff `c ≥ Q − resp`; exactly one holds on valid
             // input (total function: wrapping arithmetic, then Err below).
-            let small: u32 = (c.wrapping_sub(RESP_BOUND + 1) >> 31) & 1;
+            let small: u32 = (c.wrapping_sub(spec.resp + 1) >> 31) & 1;
             let t: u32 = (Q - 1).wrapping_sub(*c);
-            let big: u32 = (t.wrapping_sub(RESP_BOUND) >> 31) & 1;
+            let big: u32 = (t.wrapping_sub(spec.resp) >> 31) & 1;
             if small | big == 0 {
                 return Err(Error::InvalidParams);
             }
             let e: u32 = small
-                .wrapping_mul(c.wrapping_add(PACK_OFFSET))
-                .wrapping_add(big.wrapping_mul(c.wrapping_sub(NEG_BASE)));
-            // `e` is exactly PACK_BITS wide on valid input; mask defensively
+                .wrapping_mul(c.wrapping_add(spec.offset))
+                .wrapping_add(big.wrapping_mul(c.wrapping_sub(neg_base)));
+            // `e` is exactly `bits` wide on valid input; mask defensively
             // so a caller bug cannot desynchronize the bit stream (decode
             // then rejects via the range check — fail closed, never desync).
-            let word: u32 = e & WORD_MASK;
-            debug_assert!((Z_PACK_MIN..=Z_PACK_MAX).contains(&word));
-            acc |= word << bits;
-            bits += PACK_BITS;
+            let word: u32 = e & word_mask;
+            debug_assert!((spec.min..=spec.max).contains(&word));
+            acc |= u64::from(word) << bits;
+            bits += spec.bits;
             while bits >= 8 {
                 out[pos] = acc as u8;
                 acc >>= 8;
@@ -205,7 +245,7 @@ pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
             }
         }
     }
-    debug_assert_eq!(pos, Z_PACKED_BYTES);
+    debug_assert_eq!(pos, spec.expect_len);
     debug_assert_eq!(bits, 0);
     Ok(())
 }
@@ -220,31 +260,62 @@ pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
 /// * [`Error::MalformedEncoding`] on length mismatch or any non-canonical
 ///   word.
 pub fn decode_z_packed(raw: &[u8]) -> Result<[Poly; M_COLS]> {
-    use crate::params::{PACK_BITS, PACK_OFFSET, Q, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
-    if raw.len() != Z_PACKED_BYTES {
+    use crate::params::{PACK_BITS, PACK_OFFSET, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
+    let mut out: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    unpack_words(
+        raw,
+        &mut out,
+        Z_PACKED_BYTES,
+        PACK_OFFSET,
+        Z_PACK_MIN,
+        Z_PACK_MAX,
+        PACK_BITS,
+    )?;
+    Ok(out)
+}
+
+/// Shared offset-binary unpacking core (v3 + `R_mixed`).
+///
+/// Single range check per word: reject outside `[min, max]`
+/// (canonicality + response bound together). Verifier-side input is
+/// public, so plain branches are fine.
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on length mismatch or any non-canonical
+///   word.
+pub(crate) fn unpack_words(
+    raw: &[u8],
+    out: &mut [Poly],
+    expect_len: usize,
+    offset: u32,
+    min: u32,
+    max: u32,
+    bits_w: u32,
+) -> Result<()> {
+    use crate::params::Q;
+    if raw.len() != expect_len {
         return Err(Error::MalformedEncoding);
     }
-    let word_mask: u32 = (1 << PACK_BITS) - 1;
-    let mut out: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
-    let mut acc: u32 = 0;
+    let word_mask: u32 = (1 << bits_w) - 1;
+    let mut acc: u64 = 0;
     let mut bits: u32 = 0;
     let mut pos: usize = 0;
-    for poly in &mut out {
+    for poly in out.iter_mut() {
         for c in poly.iter_mut() {
-            while bits < PACK_BITS {
-                acc |= u32::from(raw[pos]) << bits;
+            while bits < bits_w {
+                acc |= u64::from(raw[pos]) << bits;
                 bits += 8;
                 pos += 1;
             }
-            let word: u32 = acc & word_mask;
-            acc >>= PACK_BITS;
-            bits -= PACK_BITS;
-            if !(Z_PACK_MIN..=Z_PACK_MAX).contains(&word) {
+            let word: u32 = (acc & u64::from(word_mask)) as u32;
+            acc >>= bits_w;
+            bits -= bits_w;
+            if !(min..=max).contains(&word) {
                 return Err(Error::MalformedEncoding);
             }
             // Offset-binary back to mod-`Q` representative (`as` casts exact
             // in the checked range; crate-level truncation allow applies).
-            let centered: i64 = i64::from(word) - i64::from(PACK_OFFSET);
+            let centered: i64 = i64::from(word) - i64::from(offset);
             *c = if centered < 0 {
                 Q - (-centered) as u32
             } else {
@@ -252,7 +323,7 @@ pub fn decode_z_packed(raw: &[u8]) -> Result<[Poly; M_COLS]> {
             };
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

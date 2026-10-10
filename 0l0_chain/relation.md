@@ -85,3 +85,32 @@ A transfer is VALID iff ALL of:
   (overflow safety needs `n·MAX_AMOUNT < q` — `consensus.md`).
 - Multi-spend keys, diversified addresses, memo fields, staking/voting:
   future drafts.
+
+## 7. Implementation errata (frozen v1 — normative over §§2–3)
+
+The `sq-chain` + `sq_pq::mixed` implementation supersedes three draft-0
+shapes (design locked in `rmixed.md`; estimator legs rerun for each):
+
+- Addresses are `R_q^3`, not `R_q^2` (§2): `A_p`, `A_n` are 3×4
+  submatrices (rows 0–2, cols 0–3) of NUMS 9×10 matrices; the
+  ternary-secret leg sits at gap `2^25.6` (unique-regime).
+- Commitment randomness is TERNARY, not `±13000` (§3): the `R_mixed`
+  relation enforces `‖rcv‖∞ ≤ 1`, `‖ρm‖∞ ≤ 1` (ternary throughout is
+  what makes one mask scale work). Hiding is then ternary-secret LWE
+  over the 9×10 chain matrices: unique-regime, gap `2^25.0`
+  (`tools/lattice.py` legs — stronger than the `S = 13000` leg because
+  the target norm is tiny). `sq-chain` samples via
+  `commitments::sample_note_rand`; wide randomness fails closed at
+  prove time (`RealError::Relation`).
+- The address-link term uses a dedicated 9×10 matrix `A_pk` (§3):
+  `cm = A_m·ρm + a·1 + A_pk·(pk‖0…)` (recipient zero-padded to 10
+  polys). Input proofs bind `pk` through the link equation + `ypk`
+  transcript; output proofs bind the recipient through the link
+  equation + `yrc` transcript (v5).
+- Range is OPEN (O-RANGE, see `rmixed.md`): proofs establish an amount
+  element bounded `≲ 2^26`, NOT `0 ≤ a < MAX_AMOUNT`. The §5 ownership /
+  integrity / balance arguments all assume true amounts in range — that
+  assumption is currently unwitnessed, so the overflow theorem
+  (`n·MAX_AMOUNT < q`) is UNSATISFIED and consensus is NOT deployable.
+  Honest provers cannot mint (pre-proof refusal); only custom provers
+  exploit the gap. Fenced by `rmixed::mixed_zb_unconstrained_range_gap`.

@@ -31,18 +31,21 @@
 - Slack `28` covers `‖c⋆w‖_∞ ≤ 26` (theorem) with margin 2; it is the
   window-containment premise for exact conditional uniformity.
 - 15-bit packing: `2·12972+1 = 25945 < 2^15`; `640·15 = 9600` bits exact.
-- Weight `26`: `C(64,26)·2^26 ≈ 2^85.1`/round → `≈2^-170` ROM over two
-  rounds (35+ bits of margin over the `2^-128` target; QROM stays heuristic
-  — `docs/qrom.md`).
+- Weight `26`: `C(64,26)·2^26 ≈ 2^85.1`/round → `≈2^-85` ROM at TAU=1
+  (v4 cutover; the old `2^-170` two-round figure is gone — 85-bit ROM
+  soundness is the owner-accepted level, below the former `2^-128`
+  target; QROM stays heuristic — `docs/qrom.md`).
 
-## Budget (`7361 B` of `2048..10240`)
+## Budget (`3545 B`, was `7361 B`)
 
-- Per round `t1 (2304 B) ‖ z (1200 B)` ×2 + packing block 288 + challenge
-  block 64 + 1 version byte = `7361 B` (compile-time asserted). 2.9 KB of
-  headroom remains under the 10 KB envelope for `R_chain` growth.
-- Cost of the trade (re-baselined, not a regression): prover p50
-  `≈ 412 µs` (was 188), verifier p50 `≈ 162 µs` (was 82) — the verifier
-  margin the plan told us to spend.
+- One round `t1 (2304 B) ‖ z (1200 B)` + packing block 8 (`u0 v0`) +
+  challenge block 32 (salt) + 1 version byte = `3545 B`
+  (compile-time asserted; TAU=1 cutover halved the rounds and removed
+  312 B of reserved zeros — the wire is exact).
+- Cost of the trade: none on rate (per-round acceptance unchanged);
+  soundness `2^-170 → 2^-85` ROM (owner decision, recorded in
+  `docs/extraction.md` section 4). v3 timings kept below for history:
+  prover p50 `≈ 412 µs`, verifier p50 `≈ 162 µs`.
 
 ## What changed from v2 (cutover list)
 

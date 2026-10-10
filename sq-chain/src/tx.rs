@@ -47,6 +47,9 @@ pub struct TxInput {
     pub cv: Commitment,
     /// Note commitment (membership leaf preimage).
     pub cm: Commitment,
+    /// Claimed owner address (public — the input proof binds it to the
+    /// spending key; `relation.md` §5 `pk_in`).
+    pub pk: Address,
     /// Nullifier.
     pub nullifier: Serial,
     /// Claimed amount (proof-checked, not trusted).
@@ -146,6 +149,11 @@ pub fn tx_body_bytes(tx: &TransferTx) -> Vec<u8> {
     for inp in &tx.inputs {
         b.extend_from_slice(&flat_commitment(&inp.cv));
         b.extend_from_slice(&flat_commitment(&inp.cm));
+        for poly in &inp.pk.0 {
+            for c in poly {
+                b.extend_from_slice(&c.to_le_bytes());
+            }
+        }
         for poly in &inp.nullifier.0 {
             for c in poly {
                 b.extend_from_slice(&c.to_le_bytes());
@@ -232,6 +240,7 @@ where
         let stmt: InputStatement = InputStatement {
             cv: inp.cv,
             cm: inp.cm,
+            pk: inp.pk,
             nullifier: inp.nullifier,
             amount: inp.amount,
         };
@@ -325,6 +334,7 @@ pub fn serialize_body(tx: &TransferTx) -> Vec<u8> {
     for inp in &tx.inputs {
         put_poly_vec(&mut v, &inp.cv);
         put_poly_vec(&mut v, &inp.cm);
+        put_poly_vec(&mut v, &inp.pk.0);
         put_poly_vec(&mut v, &inp.nullifier.0);
         put_u32(&mut v, inp.amount);
         for level in 0..TREE_DEPTH {
@@ -375,6 +385,7 @@ pub fn deserialize_body(raw: &[u8]) -> SqResult<TransferTx> {
     for _ in 0..nin {
         let cv: Commitment = get_polys(raw, &mut pos)?;
         let cm: Commitment = get_polys(raw, &mut pos)?;
+        let pkin: [Poly; 3] = get_polys(raw, &mut pos)?;
         let sn: [Poly; 3] = get_polys(raw, &mut pos)?;
         let amount: u32 = get_u32(raw, &mut pos)?;
         let mut siblings: [[u8; 32]; TREE_DEPTH] = [[0; 32]; TREE_DEPTH];
@@ -395,6 +406,7 @@ pub fn deserialize_body(raw: &[u8]) -> SqResult<TransferTx> {
         inputs.push(TxInput {
             cv,
             cm,
+            pk: Address(pkin),
             nullifier: Serial(sn),
             amount,
             path: MerklePath { siblings, is_left },
@@ -526,6 +538,7 @@ mod tests {
         let inp: TxInput = TxInput {
             cv: [[1; 64]; 9],
             cm: [[2; 64]; 9],
+            pk: crate::keys::Address([[9; 64]; 3]),
             nullifier: Serial([[3; 64]; 3]),
             amount: 5,
             path: MerklePath {

@@ -1,5 +1,74 @@
 # Changelog (`0l0`)
 
+## Unreleased — TAU=1 + reserved trim (BREAKING wires: R* v4, mixed v6)
+
+Owner decision 2026-10-10: halve all proof wires at `2^-85` ROM
+soundness (was `2^-170` over two rounds). R* 7361→3545 B, mixed
+input 19073→9401 B, output 15041→7385 B (one round each; 304–312 B of
+reserved zeros removed per proof — unenforced zeros malleate per F24,
+enforced zeros bloat; the wires are now exact). Reference 2-in-2-out
+tx ≈ 68 KB → ≈ 34 KB. Measured release (i5-14400F): R* verify ~143 µs;
+mixed-in prove ~2.8 ms / verify 532 µs; mixed-out prove ~0.57 ms /
+verify 418 µs. Salt-search budgets improve (one salt is one round:
+miss ≈ 2e-7 input / 1e-11 output at 64). Per-round acceptance, masks,
+matrices, estimator legs unchanged; QROM verdict unchanged (already
+vacuous under generic reduction — `docs/qrom.md`). Retired: B3
+round-swap (no second round), reserved-region rules C5/C6 (inventory
+updated); band/test counts re-baselined (`brutal` B6 census, `B1`
+30,856, mixed constrained sweep 74,248 + O-RANGE tripwire intact).
+Papers annotated as superseded snapshots.
+
+### Real chain proofs + `yrc` recipient binding (v5, same window)
+
+- Recipient binding hardened: output-note challenge now absorbs `yrc`
+  (flat recipient) — recipient swaps break challenge derivation, not
+  just the link equation (mirrors input-side `ypk`; found by the chain
+  integration test pinning verifier-level recipient-swap rejection).
+  Wire version 4→5 (version byte + params block cut over; v3 paths
+  untouched). Python model moved in lockstep — `diff_mixed.py` still
+  2/2 byte-identical + 7/7 mutant agreement.
+- Real chain proofs: `sq-chain/src/real.rs` (`MixedProver`/`MixedVerifier`
+  over the chain NUMS matrices, 64-salt transcript-bound search,
+  fail-closed statement/relation pre-checks) + `TxInput.pk` (public
+  claimed address, `relation.md` §5 `pk_in`, carried in body bytes and
+  codecs) + ternary `sample_note_rand` (wide randomness fails closed).
+  `tests/real_prover.rs`: genuine 100 → 70 + 25 + fee-5 transfer
+  accepts; tampered amount/pk/recipient/cid/proof reject with the right
+  errors (input-first fail-closed ordering pinned); serialization
+  roundtrip preserves validation.
+- Honest rates documented (`M_SAMPLING_RETRIES`, `rmixed.md`): the
+  amount block accepts only ≈ 0.37/attempt, so per-salt proving is
+  ≈ 0.33 output / ≈ 0.21 input (v1 draft omitted this factor).
+- Kani +3 (7 total): `h_amount_block_exact`, `h_bits_exact`,
+  `h_amount_response_exact` (extraction-critical amount bounds).
+- Tiny-model `R_mixed` exhibit: `tools/tiny_mixed.py` (488/488 usable
+  pairs extract incl. amount consistency + packing, 0/2000 grinds),
+  gated by `tiny_extract.rs::tiny_mixed_consistency_total`.
+- Stale literals fixed: wire sweep count (152,584 → 150,664
+  constrained after excluding the unconstrained `z_b` regions), `three_way_separation` + wire comments (19073/15041),
+  `rmixed.md` (sizes, rates, v5, ternary hide leg gap `2^25.0`,
+  measured release prove ≈ 6.1/2.2 ms in/out, verify ≈ 748/523 µs),
+  `relation.md` §7 implementation errata (R_q^3 addresses, ternary
+  randomness, dedicated `A_pk`).
+- RED-TEAM FINDING (O-RANGE, open soundness hole — documented, fenced,
+  NOT yet fixed): `R_mixed` does not prove amount range at verify time.
+  `z_b` is bound-checked only (no verifier equation consumes the bits;
+  exhibited: `z_b` flips verify OK), the statement commits solely to
+  the amount element, and bit↔element consistency is extractor-checked
+  only. Proven property: linear equations + shortness (amount element
+  `≲ 2^26`). Consequence: a custom prover can validate ~2^26-scale
+  amounts under cosmetic labels (inflation once deployed); honest APIs
+  cannot mint (pre-proof refusal, pinned). Same open class covers
+  `R_bin` binarity (short-not-binary as implemented) and packing
+  (admitted). Transcript/label binding without equation-use is vacuous
+  as a fix; sound range needs Stern-grade machinery (out of v1 scope).
+  Fence: `rmixed::mixed_zb_unconstrained_range_gap` tripwire (fails if
+  range ever closes without updating it), `mixed_wire_exhaustive_
+  bitflip_constrained` (150,664 non-`z_b` mutants all reject),
+  `real_prover::oversize_amount_refused`, `docs/extraction.md` §7,
+  `rmixed.md` O-RANGE section, `relation.md` §7 (consensus overflow
+  theorem UNSATISFIED — prototype plumbing, NOT deployable).
+
 ## 0.5.1 — Phase 2 implementation hardening (no wire/API change)
 
 - Canonical encoding: full 16-rule inventory (`docs/canonical.md`) + 8

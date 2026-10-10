@@ -43,6 +43,7 @@
 pub mod commit;
 pub mod error;
 pub mod hash;
+pub mod mixed;
 pub mod params;
 pub mod proof;
 pub mod prover;

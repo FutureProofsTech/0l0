@@ -73,7 +73,11 @@ def main():
     # (10 fixed bitflips across regions + version flip + truncation/overlong.)
     base = bytes.fromhex(vals["PROOF"][0])
     muts = 0
-    for pos in (0, 1, 100, 2304, 2305, 4000, 7009, 7010, 7297, 7300):
+    # TAU=1 v4 layout (3857 B): ver 0, t1 1/100/2304, z 2305/3000/3500,
+    # quads 3600, salt 3800, reserved tail 3850.
+    # TAU=1 trim layout (3545 B): ver 0, t1 1/100/2304, z 2305/3000/3490,
+    # quads 3508, salt 3520/3540 (no reserved tails).
+    for pos in (0, 1, 100, 2304, 2305, 3000, 3490, 3508, 3520, 3540):
         bad = bytearray(base)
         bad[pos] ^= 0x01
         assert not model.verify(A, y, t, bytes(bad)), f"mutant accepted at {pos}"

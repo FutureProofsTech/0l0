@@ -37,8 +37,8 @@ points (Phase 1.7). Official BLAKE3 seek-mode XOF (O5 closed, KAT-pinned).
 - Accepted responses are exactly uniform on `[-B,B]^640` (χ²-exhibited);
   rejection events never leave the prover (abort locality); the
   unconditional `(t1, u)` signal is answered computationally (mask leg).
-- Soundness grinding bound `≈2^-170` is ROM; QROM reduction is heuristic
-  (`docs/qrom.md`).
+- Soundness grinding bound `≈2^-85` at TAU=1 is ROM (v4 cutover, was
+  `2^-170`); QROM reduction is heuristic (`docs/qrom.md`).
 - No external audit; no formal methods; NTT/sampling timing discipline is
   documented-effort only (microarch oracles accepted).
 - Single fixed relation: no VM, no recursion, no gadget composition beyond

@@ -10,8 +10,8 @@
 - `MAX_IN = 8`, `MAX_OUT = 8` notes per transfer.
 - Merkle tree: BLAKE3, depth 32, leaf = `BLAKE3(flatten(cm))`
   (validator-computed, public).
-- Address bytes: `pk` = 2 ring elements (512 B); serial `N` = 2 ring
-  elements (512 B).
+- Address bytes: `pk` = 3 ring elements (768 B); serial `N` = 3 ring
+  elements (768 B) (frozen v1: 3×4 submatrices — see `relation.md` §7).
 
 ## Context format (bound via the ctx path — exact bytes)
 
@@ -45,7 +45,7 @@ Recommended total ≤ 128 B (transcript ctx policy caps at 2048 B).
 ## ★ Owner decisions — DECIDED 2026-10-10 (owner delegated)
 
 1. `MAX_AMOUNT = 2^20` base units CONFIRMED (overflow margin 256×).
-2. Chain-proof envelope ACCEPTED (~40–60 KB/tx worst case); aggregation
+2. Chain-proof envelope ACCEPTED (~34 KB/tx typical at v6, 80 KB cap); aggregation
    research stays a separate project.
 3. Implementation crate: **`sq-chain`** (Cargo forbids the leading digit
    of `0l0_chain`; matches the `sq-pq` convention; lives at `sq-chain/`

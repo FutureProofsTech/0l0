@@ -169,7 +169,7 @@ pub fn prove(
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, &uvs, salt);
+    finish_proof(&mut body, uvs, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -203,7 +203,7 @@ fn store_round(
 /// Write pack (`u0 v0 u1 v1`) + salt blocks (shared, see [`store_round`]).
 fn finish_proof(
     body: &mut [u8; crate::params::PROOF_BYTES - 1],
-    uvs: &[u32; 2 * TAU],
+    uvs: [u32; 2 * TAU],
     salt: &[u8; 32],
 ) {
     for (i, v) in uvs.iter().enumerate() {
@@ -331,22 +331,27 @@ pub(crate) fn prove_with_u_bias(
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, &uvs, salt);
+    finish_proof(&mut body, uvs, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
     })
 }
 
-/// Sample a mask uniform in `[-MASK_BOUND, MASK_BOUND]` (centered mod `Q`).
+/// Sample `N` mask polys uniform in `[-bound, bound]` (centered mod `Q`).
 ///
-/// One 512-byte XOF stream per polynomial (128 candidates for 64 slots,
-/// rejection bound `(2^32/MASK_RANGE)·MASK_RANGE`, `MASK_RANGE = 2S+1`).
-/// Shortfall returns [`Error::SamplingExhausted`] (caller retries).
-fn sample_mask(seed: &[u8; 32]) -> Result<[Poly; M_COLS]> {
-    const RANGE: u32 = 2 * MASK_BOUND + 1;
-    let bound: u64 = (u64::from(u32::MAX) / u64::from(RANGE)) * u64::from(RANGE);
-    let mut out: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+/// Generalized sampler: one 512-byte XOF stream per polynomial (128
+/// candidates for 64 slots, rejection bound
+/// `(2^32/(2·bound+1))·(2·bound+1)`). Shortfall returns
+/// [`Error::SamplingExhausted`] (caller retries). Requires
+/// `2·bound+1 < 2^32` and `N ≤ 256` (poly index fits one domain byte).
+pub(crate) fn sample_polys<const N: usize>(
+    seed: &[u8; 32],
+    bound: u32,
+) -> Result<[[u32; NCOEFFS]; N]> {
+    let range: u32 = 2 * bound + 1;
+    let rej: u64 = (u64::from(u32::MAX) / u64::from(range)) * u64::from(range);
+    let mut out: [[u32; NCOEFFS]; N] = [[0; NCOEFFS]; N];
     for (c, poly) in out.iter_mut().enumerate() {
         let mut input: [u8; 34] = [0; 34];
         input[..32].copy_from_slice(seed);
@@ -361,11 +366,10 @@ fn sample_mask(seed: &[u8; 32]) -> Result<[Poly; M_COLS]> {
             b.copy_from_slice(&stream[pos..pos + 4]);
             pos += 4;
             let v: u64 = u64::from(u32::from_le_bytes(b));
-            if v >= bound {
+            if v >= rej {
                 continue;
             }
-            let centered_val: i64 =
-                i64::from((v % u64::from(RANGE)) as u32) - i64::from(MASK_BOUND);
+            let centered_val: i64 = i64::from((v % u64::from(range)) as u32) - i64::from(bound);
             // Map to mod-`Q` representative (lossless: `|v| ≤ S < Q/2`).
             poly[k] = if centered_val < 0 {
                 u32::try_from(i64::from(Q) + centered_val).expect("neg centered + Q < 2^32")
@@ -379,6 +383,13 @@ fn sample_mask(seed: &[u8; 32]) -> Result<[Poly; M_COLS]> {
         }
     }
     Ok(out)
+}
+
+/// Sample a mask uniform in `[-MASK_BOUND, MASK_BOUND]` (centered mod `Q`).
+///
+/// Shortfall returns [`Error::SamplingExhausted`] (caller retries).
+fn sample_mask(seed: &[u8; 32]) -> Result<[Poly; M_COLS]> {
+    sample_polys(seed, MASK_BOUND)
 }
 
 /// Expand a sparse ternary challenge of weight [`CHAL_WEIGHT`].
@@ -445,15 +456,12 @@ pub fn inner_prod(a: &[Poly; M_COLS], b: &[Poly; M_COLS]) -> u32 {
     r as u32
 }
 
-/// Accept iff every response coefficient is within `±RESP_BOUND` (centered).
+/// Accept iff every response coefficient is within `±bound` (centered).
 ///
-/// Constant-scan: no early exit, so rejection timing does not reveal the
-/// position of the first out-of-bound coefficient (Q8 timing fix — the
-/// previous early-return leaked it). Flag accumulation is branchless
-/// (`setcc`-class instructions, data-independent latency on `x86_64`).
+/// Constant-scan, branchless flag accumulation — same timing discipline as
+/// [`response_ok`] for any block width.
 #[must_use]
-pub fn response_ok(z: &[Poly; M_COLS]) -> bool {
-    let bound: i64 = i64::from(RESP_BOUND);
+pub fn response_ok_n<const N: usize>(z: &[[u32; NCOEFFS]; N], bound: i64) -> bool {
     let mut bad: u64 = 0;
     for poly in z {
         for c in poly {
@@ -462,6 +470,17 @@ pub fn response_ok(z: &[Poly; M_COLS]) -> bool {
         }
     }
     bad == 0
+}
+
+/// Accept iff every response coefficient is within `±RESP_BOUND` (centered).
+///
+/// Constant-scan: no early exit, so rejection timing does not reveal the
+/// position of the first out-of-bound coefficient (Q8 timing fix — the
+/// previous early-return leaked it). Flag accumulation is branchless
+/// (`setcc`-class instructions, data-independent latency on `x86_64`).
+#[must_use]
+pub fn response_ok(z: &[Poly; M_COLS]) -> bool {
+    response_ok_n(z, i64::from(RESP_BOUND))
 }
 
 /// Flattened public inputs, hashed once per prove/verify call (S1 hoist).
@@ -716,7 +735,7 @@ fn prove_path(
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, &uvs, salt);
+    finish_proof(&mut body, uvs, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -833,7 +852,7 @@ fn prove_bin_path(
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, &uvs, salt);
+    finish_proof(&mut body, uvs, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -1174,7 +1193,7 @@ mod tests {
 // packing accumulator. See `ring.rs` for the harness rationale.
 #[cfg(kani)]
 mod kani_harness {
-    use super::{centered, inner_prod, response_ok, Poly, RESP_BOUND, Q};
+    use super::{centered, inner_prod, response_ok, Poly, Q, RESP_BOUND};
     use crate::params::M_COLS;
 
     /// `centered` maps every `u32` into `[-(Q−1)/2, (Q−1)/2]` congruent mod Q

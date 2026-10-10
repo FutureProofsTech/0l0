@@ -62,6 +62,38 @@ pub fn addr_link_matrix() -> MatrixA {
     chain_matrix(ADDR_LINK_MATRIX_SEED)
 }
 
+/// Ternary note randomness (10 polys, `‖·‖∞ ≤ 1`).
+///
+/// The `R_mixed` relation REQUIRES ternary commitment randomness
+/// (frozen v1 design — the real prover rejects anything else). Hiding is
+/// then ternary-secret LWE over the 9×10 chain matrices: unique-regime on
+/// the in-house estimator with gap `2^25.0` (see `0l0_chain/rmixed.md` —
+/// stronger than the `S = 13000` leg because the target norm is tiny).
+/// `seed` MUST be 32 OS-random bytes per note in production (fixed seeds
+/// are for tests; randomness reuse across notes destroys hiding).
+///
+/// # Panics
+/// Panics if XOF squeezing fails (unreachable: fixed 512 B stream).
+#[must_use]
+pub fn sample_note_rand(seed: &[u8; 32]) -> [Poly; RAND_POLYS] {
+    let mut stream: [u8; 512] = [0; 512];
+    sq_pq::hash::xof_into(seed, 0x6E, &mut stream).expect("fixed stream");
+    let q: u32 = Q;
+    let mut out: [Poly; RAND_POLYS] = [[0; NCOEFFS]; RAND_POLYS];
+    let mut pos: usize = 0;
+    for poly in &mut out {
+        for c in poly.iter_mut() {
+            *c = match stream[pos % stream.len()] % 3 {
+                0 => 0,
+                1 => 1,
+                _ => q - 1,
+            };
+            pos += 1;
+        }
+    }
+    out
+}
+
 /// Bit decomposition of `a` into 64 field-element bits (20 used).
 ///
 /// # Errors

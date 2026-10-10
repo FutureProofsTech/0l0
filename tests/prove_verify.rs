@@ -88,7 +88,7 @@ fn bitflip_sweep_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    // 65 sampled positions across all regions (full sweep is a nightly job).
+    // ~61 sampled positions across all regions (full sweep is a nightly job).
     let mut checked: u32 = 0;
     let mut i: usize = 0;
     while i < PROOF_BYTES {
@@ -100,7 +100,7 @@ fn bitflip_sweep_rejects() {
             .and_then(|r| r);
         assert!(res.is_err(), "bitflip at {i} must reject");
         checked += 1;
-        i += 71;
+        i += 59;
     }
     assert!(checked >= 60);
 }
