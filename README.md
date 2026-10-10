@@ -57,7 +57,7 @@ assert_eq!(proof.to_bytes().len(), PROOF_BYTES); // 7361
 | Hash correctness | 11/11 official BLAKE3 KATs, re-run in an independent Python model |
 | Second implementation | `tools/model.py` — 2/2 byte-identical proofs |
 | Hiding (statistical: exact-conditional; computational: unique-SVP) | χ² conditional-uniformity exhibit; `v` wire value removed after variance analysis; mask leg unique-regime (gap `2^11.3`) |
-| Memory safety | full Miri lib run (v3 running, v0.3.0 green); `cargo-fuzz` 9.0 M runs on v3, 0 crashes |
+| Memory safety | full Miri lib run 37/37 green; `cargo-fuzz` 9.0 M runs on v3, 0 crashes |
 | Timing discipline | constant-scan checks, branchless field core, Welch t-test harness |
 
 Known limits: no reduction proof (open items O1/O2 scoped in the

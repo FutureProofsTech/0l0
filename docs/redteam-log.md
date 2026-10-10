@@ -65,7 +65,7 @@ them).
 
 - `cargo-fuzz verify_parse`: 9.0 M runs, 0 crashes (v3 code, 90 s smoke;
   corpus kept at `fuzz/corpus/verify_parse/`).
-- Miri full lib: see results (background run at log time).
+- Miri full lib: 37/37 green on v3 code (3158 s).
 - `cargo test`: 84/84 green dev and `--release` (37 lib + 14 brutal +
   7 p1_ctx_hedge + 3 fuzz_in_tree + 3 kat_hash + 1 model_diff + 2 p7_audit +
   5 p8_redteam + 8 prove_verify + 3 timing + 1 tiny_extract).
