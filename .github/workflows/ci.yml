@@ -21,6 +21,7 @@ jobs:
           toolchain: 1.99.0
           components: clippy, rustfmt
       - run: rustc --version  # must print 1.99.0 (toolchain pin)
+      - run: cargo install --locked b3sum  # reference binary for kat_hash gate (needs install BEFORE cargo test)
       - run: cargo test --locked
       - run: cargo test --release --locked
       - run: cargo clippy --all-targets --locked
@@ -32,7 +33,6 @@ jobs:
       - run: python3 tools/diff_vectors.py
       - run: python3 tools/diff_bin.py
       - run: python3 tools/renyi.py
-      - run: cargo install --locked b3sum  # reference binary for kat_hash gate
       - name: bench budgets
         run: |
           cargo run --release --example bench | tee /tmp/bench.txt
