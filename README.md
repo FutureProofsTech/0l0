@@ -23,7 +23,9 @@
 
 1. **`sq-pq` — a post-quantum ZK proof engine.** Three relations share one
    Lyubashevsky core over `R_q = Z_q[X]/(X⁶⁴+1)`: short preimages (`R*`),
-   binary witnesses (`R_bin`), and full private-transfer notes (`R_mixed`).
+   binary-witness relations (`R_bin` — verification establishes short
+   preimages; binary-ness is prover-side plus extractor-checked, O-RANGE
+   class), and full private-transfer notes (`R_mixed`).
 2. **`sq-chain` — a confidential-transfer layer.** Notes, nullifiers, Merkle
    membership, transactions, and a fail-closed validator — proven in zero
    knowledge by `R_mixed`, with genuine proofs end-to-end.

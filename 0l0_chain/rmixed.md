@@ -148,16 +148,53 @@ adaptation is novel protocol design — sketched and rejected for v1
 (the scalar-challenge quadratic identity is vacuous without
 cross-binding; Stern-ternary needs ~200 rounds). Until O-RANGE closes,
 the consensus overflow theorem is UNSATISFIED and `sq-chain` consensus
-is prototype plumbing, NOT deployable. Measured forgery: `tools/forge_range.py` crafts a VALID input proof
-for amount 1,100,000 (above `MAX_AMOUNT`) by running the exact prover
-pipeline minus the relation asserts; `tests/forge_range.rs` feeds it to
-the real Rust verifier and asserts acceptance (6 s, deterministic).
-Bigger amounts need mask grinding (~1e7 tries at 60M, minutes in Rust);
-the `|a| < 2^27` ceiling is exact. Output-wire sweep: 58,120/58,120
+is prototype plumbing, NOT deployable. Measured forgery: `tools/forge_range.py` crafts VALID input proofs
+for amount 1,100,000 (above `MAX_AMOUNT`) and for `ab = [q-100]`
+(centered −100) by running the exact prover pipeline minus the relation
+asserts; `tests/forge_range.rs` feeds both to the real Rust verifier and
+asserts acceptance (seconds, deterministic). Bigger positive amounts need
+mask grinding (~1e7 tries at 60M, minutes in Rust).
+
+Exact overflow vector (why negatives matter, not just big positives):
+per-note `|a| ≤ M_MASK_A + M_RESP_A = 133,169,152`, so 8 maxed outputs
+total 1,065,353,216 — short of `q` by 8,396,801, and pure-positive
+overflow is UNREACHABLE (any 8 outputs sum `< q`). But centered amounts
+include negatives: 8 inputs totaling −8,396,806 (e.g. seven at
+−1,049,601 and one at −1,049,599 — all within bound, all verifying,
+labels cosmetic) with fee 5 gives
+`Σout − Σin − fee = q` EXACTLY, so balance holds mod `q` and validates
+while net-minting ≈ 2^30 of true output value. The consensus overflow
+theorem is not merely unwitnessed — it is constructively violated. Output-wire sweep: 58,120/58,120
 constrained mutants reject (`mixed_out_wire_exhaustive_bitflip_constrained`).
 This section, both tripwire tests, the forge gate, and
 `docs/extraction.md` §7 are the fence: if range ever closes, all must
 be updated together.
+
+## v2 range paths (decision record, 2026-10-10 — design only)
+
+Three paths were evaluated against the constraint that tests cannot
+catch unsoundness (any candidate must be reviewable, not just green):
+
+1. **Stern-permutation sidecar** (prove the 20 bits binary in a separate
+   Stern proof per note + linkage to the mixed amount element):
+   ~215 rounds for 2^-85 at 2/3 per round ≈ 65 KB per range proof,
+   doubling tx size, PLUS the linkage step is unsolved (equality of
+   committed vectors across protocols hits the same kernel obstruction
+   as the main gap). Rejected for v2 scope: cost without closure.
+2. **Trusted-setup range gadget** (Groth16/Plonk sub-circuit for
+   bit-ness + lattice-linkage): small, fast, proven patterns — but a
+   ceremony (months), a second engine with dependencies (ends
+   zero-dependency/`no_std` purity), and above all it kills the
+   project's post-quantum property for every transfer. Rejected unless
+   the owner explicitly trades PQ for size.
+3. **PQ-native folding** (LatticeFold/LaBRADOR-style accumulation of
+   the whole block): preserves every property, one proof per block —
+   but research-grade (2023–24), no audited implementation, and folding
+   our NWC/Stern structure is novel protocol design. Track, do not
+   build on yet.
+
+No path is approved. O-RANGE stays open with the fence above until one
+is — that is the honest production state.
 
 ## Chain integration (`sq-chain/src/real.rs`, 2026-10-10)
 

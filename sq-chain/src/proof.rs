@@ -30,8 +30,10 @@ pub struct InputStatement {
     pub pk: Address,
     /// Nullifier (must be fresh in the ledger set).
     pub nullifier: Serial,
-    /// Claimed amount (checked against openings by the prover/oracle;
-    /// range-checked by the proof, NOT trusted from this struct).
+    /// Claimed amount (checked against openings by the prover; NOT
+    /// established by the proof — O-RANGE: no verifier equation
+    /// constrains the amount, so consensus MUST NOT treat this label
+    /// as range-proven).
     pub amount: u32,
 }
 
@@ -44,7 +46,8 @@ pub struct OutputStatement {
     pub cm: Commitment,
     /// Recipient address bound in `cm`.
     pub recipient: Address,
-    /// Claimed amount (range-checked by the proof).
+    /// Claimed amount (NOT established by the proof — O-RANGE, see
+    /// [`InputStatement::amount`]).
     pub amount: u32,
 }
 

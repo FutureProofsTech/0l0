@@ -51,6 +51,9 @@ pub const fn centered(c: u32) -> i64 {
 /// each term is `2` for `−1` and `0` otherwise, and the sum (`≤ 1280 < q`)
 /// vanishes iff no `−1` occurs. Same rewind-extraction architecture as
 /// `R*` (the extractor checks all three claims on recovered material).
+/// Scope: verification establishes a SHORT preimage; binary-ness is
+/// prover-side plus extractor-checked only (O-RANGE class — see
+/// `docs/extraction.md` §7, NOT a verifier equation).
 #[must_use]
 pub fn check_relation_bin(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment) -> bool {
     // Linear part (fast path).
@@ -859,12 +862,16 @@ fn prove_bin_path(
     })
 }
 
-/// Prove knowledge of a binary witness for `(a, y)` (`R_bin`: `A·b = y`
-/// with all coefficients `0`/`1`).
+/// Prove knowledge of a (prover-attested binary) witness for `(a, y)`
+/// (`R_bin`: `A·b = y` with all coefficients `0`/`1`).
 ///
 /// Same response machinery and wire format as [`prove`], dedicated
 /// challenge domain (`R*-bin`): proofs never verify under any `R*` entry
 /// point or vice versa. Range-gadget relation for `0l0_chain`.
+/// Scope: the binary equation is enforced prover-side
+/// ([`Error::UnsatisfiedRelation`]) and extractor-side only —
+/// verification establishes a SHORT preimage (O-RANGE class, see
+/// `docs/extraction.md` §7).
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`

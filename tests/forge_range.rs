@@ -80,10 +80,10 @@ fn unflat3(h: &str) -> [sq_pq::ring::Poly; 3] {
     out
 }
 
-#[test]
-fn forged_over_range_proof_verifies() {
+fn forge_with(args: &[&str]) -> (u32, MixedStmtIn, MixedProofIn, MixedMatsIn) {
     let out: std::process::Output = Command::new("python3")
         .arg("tools/forge_range.py")
+        .args(args)
         .output()
         .expect("python3 must run tools/forge_range.py on this PC");
     assert!(out.status.success(), "forge script failed");
@@ -118,8 +118,31 @@ fn forged_over_range_proof_verifies() {
     };
     let raw: Vec<u8> = unhex(vals["FORGEPROOF"]);
     let proof: MixedProofIn = MixedProofIn::from_slice(&raw).expect("forged bytes parse");
+    (amount, stmt, proof, a)
+}
+
+#[test]
+fn forged_over_range_proof_verifies() {
+    let (amount, stmt, proof, a): (u32, MixedStmtIn, MixedProofIn, MixedMatsIn) = forge_with(&[]);
+    assert!(
+        amount > CHAIN_MAX,
+        "forged amount {amount} must exceed consensus max {CHAIN_MAX}"
+    );
     // THE hole, against the real verifier: an over-range note verifies.
     // If this ever fails, O-RANGE may be closing — see module docs.
     verify_mixed_in(&a, &stmt, &proof, None).expect("forged over-range proof verifies");
     eprintln!("O-RANGE tripwire: forged amount={amount} verifies (gap open)");
+}
+
+/// Negative-amount forgery: `ab = [q-100]` (centered −100) verifies.
+/// Same missing equation, mirrored sign — the input leg of the overflow
+/// vector (`8·(−134M)` inputs + maxed outputs reach `q`; see O-RANGE).
+#[test]
+fn forged_negative_amount_verifies() {
+    const NEG_COIN: u32 = sq_pq::params::Q - 100;
+    let (amount, stmt, proof, a): (u32, MixedStmtIn, MixedProofIn, MixedMatsIn) =
+        forge_with(&["1073749917"]);
+    assert_eq!(amount, NEG_COIN, "forged centered-negative amount");
+    verify_mixed_in(&a, &stmt, &proof, None).expect("forged negative proof verifies");
+    eprintln!("O-RANGE tripwire: forged amount=q-100 verifies (gap open)");
 }

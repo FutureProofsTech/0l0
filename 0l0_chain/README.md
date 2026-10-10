@@ -10,7 +10,7 @@ before Phase 1 parameter estimation for chain use). Reading order:
 
 1. `relation.md` — formal statement: keys, notes, nullifiers, validity.
 2. `gadgets.md` — proving strategy per condition, incl. the `R_bin`
-   binary-ness trick (proven) and the `R_mixed` work package (open).
+   binary-ness trick (integer math proven; verifier-side enforcement open — O-RANGE class) and the `R_mixed` work package (open).
 3. `consensus.md` — constants, ctx format, ledger rules, owner decisions.
 
 Parent docs: `docs/phase0.md` (target statement `S_chain`),
