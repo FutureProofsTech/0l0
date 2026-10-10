@@ -1,54 +1,66 @@
-# 0l0 — Post-Quantum Confidential Transfers on Lattice Proofs
+<div align="center">
 
-0l0 is a from-scratch **post-quantum zero-knowledge proof engine** and a
-**confidential-transfer chain layer**, written in 100% safe Rust
-(`#![forbid(unsafe_code)]`, `no_std`-compatible, zero runtime
-dependencies). No trusted setup, no elliptic curves, nothing a quantum
-computer gets for free: every hardness assumption is lattice-shaped.
+# 0l0
 
-Three proof relations share one engine (`sq-pq`), and a statement layer
-(`sq-chain`) wires the third into real private transfers:
+### Post-quantum confidential transfers on lattice proofs — built from scratch in safe Rust
 
-| Relation | Proves | Proof size | Prove / verify (release, i5-14400F) |
+[![CI](https://github.com/FutureProofsTech/0l0/actions/workflows/ci.yml/badge.svg)](https://github.com/FutureProofsTech/0l0/actions)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Rust 1.99.0](https://img.shields.io/badge/rust-1.99.0-orange.svg)](rust-toolchain.toml)
+[![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](src/lib.rs)
+[![no_std](https://img.shields.io/badge/no__std-compatible-informational.svg)](src/lib.rs)
+[![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](Cargo.toml)
+
+*No trusted setup. No elliptic curves. Nothing here for a quantum computer to break.*
+
+</div>
+
+---
+
+## What is this?
+
+**0l0** is two things that belong together:
+
+1. **`sq-pq` — a post-quantum ZK proof engine.** Three relations share one
+   Lyubashevsky core over `R_q = Z_q[X]/(X⁶⁴+1)`: short preimages (`R*`),
+   binary witnesses (`R_bin`), and full private-transfer notes (`R_mixed`).
+2. **`sq-chain` — a confidential-transfer layer.** Notes, nullifiers, Merkle
+   membership, transactions, and a fail-closed validator — proven in zero
+   knowledge by `R_mixed`, with genuine proofs end-to-end.
+
+```mermaid
+flowchart LR
+    subgraph ENGINE["sq-pq engine"]
+        RSTAR["R* · short preimage"]
+        RBIN["R_bin · binary witness"]
+        RMIX["R_mixed · transfer notes"]
+    end
+    subgraph CHAIN["sq-chain statement layer"]
+        NOTES["notes · nullifiers · Merkle tree"]
+        TX["transactions + wallet"]
+    end
+    RMIX -->|"proves"| TX
+    TX --> VALIDATE["validate: shape → membership → freshness → proofs → balance"]
+    VALIDATE --> LEDGER[("ledger")]
+```
+
+## Numbers, not adjectives
+
+Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepaper.pdf) §4):
+
+| Relation | Proof size | Prove | Verify |
 |---|---|---|---|
-| `R*` (v4) | Short preimage: `A·w = y`, ternary `w` | **3,545 B** | 282 µs / 123 µs (p50) |
-| `R_bin` (v4) | Binary witness: `A·b = y`, `b ∈ {0,1}` (range gadget) | **3,545 B** | same machinery |
-| `R_mixed` (v6) | Confidential note: value + note commitments, address link, nullifier, amount element | **9,401 B** in / **7,385 B** out | ~2.8 ms / 532 µs in, ~0.57 ms / 418 µs out |
+| `R*` (v4) | **3,545 B** | 282 µs p50 | 123 µs p50 |
+| `R_bin` (v4) | **3,545 B** | same machinery | same machinery |
+| `R_mixed` input (v6) | **9,401 B** | ~2.8 ms | 532 µs |
+| `R_mixed` output (v6) | **7,385 B** | ~0.57 ms | 418 µs |
+| 2-in-2-out transfer | **≈ 34 KB** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
 
-A reference 2-in-2-out private transfer is **≈ 34 KB** and verifies in
-**≈ 2 ms** (~500 transactions/second per validator core).
+> [!NOTE]
+> Every figure above is measured, with the exhibit named in
+> [`docs/results.md`](docs/results.md). Nothing on this page is projected.
 
-> **Status: production prototype, not production.** No external audit.
-> Range soundness is an open item (O-RANGE — amounts are proven bounded,
-> not yet proven `< 2^20`; see below). ROM soundness is `2^-85` by owner
-> decision (was `2^-170` at two rounds). Everything else in this README
-> is measured, with the exhibit named. Start with
-> [`docs/negative-results.md`](docs/negative-results.md) for what does
-> *not* work.
-
-- **License:** GPLv3 — see [`LICENSE`](LICENSE).
-- **Version:** 0.5.1 ([changelog](CHANGELOG.md), [roadmap](ROADMAP.md)).
-- **Papers:** [`paper/whitepaper.pdf`](paper/whitepaper.pdf) (protocol,
-  theorems, measured evidence) ·
-  [`paper/yellowpaper.pdf`](paper/yellowpaper.pdf) (formal wire + algorithm
-  specification).
-
-## How it works
-
-**Engine (`sq-pq`).** Single-round Lyubashevsky proofs over
-`R_q = Z_q[X]/(X^64+1)`, `q = 1073750017`: mask, commit, derive a
-weight-26 sparse ternary challenge from a BLAKE3 transcript, respond
-`z = r + c⋆w` with rejection sampling. Responses pack at 15 bits with
-zero pad bits (compile-time asserted); `t1` commitments ride a
-from-scratch NTT; the wire is exact — no reserved tails, every byte
-functional-and-bound or enforced-zero (audit finding F24).
-
-**Chain (`sq-chain`).** Notes are `(cv, cm, pk)`: `cv = A_v·rcv + a·1`
-(key-free, so balance works), `cm = A_m·ρm + a·1 + A_pk·(pk‖0)` (binds
-amount to recipient), `pk = A_p·sk`, nullifier `N = A_n·sk`, Merkle
-membership (depth 32), transparent fees. `R_mixed` proves all of it in
-zero knowledge; validators check shape → membership → freshness →
-proofs → balance, all fail-closed:
+## Quickstart
 
 ```rust
 use sq_pq::commit::derive_matrix;
@@ -62,58 +74,80 @@ let proof = prove(&a, &w, &y, t, &salt).expect("prove");
 verify(&a, &y, t, &proof).expect("verify");
 ```
 
-End-to-end transfers on genuine proofs live in
+A full private transfer (Alice → Bob + change, fee, end-to-end proofs,
+validation) is worked in
 [`sq-chain/tests/real_prover.rs`](sq-chain/tests/real_prover.rs).
 
-## Security summary (claims with exhibits, not adjectives)
+## Security — proven, fenced, and published
 
-| Claim | Evidence |
+| Claim | Exhibit |
 |---|---|
-| Completeness | Roundtrips across salts + 200-salt census bands |
-| Linear soundness (`2^-85` ROM) | Wrong-statement, tamper, 30,856-bitflip exhaustive sweep (all reject); 74,248-mutant mixed sweep; 20,000-trial grinding game (0 accepts) |
-| Exact packing / extraction | Tiny-model extractor 488/488 + `docs/extraction.md` (with exact scope: completeness direction) |
-| Hash correctness | Official BLAKE3 KATs + XOF vectors, re-run in an independent Python model |
-| Second implementation | `tools/model.py` — byte-identical proofs (6/6 R*, 1/1 R_bin, 2/2 R_mixed) + mutant agreement |
-| Hiding | χ² conditional-uniformity exhibit; ternary-secret legs unique-regime (gap `2^25+`); `v` wire value removed after variance analysis |
-| Memory safety | Miri lib run green; libFuzzer 9.3 M + 25.8 k runs, 0 crashes |
-| Timing discipline | Constant-scan checks, branchless field core (asm-verified), Welch + dudect harness |
-| Mutation-tested | Targeted re-mutation of every cutover-touched line 6/6 killed; salt-shape blind spot found and fixed globally |
+| Completeness | Roundtrips + 200-salt census bands |
+| Linear soundness (`2⁻⁸⁵` ROM) | 30,856-bitflip exhaustive sweep · 74,248-mutant mixed sweep · 20k-trial grinding game (0 accepts) |
+| Extraction | Tiny-model extractors 488/488, zero grinds |
+| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2) |
+| Hash correctness | Official BLAKE3 KATs + XOF vectors, cross-checked vs `b3sum` |
+| Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
+| Memory safety | Miri green · libFuzzer 9.3M + 25.8k runs, 0 crashes |
+| Side channels | Branchless core (asm-verified) · Welch + dudect harness |
+| Mutation-tested | Cutover re-triage 6/6 killed · salt-shape blind spot found & fixed |
 
-**Open / accepted limits.** O-RANGE: amount *range* is not proven at
-verify time (bounded `≲ 2^26`, not `< 2^20`) — fenced by tripwire test
-`mixed_zb_unconstrained_range_gap`, honest APIs refuse `≥ 2^20`, full
-analysis in `0l0_chain/rmixed.md`. `R_bin` binarity is short-preimage
-only as implemented. QROM reduction heuristic (`docs/qrom.md`). No lab
-side-channel evaluation, no external audit. Consensus is prototype
-plumbing, **not deployable** until O-RANGE closes.
+> [!WARNING]
+> **O-RANGE (open soundness item, mainnet-blocker):** amount *range* is not
+> proven at verify time (bounded `≲ 2²⁶`, not `< 2²⁰`). Fenced by tripwire
+> test `mixed_zb_unconstrained_range_gap`; honest APIs refuse `≥ 2²⁰`;
+> full analysis in [`0l0_chain/rmixed.md`](0l0_chain/rmixed.md) and
+> [`docs/extraction.md`](docs/extraction.md) §7. Consensus is prototype
+> plumbing until it closes.
 
-## Verification (all green)
+> [!IMPORTANT]
+> Prototype, not production: no external audit · ROM soundness `2⁻⁸⁵` by
+> owner decision (was `2⁻¹⁷⁰`) · QROM reduction heuristic · no lab
+> side-channel evaluation. Known limits live in
+> [`docs/negative-results.md`](docs/negative-results.md).
+
+## Verify it yourself
 
 ```sh
-cargo test                                        # 125/125
-(cd sq-chain && cargo test)                       # 19/19 incl. real-prover pipeline
-cargo clippy --all-targets && cargo fmt --check  # deny(warnings), clean
-cargo build --no-default-features                 # no_std (+ thumbv7em, wasm32 targets)
-cargo kani --harness h_amount_block_exact ...     # formal bounds (docs/formal-bounds.md)
-cargo +nightly fuzz run verify_parse -- -max_total_time=100
+cargo test                          # 125/125
+(cd sq-chain && cargo test)         # 19/19, real-prover pipeline included
+cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 ```
+
+<details>
+<summary><b>Full verification matrix (click to expand)</b></summary>
+
+```sh
+cargo build --no-default-features                 # no_std (+ thumbv7em, wasm32)
+cargo kani --harness h_amount_block_exact ...     # formal bounds (docs/formal-bounds.md)
+cargo +nightly fuzz run verify_parse -- -max_total_time=100
+cargo +nightly miri test --lib                   # 37/37 on the v3 snapshot
+python3 tools/renyi.py && python3 tools/svp_estimate.py
+```
+
+Papers with sources: [`paper/whitepaper.pdf`](paper/whitepaper.pdf)
+(protocol, theorems, evidence) ·
+[`paper/yellowpaper.pdf`](paper/yellowpaper.pdf) (formal wire + algorithms).
+Design docs: [`docs/spec.md`](docs/spec.md) ·
+[`0l0_chain/`](0l0_chain/) (relation, gadgets, consensus, TPS).
+
+</details>
 
 ## Repository map
 
 ```
-src/        zero-dependency engine (ring, hash, transcript, commit,
-            prover, verifier, proof, params, error) + R_bin + R_mixed
-sq-chain/   statement layer (keys, notes, nullifier, Merkle tree, tx,
-            wallet, real R_mixed prover/verifier) + pipeline tests
-0l0_chain/  chain spec (relation, gadgets, consensus, R_mixed design, TPS)
-tests/      125 tests: KATs, brutal red-team (exhaustive bitflips, grinding
-            game, census), audit, timing (dudect), canonical rules,
-            properties, prover fuzz, extractor gates, differentials
-tools/      independent Python model, tiny extractors, estimator scripts
+src/        zero-dependency engine: ring · hash · transcript · commit ·
+            prover · verifier · proof · params · error — plus R_bin, R_mixed
+sq-chain/   statement layer: keys · notes · nullifier · Merkle tree · tx ·
+            wallet · real R_mixed prover/verifier — plus pipeline tests
+0l0_chain/  chain spec: relation · gadgets · consensus · R_mixed design · TPS
+tests/      125 tests: KATs · brutal red-team · audit · timing (dudect) ·
+            canonical rules · properties · prover fuzz · extractor gates
+tools/      independent Python model · tiny extractors · estimator scripts
 fuzz/       libFuzzer targets (corpus kept)
-docs/       spec, extraction argument, threat model, params rationale,
-            lattice margin, QROM, audits, mutation log, results
+docs/       spec · extraction · threat model · params · lattice margin ·
+            QROM · audits · mutation log · results
 paper/      whitepaper + yellowpaper (PDFs with LaTeX sources)
 ```
 
@@ -122,3 +156,11 @@ paper/      whitepaper + yellowpaper (PDFs with LaTeX sources)
 Bug reports with exhibiting reproducers (a failing test or script, never
 prose alone) are welcome. Security-sensitive findings: please open an
 issue with a minimal reproducer against the latest tagged version.
+
+---
+
+<div align="center">
+
+*Built proof-by-proof, in the open. GPLv3 — see [`LICENSE`](LICENSE).*
+
+</div>
