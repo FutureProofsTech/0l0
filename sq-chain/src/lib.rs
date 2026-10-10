@@ -26,6 +26,7 @@
 
 pub mod commitments;
 pub mod keys;
+pub mod ledger;
 pub mod merkle;
 pub mod nullifier;
 pub mod proof;

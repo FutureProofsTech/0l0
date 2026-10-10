@@ -112,7 +112,7 @@ validation) is worked in
 
 ```sh
 cargo test                          # 125/125
-(cd sq-chain && cargo test)         # 19/19, real-prover pipeline included
+(cd sq-chain && cargo test)         # 25/25, real proofs + file ledger included
 cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 ```

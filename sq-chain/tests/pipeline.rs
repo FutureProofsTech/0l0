@@ -516,10 +516,18 @@ fn negatives_reject_with_right_errors() {
 /// (`tx_body_hash` → `hash` → `expect`). With the oracle (no ZK needed —
 /// the panic was in body hashing, pre-proof), 8 funded notes → 8 outputs
 /// + fee must validate.
-#[test]
-fn max_shape_transfer_validates() {
-    let oracle: Oracle = Oracle;
-    let cid: [u8; 32] = [0xC0; 32];
+struct MaxShape {
+    in_keys: Vec<SpendKey>,
+    in_addrs: Vec<Address>,
+    bob: Address,
+    funds: Vec<Note>,
+    outs: Vec<Note>,
+    paths: Vec<sq_chain::merkle::MerklePath>,
+    delta: [Poly; 10],
+    ledger: TestLedger,
+}
+
+fn build_max_shape() -> MaxShape {
     let mut ledger: TestLedger = TestLedger::default();
     let mut wallet: Wallet = Wallet::new();
     // 8 distinct input keypairs (nullifiers are per-key: reuse = double spend).
@@ -560,7 +568,7 @@ fn max_shape_transfer_validates() {
     for f in funds.iter().skip(1) {
         rest.push(&f.rcv);
     }
-    for o in outs.iter() {
+    for o in &outs {
         rest.push(&o.rcv);
     }
     // Δrcv = Σfunds − Σouts = fund0 + Σfunds[1..] − Σouts. `diff_rand`
@@ -584,6 +592,32 @@ fn max_shape_transfer_validates() {
     let cvs_in: Vec<Commitment> = funds.iter().map(|f| f.cv).collect();
     let cvs_out: Vec<Commitment> = outs.iter().map(|o| o.cv).collect();
     assert!(balance_check(&cvs_in, &cvs_out, 5, &delta));
+    MaxShape {
+        in_keys,
+        in_addrs,
+        bob,
+        funds,
+        outs,
+        paths,
+        delta,
+        ledger,
+    }
+}
+
+#[test]
+fn max_shape_transfer_validates() {
+    let oracle: Oracle = Oracle;
+    let cid: [u8; 32] = [0xC0; 32];
+    let MaxShape {
+        in_keys,
+        in_addrs,
+        bob,
+        funds,
+        outs,
+        paths,
+        delta,
+        ledger,
+    } = build_max_shape();
     let mut tx: TransferTx = TransferTx {
         cid,
         root: ledger.root(),

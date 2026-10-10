@@ -402,6 +402,26 @@ fn label_commitment_mismatch_refused() {
     );
 }
 
+/// Production wiring: [`sq_chain::tx::validate`] accepts against the
+/// file-backed ledger, not just the in-memory test stub — the exact
+/// `LedgerView` a validator process would use (root + spent set
+/// persisted, reloaded from disk).
+#[test]
+fn validate_accepts_over_file_ledger() {
+    use sq_chain::ledger::FileLedger;
+    let (tx, _) = build_valid_tx();
+    let dir: std::path::PathBuf =
+        std::env::temp_dir().join(format!("sq-chain-validate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut ledger: FileLedger = FileLedger::open(&dir).expect("open");
+    // Single funded note ⇒ index 0 in both trees; roots match.
+    ledger
+        .insert_leaf(note_leaf(&flat_cm(&tx.inputs[0].cm)))
+        .expect("fund leaf");
+    validate(&tx, &ledger, &MixedVerifier).expect("validates over file ledger");
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
 #[test]
 fn wide_randomness_fails_closed_at_prove_time() {
     // Non-ternary commitment randomness has no `R_mixed` proof: the
