@@ -25,6 +25,7 @@ jobs:
       - run: cargo test --release --locked
       - run: cargo clippy --all-targets --locked
       - run: cargo fmt --check
+      - run: cargo install --locked cargo-audit # not preinstalled on runners
       - run: cargo audit --locked
       - run: python3 tools/sbom.py && git diff --exit-code sbom.json
       - run: cargo build --no-default-features --locked
