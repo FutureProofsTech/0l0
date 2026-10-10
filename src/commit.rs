@@ -26,7 +26,7 @@ pub const TAG_MATRIX: u8 = 0x41;
 /// Nothing-up-my-sleeve seed string (Phase 1.5): the canonical deployment
 /// matrix is `derive_matrix(hash(NUMS_SEED_STRING))`, recomputable by anyone
 /// from this string alone. Fixed ASCII, no hidden constants.
-pub const NUMS_SEED_STRING: &[u8] = b"0l0/R*/matrix/v1/nothing-up-my-sleeve";
+pub const NUMS_SEED_STRING: &[u8] = b"0l0/R*/matrix/v3/nothing-up-my-sleeve";
 
 /// Expand one uniform `< Q` coefficient from the XOF stream.
 ///
@@ -64,6 +64,9 @@ fn stream_coeff(stream: &[u8], cursor: &mut usize) -> Option<u32> {
 /// # Errors
 /// * [`Error::InvalidParams`] on XOF failure or exhausted retries
 ///   (unreachable for the frozen sizes).
+// 23 KB stack frame (9×10×64×4 B matrix): inherent to the `no_std`
+// stack-only design; main-thread/test-thread stacks are megabytes.
+#[allow(clippy::large_stack_arrays)]
 pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
     let mut a: MatrixA = [[[0; NCOEFFS]; M_COLS]; N_ROWS];
     for r in 0..N_ROWS {
@@ -131,6 +134,8 @@ pub fn commit(a: &MatrixA, w: &[Poly; M_COLS]) -> Commitment {
 /// Type is an anonymous nested array (no new public type): twisted-NTT
 /// polys in `[row][col][coeff]` order. Values identical to twisting +
 /// [`ntt_forward`][crate::ring::ntt_forward] per poly on demand.
+// 23 KB stack frame: see [`derive_matrix`] (same `no_std` rationale).
+#[allow(clippy::large_stack_arrays)]
 pub(crate) fn twisted_ntt_matrix(a: &MatrixA) -> [[[u32; NCOEFFS]; M_COLS]; N_ROWS] {
     use crate::ring::{mul_mod_u32, ntt_forward, PSI_POW};
     let mut antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = [[[0; NCOEFFS]; M_COLS]; N_ROWS];

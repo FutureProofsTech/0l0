@@ -31,13 +31,14 @@ Status as of v0.3.0 (2026-09-30). License: GPLv3 (`LICENSE`).
 
 ## Planned
 
-### v0.4.0 — Hiding upgrade (next)
-- Gaussian sampling with Rényi analysis to replace the marginal uniform-mask
-  computational leg (`2^38–2^42`); re-measure acceptance `M`, re-run the
-  full matrix (tests, differential, bench, estimator).
-- BKZ simulation depth beyond closed-form δ(β) (G6K-style tour modeling).
-- Closed-form forking-reduction constants (O2) if the estimator pass demands it.
-- `zero-sq` stays archived; no changes planned there.
+### v0.4.0 — Phase 1 hardening (in progress, v3 cutover done)
+- Hardened params (`N_ROWS 4→9`, `M_COLS 8→10`, `S 65536→13000`,
+  weight `16→26`): unique-SVP regime on both legs, grind `≈2^-170`,
+  wire `4577→7361 B`.
+- Official BLAKE3 seek-mode XOF (O5 closed, vector-pinned); NUMS matrix;
+  hedged + ctx-bound provers; transcript cap 4096 B.
+- Remaining for the gate: `R_chain` draft, Sage estimator confirmation,
+  independent cryptographer review.
 
 ### v1.0.0 — Release candidate (requires external input)
 - External security audit by an independent firm (cannot be done in-tree).

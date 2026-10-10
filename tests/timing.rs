@@ -93,17 +93,26 @@ fn prove_latency_distribution() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
     let mut dt: Vec<f64> = Vec::with_capacity(40);
+    let mut timed: u32 = 0;
     for i in 0..40u32 {
         let mut salt: [u8; 32] = [0x77; 32];
         salt[..4].copy_from_slice(&i.to_le_bytes());
         let t0 = Instant::now();
-        let _ = prove(&a, &w, &y, t, &salt).expect("prove");
-        dt.push(t0.elapsed().as_micros() as f64);
+        // v3 acceptance ≈ 0.25: exhaustions are rate, not latency — time
+        // successes only, and require enough of them to report.
+        if prove(&a, &w, &y, t, &salt).is_ok() {
+            dt.push(t0.elapsed().as_micros() as f64);
+            timed += 1;
+        }
     }
+    assert!(timed >= 10, "only {timed}/40 successes, sampler suspect");
     dt.sort_by(|x, y| x.partial_cmp(y).expect("finite"));
+    let n: usize = dt.len();
     eprintln!(
-        "prove us: min={:.0} p50={:.0} max={:.0} (n=40, dev profile)",
-        dt[0], dt[20], dt[39]
+        "prove us: min={:.0} p50={:.0} max={:.0} (n={n} successes, dev profile)",
+        dt[0],
+        dt[n / 2],
+        dt[n - 1]
     );
-    assert!(dt[39] < 5_000_000.0, "prove pathologically slow?");
+    assert!(dt[n - 1] < 5_000_000.0, "prove pathologically slow?");
 }

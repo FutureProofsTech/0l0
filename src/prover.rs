@@ -10,8 +10,8 @@
 //! `v = ⟨r,c⋆w⟩` wire slots stay zero — its variance leaks `‖cw‖₂`).
 //! Two rounds (`TAU`).
 //!
-//! Soundness note (prototype): the linear equations are grinding-bound in
-//! the ROM (`≈2^-130` over two rounds); packing closes via extraction
+//! Soundness note (v3): the linear equations are grinding-bound in
+//! the ROM (`≈2^-170` over two rounds); packing closes via extraction
 //! (`docs/extraction.md`). Hiding: conditional-uniform responses + marginal
 //! computational leg (`docs/lattice-margin.md`).
 
@@ -424,14 +424,16 @@ pub fn response_ok(z: &[Poly; M_COLS]) -> bool {
 pub(crate) struct Publics {
     /// `hash(flatten(A))`.
     pub a_digest: [u8; 32],
-    /// Flattened `y` (1024 B, absorbed directly).
-    pub ybytes: [u8; 1024],
+    /// Flattened `y` (2304 B, absorbed directly).
+    pub ybytes: [u8; N_ROWS * NCOEFFS * 4],
 }
 
 /// Precompute per-call public transcript material from `(a, y)`.
+// 23 KB `abytes` frame: see `commit::derive_matrix` (same rationale).
 #[must_use]
+#[allow(clippy::large_stack_arrays)]
 pub(crate) fn digest_publics(a: &MatrixA, y: &Commitment) -> Publics {
-    let mut abytes: [u8; 8192] = [0; 8192];
+    let mut abytes: [u8; N_ROWS * M_COLS * NCOEFFS * 4] = [0; N_ROWS * M_COLS * NCOEFFS * 4];
     for (r, row) in a.iter().enumerate() {
         for (c, poly) in row.iter().enumerate() {
             for (k, coeff) in poly.iter().enumerate() {
@@ -440,7 +442,7 @@ pub(crate) fn digest_publics(a: &MatrixA, y: &Commitment) -> Publics {
             }
         }
     }
-    let mut ybytes: [u8; 1024] = [0; 1024];
+    let mut ybytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
     for (r, poly) in y.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
             ybytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
@@ -469,7 +471,7 @@ pub(crate) fn round_challenge(
     t1: &Commitment,
     u: u32,
 ) -> Result<[u8; 32]> {
-    let mut tr: Transcript = Transcript::new(b"sq-pq/v0.1/R*");
+    let mut tr: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
     // Bind the frozen parameters + proof version first: a proof verified
     // under different params must fail challenge recomputation.
     let mut pbytes: [u8; 32] = [0; 32];
@@ -486,7 +488,7 @@ pub(crate) fn round_challenge(
     tr.absorb(b"t", &t.to_le_bytes())?;
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    let mut t1bytes: [u8; 1024] = [0; 1024];
+    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
     for (r, poly) in t1.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
             t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
@@ -501,7 +503,7 @@ pub(crate) fn round_challenge(
 /// Round challenge, context-bound path (Phase 1.7).
 ///
 /// Identical absorbs to [`round_challenge`] under a distinct domain
-/// (`sq-pq/v0.2/R*-ctx`) plus `absorb("ctx", ctx)`: proofs made for one
+/// (`sq-pq/v0.3/R*-ctx`) plus `absorb("ctx", ctx)`: proofs made for one
 /// context never verify under another (cross-chain replay fails closed),
 /// and ctx-path proofs never verify under legacy [`crate::verifier::verify`]
 /// or vice versa (domain separation, not version bits).
@@ -521,7 +523,7 @@ pub(crate) fn round_challenge_ctx(
     u: u32,
     ctx: &[u8],
 ) -> Result<[u8; 32]> {
-    let mut tr: Transcript = Transcript::new(b"sq-pq/v0.2/R*-ctx");
+    let mut tr: Transcript = Transcript::new(b"sq-pq/v0.3/R*-ctx");
     let mut pbytes: [u8; 32] = [0; 32];
     pbytes[0..8].copy_from_slice(&(crate::params::D as u64).to_le_bytes());
     pbytes[8..12].copy_from_slice(&Q.to_le_bytes());
@@ -537,7 +539,7 @@ pub(crate) fn round_challenge_ctx(
     tr.absorb(b"ctx", ctx)?;
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    let mut t1bytes: [u8; 1024] = [0; 1024];
+    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
     for (r, poly) in t1.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
             t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
@@ -560,15 +562,16 @@ pub(crate) fn round_challenge_ctx(
 /// proof; all-zero entropy degrades to witness+salt hedging (documented,
 /// still strictly better than salt-only determinism).
 fn hedge_digest(w: &[Poly; M_COLS], salt: &[u8; 32], entropy: &[u8; 32]) -> [u8; 32] {
-    let mut input: [u8; 2048 + 32 + 32] = [0; 2048 + 32 + 32];
+    let mut input: [u8; M_COLS * NCOEFFS * 4 + 64] = [0; M_COLS * NCOEFFS * 4 + 64];
     for (c, poly) in w.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
             let o: usize = (c * NCOEFFS + k) * 4;
             input[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
         }
     }
-    input[2048..2080].copy_from_slice(salt);
-    input[2080..2112].copy_from_slice(entropy);
+    let flat: usize = M_COLS * NCOEFFS * 4;
+    input[flat..flat + 32].copy_from_slice(salt);
+    input[flat + 32..flat + 64].copy_from_slice(entropy);
     hash(&input)
 }
 
@@ -730,6 +733,8 @@ mod tests {
     use crate::params::{MASK_BOUND, Q};
     use crate::ring::{poly_mul_nwc, Poly, NCOEFFS};
 
+    // 23 KB test-only zero matrix: see `commit::derive_matrix` rationale.
+    #[allow(clippy::large_stack_arrays)]
     fn zero_matrix() -> crate::commit::MatrixA {
         [[[0; NCOEFFS]; crate::params::M_COLS]; crate::params::N_ROWS]
     }
@@ -777,9 +782,9 @@ mod tests {
 
     /// P7: rejection acceptance rate in the analyzed band.
     ///
-    /// Per-coefficient accept `p = (2·RESP+1)/(2·MASK+1) = 130945/131073`;
-    /// per-512-coeff response `p^512 ≈ 0.606`. Asserts the measured rate
-    /// over 40 masks lands in `[0.4, 0.8]` (documents `M ≈ 1.65`).
+    /// Per-coefficient accept `p = (2·RESP+1)/(2·MASK+1) = 25945/26001`;
+    /// per-640-coeff response `p^640 ≈ 0.252`. Asserts the measured rate
+    /// over 40 masks lands in `[0.05, 0.475]` (documents `M ≈ 3.97`).
     #[test]
     fn response_acceptance_in_band() {
         let mut ok: u32 = 0;
@@ -792,16 +797,17 @@ mod tests {
                 ok += 1;
             }
         }
-        assert!((14..=34).contains(&ok), "accept {ok}/{n}, want 14..=34");
+        assert!((2..=19).contains(&ok), "accept {ok}/{n}, want 2..=19");
     }
 
     /// P7: challenge-times-witness shift premise for the hiding review.
     ///
     /// `‖c⋆w‖_∞ ≤ CHAL_WEIGHT` for ternary `w` (each output coefficient sums
-    /// at most 16 signed `±1` products). Per-coefficient statistical shift
-    /// is therefore `≤ 16` over width `131073` (`≈2^-13.0`); the joint
-    /// 512-coefficient bound is vacuous — recorded as review debt, not a
-    /// claim (see `docs/results.md` H3).
+    /// at most 26 signed `±1` products). Per-coefficient statistical shift
+    /// is therefore `≤ 26` over width `26001` (`≈2^-10.0`); the joint
+    /// 640-coefficient union bound is vacuous — hiding rests on exact
+    /// conditional uniformity (`accepted_response_uniform_chi2`), abort
+    /// locality, and the unique-SVP mask leg (see `docs/lattice-margin.md`).
     #[test]
     fn challenge_shift_bounded() {
         let a: crate::commit::MatrixA = zero_matrix();
@@ -818,7 +824,7 @@ mod tests {
                 let cw: Poly = poly_mul_nwc(&c, src);
                 for coeff in &cw {
                     let v: i64 = centered(*coeff);
-                    assert!((-16..=16).contains(&v), "shift {v} exceeds 16");
+                    assert!((-26..=26).contains(&v), "shift {v} exceeds 26");
                 }
             }
         }
@@ -834,21 +840,33 @@ mod tests {
         assert_eq!(nz as usize, crate::params::CHAL_WEIGHT);
     }
 
-    /// P7/Q3: joint statistical-hiding bound, integer-exact.
+    /// P7/Q3: joint statistical-hiding bound, integer-exact — RETIRED as a
+    /// strength claim in v3 (kept as an arithmetic pin with honest verdict).
     ///
-    /// Per-coefficient shift `≤ 16` (proven above) over mask width
-    /// `2·MASK_BOUND+1` gives joint total variation
-    /// `512·16/(2·MASK_BOUND+1) = 8192/131073 < 2^-4` (`tools/renyi.py`
-    /// computes the exact table incl. Rényi-2 `≈ 0.0625` nats and documents
-    /// `R∞ = ∞` on support edges). This test pins the arithmetic on the
-    /// frozen constants; the interpretation lives in `docs/results.md` H3.
+    /// Per-coefficient shift `≤ 26` over mask width `2·MASK_BOUND+1 = 26001`
+    /// gives joint union bound `640·26/26001 ≈ 0.64` — VACUOUS (it was
+    /// `< 2^-4` only because v2 masks were huge). This test pins the new
+    /// arithmetic and the exact-uniformity premise that replaces it:
+    /// `MASK_BOUND − RESP_BOUND ≥ CHAL_WEIGHT` (window containment, the
+    /// theorem behind `accepted_response_uniform_chi2`). Statistical hiding
+    /// now rests on exact conditional uniformity of accepted responses plus
+    /// abort locality (rejection events never leave the prover); the
+    /// unconditional `(t1, u)` signal is a computational question answered
+    /// by the unique-SVP mask leg (`docs/lattice-margin.md`).
     #[test]
     fn hiding_joint_tv_bound() {
-        use crate::params::MASK_BOUND;
-        assert!((16u32 * 512 * 16) <= 2 * MASK_BOUND + 1);
+        use crate::params::{BETA, CHAL_WEIGHT, MASK_BOUND, M_COLS, RESP_BOUND};
+        use crate::ring::NCOEFFS;
+        // Window containment (exact-uniformity premise, integer-exact).
+        assert!(MASK_BOUND - RESP_BOUND >= (CHAL_WEIGHT as u32) * BETA);
+        // Honest arithmetic pin: union bound = 16640/26001 ≈ 0.64, vacuous
+        // as a TV claim (kept pinned so any future param change revisits it).
+        let num: u64 = M_COLS as u64 * NCOEFFS as u64 * CHAL_WEIGHT as u64;
+        let den: u64 = 2 * u64::from(MASK_BOUND) + 1;
+        assert_eq!((num, den), (16_640, 26_001));
     }
 
-    /// Brutal: 1000 challenge seeds — weight exactly 16, coefficients in
+    /// Brutal: 1000 challenge seeds — weight exactly 26, coefficients in
     /// `{0, ±1}`, never the zero polynomial (which would void soundness).
     #[test]
     fn challenge_distribution_1000() {
@@ -887,7 +905,7 @@ mod tests {
 
     /// Q-closure: accepted responses are EXACTLY uniform (χ² exhibit).
     ///
-    /// For fixed shift `|s| ≤ S−B` (here worst-case constant `s = +16`),
+    /// For fixed shift `|s| ≤ S−B` (here worst-case constant `s = +24`),
     /// acceptance `|r+s| ≤ B` keeps exactly the `2B+1` values mapping
     /// bijectively onto `[-B, B]` — the conditional output distribution is
     /// uniform with total-variation distance ZERO, not merely bounded.
@@ -900,7 +918,7 @@ mod tests {
     fn accepted_response_uniform_chi2() {
         use crate::params::{MASK_BOUND, RESP_BOUND};
         const NB: usize = 64;
-        let s: i64 = 16;
+        let s: i64 = 24;
         let bound: i64 = i64::from(RESP_BOUND);
         let width: u64 = 2 * u64::from(RESP_BOUND) + 1;
         // Exact bucket sizes for the partition `b = (v+B)*64 // width`.

@@ -7,9 +7,12 @@
 // `(a, w, y, t, p)` is standard lattice notation; renaming would hurt audit.
 #![allow(clippy::many_single_char_names)]
 
+mod common;
+
+use common::prove_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
-use sq_pq::params::{M_COLS, PROOF_BYTES};
+use sq_pq::params::{COMMIT_BYTES, M_COLS, PROOF_BYTES};
 use sq_pq::proof::Proof;
 use sq_pq::prover::{prove, sample_witness_for};
 use sq_pq::ring::Poly;
@@ -24,7 +27,7 @@ fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
 #[test]
 fn roundtrip_accepts() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     const { assert!(PROOF_BYTES <= 10_240) };
     assert_eq!(p.to_bytes().len(), PROOF_BYTES);
     verify(&a, &y, t, &p).expect("verify");
@@ -33,7 +36,7 @@ fn roundtrip_accepts() {
 #[test]
 fn roundtrip_second_salt() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let p: Proof = prove(&a, &w, &y, t, &[44; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x44);
     verify(&a, &y, t, &p).expect("verify");
 }
 
@@ -50,7 +53,7 @@ fn prover_refuses_unsatisfied() {
 #[test]
 fn wrong_y_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let mut y2: Commitment = y;
     y2[1][7] = y2[1][7].wrapping_add(1) % 1_073_750_017;
     assert!(verify(&a, &y2, t, &p).is_err());
@@ -59,23 +62,23 @@ fn wrong_y_rejects() {
 #[test]
 fn wrong_t_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     assert!(verify(&a, &y, t.wrapping_add(1) % 1_073_750_017, &p).is_err());
 }
 
 #[test]
 fn tampered_response_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let mut p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
-    // Flip a byte inside round-0 `z` (offset 1 + 1024 + 100).
-    p.body[1 + 1024 + 100] ^= 1;
+    let (mut p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    // Flip a byte inside round-0 `z` (offset 1 + COMMIT_BYTES + 100).
+    p.body[1 + COMMIT_BYTES + 100] ^= 1;
     assert!(verify(&a, &y, t, &p).is_err());
 }
 
 #[test]
 fn tampered_commitment_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let mut p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (mut p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     p.body[10] ^= 0xFF;
     assert!(verify(&a, &y, t, &p).is_err());
 }
@@ -83,7 +86,7 @@ fn tampered_commitment_rejects() {
 #[test]
 fn bitflip_sweep_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     // 65 sampled positions across all regions (full sweep is a nightly job).
     let mut checked: u32 = 0;

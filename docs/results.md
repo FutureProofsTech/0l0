@@ -7,44 +7,47 @@
 - H2 soundness: forgery / norm smuggling / grinding / bitflips rejected.
 - H3 ZK: responses statistically hide `w` (conditional uniformity +
   variance review of all wire values).
-- H4 perf/size: `4577 B` fixed (v2 cutover); prover/verifier budgets from bench below.
+- H4 perf/size: `7361 B` fixed (v3 cutover); prover/verifier budgets from bench below.
 
-## Current (P2–P9 built, 2026-09-30)
+## Current (v3 cutover, 2026-10-10)
 
-- `cargo test`: 75/75 green (dev) and 75/75 green (`--release`:
+- `cargo test`: 84/84 green (dev) and 84/84 green (`--release`:
   debug asserts off, overflow wraps — same verdicts, incl. exhaustive
-  packer sweep and 36,616-bitflip sweep) —
-  lib 35 (params, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  packer sweep and 58,888-bitflip sweep) —
+  lib 37 (params, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
-  matrix determinism/linearity, fast-vs-naive commitment differential,
+  matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
   gadget roundtrip incl. the 31-bit fix, challenge weight ×1000 +
   euclidean edge,
-  relation ground truth, proof container + framing entry, v1-cutover rejection,
-  packer edges + 131072-word exhaustive canonicality,
+  relation ground truth, proof container + framing entry, v2-cutover rejection,
+  packer edges + 32768-word exhaustive canonicality,
   mask bounds, acceptance band,
-  shift bound, joint-TV pin, χ² conditional-uniformity exhibit,
-  biased-packing gap demo),
-  `brutal` 14 (exhaustive 36,616-bitflip sweep, 5k pairs, round swap,
+  shift bound, joint-TV arithmetic pin, χ² conditional-uniformity exhibit,
+  biased-packing gap demo,
+  XOF seek-mode KATs),
+  `brutal` 14 (exhaustive 58,888-bitflip sweep, 5k pairs, round swap,
   cross-splice, 20k grinding game at 0 accepts, 200-salt census,
   sparsity classes, mask diversity, decode edges, framing, limits,
   seed edges, transcript framing, zero witness),
   `kat_hash` 3 (11/11 official BLAKE3 vectors, XOF separation, bitflip),
+  `p1_ctx_hedge` 7 (ctx roundtrip/wrong-ctx, path separation, oversize,
+  hedged-under-legacy, determinism/entropy, salt-reuse exhibit, NUMS e2e),
   `fuzz_in_tree` 3 (2000-case mutation sweep, random arrays, transcript),
   `model_diff` 1 (byte-identical Python differential),
   `tiny_extract` 1 (488/488 extraction, 0/2400 direct grinds),
-  `p7_audit` 2 (60-salt success rate, salt discipline),
-  `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor,
+  `p7_audit` 2 (60-salt statistical gate, salt discipline),
+  `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor `2^170`,
   version/reserved, salt determinism),
   `prove_verify` 8 (roundtrips ×2 salts, prover refusal, wrong-`y`/`t`,
   tamper ×2, 65-position bitflip sweep),
   `timing` 3 (NWC value-independence, scan position-independence,
   prove-latency distribution).
 - `cargo audit`: exit 0, 0 vulnerabilities (1 crate — zero dependencies).
-- Miri full lib suite: 35/35 green on final code, plus 33/33 (1789 s)
-  and 29/29 (1401 s) on earlier snapshots. No UB in the 100% safe
-  codebase under Miri's checks (expected —
-  `forbid(unsafe_code)` — exhibited, not assumed).
+- Miri full lib suite: 37/37 expected on v3 code (background run; prior:
+  35/35 green on v0.3.0 final, plus 33/33 (1789 s) and 29/29 (1401 s) on
+  earlier snapshots). No UB in the 100% safe codebase under Miri's checks
+  (expected — `forbid(unsafe_code)` — exhibited, not assumed).
 - Miri incident note (published as found): an earlier v0.3.0 attempt
   appeared hung on `z_pack_exhaustive_words` (68 min CPU, no new output).
   Diagnosis via per-thread stats: single worker at 100% CPU, flat RSS,
@@ -53,21 +56,21 @@
   slower than the 0.12 s native run). Killed after positive diagnosis;
   policy recorded: exhaustive sweeps get Miri-sampled paths with
   exhaustive boundaries; full sweeps stay in normal CI.
-- `cargo-fuzz` `verify_parse`: 14.9 M runs on current code, 0 crashes
-  (cumulative 49 M+ across runs, 1 harness-side bug found+fixed; corpus
-  kept at `fuzz/corpus/verify_parse/`).
+- `cargo-fuzz` `verify_parse`: 9.0 M runs on v3 code, 0 crashes (90 s smoke;
+  cumulative 49 M+ across runs incl. 14.9 M on v0.3.0, 1 harness-side bug
+  found+fixed; corpus kept at `fuzz/corpus/verify_parse/`).
 - `cargo clippy --all-targets`: exit 0 under `deny(warnings)` (audited
   allows in `src/lib.rs` + notation allows in `tests/prove_verify.rs`).
 - `cargo fmt --check`: clean. `cargo build --no-default-features`: OK.
-- Bench (release, x86_64 — full table, Q9):
-  `PROOF_BYTES = 4577`; `size_of`: Proof=4577 MatrixA=8192 Poly=256
-  Transcript=32; mul/small naive p50=4497ns vs nwc p50=4224ns; hash/0
-  p50=139ns … hash/32768 p50=53790ns; prove min=144us p50=184us p99=420us
-  max=462us (n=200); verifier min=78us p50=80us p99=83us max=86us
-  (n=200, post S1+S2). p99 spread on prove (≈2.3× p50) is the retry channel R1
-  (`docs/ct-audit.md`); verifier tight (1.1×). Release bench binary
-  ≈ 490 KB; `no_std` builds green on `thumbv7em-none-eabihf` +
-  `wasm32-unknown-unknown`. MSRV: stable 1.97 only (prototype bar).
+- Bench (release, x86_64 — full table, Q9, i5-14400F, rustc 1.99.0):
+  `PROOF_BYTES = 7361`; `size_of`: Proof=7361 MatrixA=23040 Poly=256
+  Transcript=32; mul/small naive p50=3436ns vs nwc p50=2245ns; hash/0
+  p50=92ns … hash/32768 p50=41275ns; prove min=269us p50=456us p99=877us
+  max=878us (n=200); verifier min=162us p50=183us p99=185us max=185us
+  (n=200, v3 params). p99 spread on prove (≈1.9× p50) is the retry channel R1
+  (`docs/ct-audit.md`); verifier tight (1.0×). `no_std` builds green on
+  `thumbv7em-none-eabihf` + `wasm32-unknown-unknown`. MSRV: stable 1.97.
+  v3 budgets (+10%): prover ≤ 502us, verifier ≤ 201us.
 - Bugs found by tests (published): XOF 2048-cap vs matrix expansion
   (fixed: per-poly streams), gadget `30→31` bits (`Q > 2^30`), norm
   accumulator overflow (two-pass gate), mask malleability heritage
@@ -77,13 +80,15 @@
 ## Hypothesis verdicts (v0.1 prototype, Build A revision)
 
 - H1: PASS (roundtrips across salts).
-- H2: PASS for linear/binding (grind-bound `≈2^-130`, sweeps green);
+- H2: PASS for linear/binding (grind-bound `≈2^-170`, sweeps green);
   packing closes via extraction (`docs/extraction.md`, `tiny_extract`
   488/488) with quantified opens O1/O2 — PARTIAL label retired.
-- H3: STRONG conditional (accepted responses exactly uniform, χ²-pinned;
-  `v` wire value removed after variance finding F21); computational
-  hiding marginal (`2^38–2^42`).
-- H4: PASS (`4577 B`; prover p50 `184us`, verifier p50 `80us`).
+- H3: STRONG conditional (accepted responses exactly uniform, χ²-pinned
+  at shift ≤ 26; `v` wire value removed after variance finding F21);
+  unconditional joint union bound vacuous by construction (0.64) — hiding
+  rests on conditional-exact + abort locality + computational mask leg at
+  unique-SVP gap `2^11.3` (no longer marginal).
+- H4: PASS (`7361 B`; prover p50 `456us`, verifier p50 `183us`).
 
 ## Per-phase gates (status, Build B)
 

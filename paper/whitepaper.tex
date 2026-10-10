@@ -11,7 +11,7 @@
 \newtheorem*{remark}{Remark}
 
 \title{0l0: A Lattice-Concise Post-Quantum Non-Interactive\\ Zero-Knowledge Proof for a Fixed Relation}
-\author{0l0 contributors\\ \texttt{0l0} v0.3.0 prototype}
+\author{0l0 contributors\\ \texttt{0l0} v0.4.0-dev prototype (Phase 1.2)}
 \date{2026-09-30}
 
 \begin{document}
@@ -21,8 +21,8 @@
 We describe a non-interactive zero-knowledge proof of knowledge for a fixed
 relation $R^*$ over the cyclotomic ring $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$,
 implemented from scratch in safe, dependency-free Rust. Proofs are
-$4577$ bytes, proving takes $\approx 190\,\mu\mathrm{s}$ and verification
-$\approx 80\,\mu\mathrm{s}$ (p50, x86-64). The construction is a two-round
+$7361$ bytes, proving takes $\approx 460\,\mu\mathrm{s}$ and verification
+$\approx 180\,\mu\mathrm{s}$ (p50, x86-64). The construction is a two-round
 Lyubashevsky identification scheme compiled with Fiat--Shamir over a BLAKE3
 transcript. This paper states the protocol, the exact parameters, three
 theorems (completeness, knowledge soundness via extraction, quantified
@@ -36,8 +36,8 @@ items. It is a prototype specification, not a security audit.
 \section{Relation and parameters}
 
 \begin{definition}[Relation $R^*$]
-Public inputs are an Ajtai matrix $A \in R_q^{4\times 8}$, a commitment
-$y = A\cdot w$ and a scalar $t$. A witness is $w \in R_q^8$ with ternary
+Public inputs are an Ajtai matrix $A \in R_q^{9\times 10}$, a commitment
+$y = A\cdot w$ and a scalar $t$. A witness is $w \in R_q^{10}$ with ternary
 coefficients such that {\rm (i)} $A\cdot w = y$, {\rm (ii)}
 $\lVert w\rVert_\infty \le 1$, $\lVert w\rVert_2 \le 64$, and
 {\rm (iii)} $\langle w,w\rangle = t \pmod q$ over centered representatives.
@@ -51,23 +51,23 @@ Symbol & Value & Meaning \\
 \midrule
 $D$ & $64$ & ring degree, $R_q = \mathbb{Z}_q[X]/(X^D+1)$ \\
 $q$ & $1073750017 = 2^{30}+2^{13}+1$ & prime, $q \equiv 1 \pmod{128}$ \\
-$n \times m$ & $4 \times 8$ & Ajtai matrix shape over $R_q$ \\
+$n \times m$ & $9 \times 10$ & Ajtai matrix shape over $R_q$ \\
 $\beta$, $B$ & $1$, $64$ & witness infinity / Euclidean bounds \\
-$S$, $S'$ & $65536$, $65472$ & mask half-width / response bound \\
-$w_c$ & $16$ & challenge weight (nonzero $\pm 1$ coefficients) \\
+$S$, $S'$ & $13000$, $12972$ & mask half-width / response bound \\
+$w_c$ & $26$ & challenge weight (nonzero $\pm 1$ coefficients) \\
 $\tau$ & $2$ & independent rounds \\
 retries & $8$ & rejection attempts per round \\
-proof & $4577$ bytes & $1 + 2\cdot(1024+1088) + 288 + 64$ \\
+proof & $7361$ bytes & $1 + 2\cdot(2304+1200) + 288 + 64$ \\
 \bottomrule
 \end{tabular}
-\caption{Frozen v0.3.0 parameters.}
+\caption{Frozen v0.4.0-dev parameters (Phase 1.2).}
 \end{table}
 
 The modulus admits primitive $64$-th roots of unity, so all ring products
 use a from-scratch number-theoretic transform ($W_{64} = 817737403$,
 verified of exact order $64$). Responses satisfy
-$\lVert z\rVert_\infty \le 65472 < 2^{16}$ and are stored at 17 bits each:
-$512 \times 17 = 8704$ bits $= 1088$ bytes exactly, with no padding bits.
+$\lVert z\rVert_\infty \le 12972 < 2^{15}$ and are stored at 15 bits each:
+$640 \times 15 = 9600$ bits $= 1200$ bytes exactly, with no padding bits.
 A single range check on $[64,131008]$ enforces canonicality and the
 response bound together.
 
@@ -86,13 +86,13 @@ Per round $j \in \{0,1\}$ with caller salt $s$:
 \end{enumerate}
 The proof is
 $\mathit{version}\Vert t_{1,0}\Vert z_0\Vert t_{1,1}\Vert z_1\Vert
-u_0\,0\,u_1\,0\Vert s$ ($4577$ bytes, version $2$). The verifier
+u_0\,0\,u_1\,0\Vert s$ ($7361$ bytes, version $3$). The verifier
 re-derives both challenges and checks, per round,
 $A\cdot z = t_1 + c\star y$, the response bound, decoding canonicality,
 and reserved-zero regions.
 
-The challenge space per round is $\binom{64}{16}\cdot 2^{16} = 2^{64.80}$,
-giving forking error $\approx 2^{-129.6}$ over two rounds.
+The challenge space per round is $\binom{64}{26}\cdot 2^{26} = 2^{85.06}$,
+giving forking error $\approx 2^{-170.1}$ over two rounds.
 
 \section{Theorems}
 
@@ -131,8 +131,8 @@ mapping bijectively onto the response range, so the conditional distance
 is zero in total variation (exhibited by a $\chi^2$ test).
 Mask commitments are
 functions of uniform randomness only. Computational hiding rests on mask
-recovery, estimated at Core-SVP $2^{38}$--$2^{42}$ (marginal — not claimed
-as production-grade).
+recovery, in the unique-SVP regime at gap $2^{11.3}$ over the Gaussian
+heuristic (no longer marginal; Sage estimator confirmation pending).
 \end{theorem}
 \noindent\textit{Sketch.} The uniformity claim is per-coefficient exact
 arithmetic, lifted jointly by independence. A former packing scalar
@@ -142,13 +142,14 @@ its slots are canonically zero and enforced. \hfill $\square$
 
 \section{Measured evidence (release day, x86-64)}
 
-75/75 tests green (dev and \texttt{--release}); 11/11 official BLAKE3
-KATs; an independent Python model produces byte-identical proofs (2/2);
-a tiny-model extractor recovers witnesses on all 488 usable challenge
-pairs with 0/2400 direct grinds; exhaustive single-bitflip sweep
-36,616/36,616 reject; 20,000-trial random-wire grinding game at 0 accepts;
-`cargo-fuzz` 14.9M runs clean; full Miri lib run 35/35 green; prover
-p50 $184\,\mu\mathrm{s}$, verifier p50 $80\,\mu\mathrm{s}$.
+84/84 tests green (dev and \texttt{--release}); 11/11 official BLAKE3
+KATs plus 2 official XOF extended-output vectors; an independent Python
+model produces byte-identical proofs (2/2); a tiny-model extractor recovers
+witnesses on all 488 usable challenge pairs with 0/2400 direct grinds;
+exhaustive single-bitflip sweep 58,888/58,888 reject; 20,000-trial
+random-wire grinding game at 0 accepts; `cargo-fuzz` 9.0M runs clean on v3;
+full Miri lib run 37/37 (v3 run pending at publication; v0.3.0 was green);
+prover p50 $456\,\mu\mathrm{s}$, verifier p50 $183\,\mu\mathrm{s}$.
 
 \section{Open items (exact statements)}
 
@@ -158,10 +159,13 @@ p50 $184\,\mu\mathrm{s}$, verifier p50 $80\,\mu\mathrm{s}$.
 \item Closed-form forking-reduction constants: structure proven,
   constants explicitly out of prototype scope.
 \item Hiding beyond conditional uniformity: superseded (responses are
-  exactly uniform); computational leg marginal by measurement.
-\item Gaussian sampling, BKZ-simulation depth, external audit, lab side
-  channels, NIST parameter blessing: roadmap or out-of-scope items,
-  tracked in \texttt{ROADMAP.md}.
+  exactly uniform); computational leg in the unique-SVP regime (gap
+  $2^{11.3}$); joint union bound vacuous by construction, answered by
+  conditional-exactness plus abort locality.
+\item Slot-wise attack surface: analyzed interim (no per-slot advantage);
+  Sage estimator confirmation, quantum rewinding (O4), external audit, lab
+  side channels: roadmap or out-of-scope items, tracked in
+  \texttt{ROADMAP.md}.
 \end{enumerate}
 
 \section*{License}

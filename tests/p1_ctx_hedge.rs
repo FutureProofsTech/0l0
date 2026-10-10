@@ -6,8 +6,11 @@
 // `(a, w, y, t, p)` is standard lattice notation; renaming would hurt audit.
 #![allow(clippy::many_single_char_names)]
 
+mod common;
+
+use common::{prove_ctx_hedged_ok, prove_ctx_ok, prove_hedged_ok, prove_ok};
 use sq_pq::commit::{derive_matrix, nums_matrix};
-use sq_pq::prover::{prove, prove_ctx, prove_ctx_hedged, prove_hedged, sample_witness_for};
+use sq_pq::prover::{prove, prove_ctx, prove_hedged, sample_witness_for};
 use sq_pq::verifier::{verify, verify_ctx};
 
 fn ctx_a() -> [u8; 96] {
@@ -27,7 +30,7 @@ fn ctx_b() -> [u8; 96] {
 fn ctx_roundtrip_and_wrong_ctx_rejects() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
-    let p = prove_ctx(&a, &w, &y, t, &[33; 32], &ctx_a()).expect("prove_ctx");
+    let (p, _) = prove_ctx_ok(&a, &w, &y, t, 0x33, &ctx_a());
     assert_eq!(p.to_bytes().len(), sq_pq::params::PROOF_BYTES);
     verify_ctx(&a, &y, t, &p, &ctx_a()).expect("same ctx verifies");
     assert!(
@@ -40,8 +43,8 @@ fn ctx_roundtrip_and_wrong_ctx_rejects() {
 fn legacy_and_ctx_paths_do_not_cross_verify() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
-    let legacy = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
-    let ctxp = prove_ctx(&a, &w, &y, t, &[33; 32], &ctx_a()).expect("prove_ctx");
+    let (legacy, _) = prove_ok(&a, &w, &y, t, 0x33);
+    let (ctxp, _) = prove_ctx_ok(&a, &w, &y, t, 0x34, &ctx_a());
     assert!(
         verify(&a, &y, t, &ctxp).is_err(),
         "ctx proof fails legacy verify"
@@ -62,7 +65,7 @@ fn oversize_ctx_fails_closed() {
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
     let big: Vec<u8> = vec![7; 2049];
     assert!(prove_ctx(&a, &w, &y, t, &[33; 32], &big).is_err());
-    let p = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _) = prove_ok(&a, &w, &y, t, 0x33);
     assert!(verify_ctx(&a, &y, t, &p, &big).is_err());
 }
 
@@ -71,9 +74,9 @@ fn hedged_proofs_verify_under_legacy_verifier() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
     // Hedging is prover-local (no wire change): legacy verifier accepts.
-    let p = prove_hedged(&a, &w, &y, t, &[33; 32], &[44; 32]).expect("hedged");
+    let (p, _) = prove_hedged_ok(&a, &w, &y, t, 0x33, &[44; 32]);
     verify(&a, &y, t, &p).expect("legacy verify accepts hedged proof");
-    let pc = prove_ctx_hedged(&a, &w, &y, t, &[33; 32], &ctx_a(), &[44; 32]).expect("ctx+hedge");
+    let (pc, _) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, &ctx_a(), &[44; 32]);
     verify_ctx(&a, &y, t, &pc, &ctx_a()).expect("ctx verify accepts hedged proof");
 }
 
@@ -81,10 +84,11 @@ fn hedged_proofs_verify_under_legacy_verifier() {
 fn hedge_determinism_and_entropy_sensitivity() {
     let a = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
-    let p1 = prove_hedged(&a, &w, &y, t, &[33; 32], &[44; 32]).expect("h1");
-    let p2 = prove_hedged(&a, &w, &y, t, &[33; 32], &[44; 32]).expect("h2");
+    let (p1, salt) = prove_hedged_ok(&a, &w, &y, t, 0x33, &[44; 32]);
+    // Same inputs replay deterministically (the helper-found salt works).
+    let p2 = prove_hedged(&a, &w, &y, t, &salt, &[44; 32]).expect("replay");
     assert_eq!(p1.to_bytes(), p2.to_bytes(), "same entropy deterministic");
-    let p3 = prove_hedged(&a, &w, &y, t, &[33; 32], &[45; 32]).expect("h3");
+    let (p3, _) = prove_hedged_ok(&a, &w, &y, t, 0x34, &[45; 32]);
     assert_ne!(p1.to_bytes(), p3.to_bytes(), "fresh entropy changes masks");
     verify(&a, &y, t, &p3).expect("rotated-entropy proof verifies");
 }
@@ -95,19 +99,35 @@ fn salt_reuse_hazard_documented_and_hedge_fixes_cross_witness() {
     let (w1, y1, t1) = sample_witness_for(&a, &[22; 32]);
     let (w2, y2, t2) = sample_witness_for(&a, &[23; 32]);
     // Legacy: same salt + same witness = byte-identical proof (the hazard).
-    let l1 = prove(&a, &w1, &y1, t1, &[33; 32]).expect("l1");
-    let l2 = prove(&a, &w1, &y1, t1, &[33; 32]).expect("l2");
+    // Use a helper-found working salt; determinism replays it exactly.
+    let (_, salt) = prove_ok(&a, &w1, &y1, t1, 0x33);
+    let l1 = prove(&a, &w1, &y1, t1, &salt).expect("l1");
+    let l2 = prove(&a, &w1, &y1, t1, &salt).expect("l2");
     assert_eq!(l1.to_bytes(), l2.to_bytes(), "salt reuse repeats masks");
-    // Hedged: same salt, different witnesses = different masks.
-    let h1 = prove_hedged(&a, &w1, &y1, t1, &[33; 32], &[0; 32]).expect("h1");
-    let h2 = prove_hedged(&a, &w2, &y2, t2, &[33; 32], &[0; 32]).expect("h2");
-    assert_ne!(h1.to_bytes(), h2.to_bytes(), "witness hedge diversifies");
+    // Hedged: same salt, different witnesses = different masks. Scan a
+    // deterministic salt sequence for one where both hedged proves work
+    // (per-salt joint success ≈ 0.66; 50 tries is effectively certain yet
+    // fully deterministic under frozen params).
+    let mut done: bool = false;
+    for i in 0..50u32 {
+        let mut salt: [u8; 32] = [0x33; 32];
+        salt[..4].copy_from_slice(&i.to_le_bytes());
+        if let (Ok(h1), Ok(h2)) = (
+            prove_hedged(&a, &w1, &y1, t1, &salt, &[0; 32]),
+            prove_hedged(&a, &w2, &y2, t2, &salt, &[0; 32]),
+        ) {
+            assert_ne!(h1.to_bytes(), h2.to_bytes(), "witness hedge diversifies");
+            done = true;
+            break;
+        }
+    }
+    assert!(done, "no jointly-working salt in 50 tries");
 }
 
 #[test]
 fn nums_matrix_end_to_end() {
     let a = nums_matrix();
     let (w, y, t) = sample_witness_for(&a, &[22; 32]);
-    let p = prove_ctx_hedged(&a, &w, &y, t, &[33; 32], &ctx_a(), &[55; 32]).expect("prove");
+    let (p, _) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, &ctx_a(), &[55; 32]);
     verify_ctx(&a, &y, t, &p, &ctx_a()).expect("NUMS deployment path verifies");
 }

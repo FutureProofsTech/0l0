@@ -1,24 +1,26 @@
-# Red-Team Log — brutal campaign (2026-09-30, measured, no editing of failures)
+# Red-Team Log — brutal campaign (v3: 2026-10-10, measured, no editing of failures)
 
-Environment: x86_64, rustc 1.97.1, `0l0` v0.3.0, dev profile unless noted.
-Every entry below ran; counts are exact assertions in `tests/brutal.rs`
-(plus cited suites), not estimates.
+Environment: x86_64 (i5-14400F), rustc 1.99.0, `0l0` v0.4.0-dev (v3 params),
+dev profile unless noted. Every entry below ran; counts are exact assertions
+in `tests/brutal.rs` (plus cited suites), not estimates. v2 campaign
+(2026-09-30, 36,616-bitflip) is superseded by the v2→v3 cutover (new params,
+new XOF, new wire); its F24 finding stays recorded below.
 
-## B-series (new, `tests/brutal.rs`, 14 tests)
+## B-series (`tests/brutal.rs`, 14 tests)
 
 | ID | Vector | Method | Trials | Result |
 |---|---|---|---|---|
-| B1 | Single-bitflip forgery | all 4577 bytes × all 8 bits flipped, one at a time | 36,616 | **36,616/36,616 reject** |
+| B1 | Single-bitflip forgery | all 7361 bytes × all 8 bits flipped, one at a time | 58,888 | **58,888/58,888 reject** |
 | B2 | Two-bit forgery | 5000 random distinct position pairs, 1 bit each | 5,000 | **5,000/5,000 reject** |
 | B3 | Round confusion | swap round-0 ↔ round-1 body blocks | 1 | reject (round index bound) |
 | B4 | Cross-proof splice | `t1_0` transplant between two proofs (same `y`), both directions | 2 | reject both |
-| B5 | Direct grinding | fully random 4577 B wire (version fixed; half with zeroed reserved) | 20,000 | **0/20,000 accepts** |
-| B6 | Exhaustion census | 200 distinct salts, honest proving | 200 | **0 exhausted** (bound ≤ 2) |
-| B7 | Sparsity classes | zero witness vs dense witness, 40 salts each | 80 | **0 + 0 exhausted** |
-| B8 | Mask entropy | `z`-region byte distance across two salts | 1 | **1084/1088 bytes differ** |
+| B5 | Direct grinding | fully random 7361 B wire (version fixed; half with zeroed reserved) | 20,000 | **0/20,000 accepts** |
+| B6 | Exhaustion census | 200 distinct salts, honest proving | 200 | **47 exhausted** (band 10–70; expect ≈ 38) |
+| B7 | Sparsity classes | zero witness vs dense witness, 40 salts each | 80 | **8 + 9 exhausted** (expect ≈ 7.6 each) |
+| B8 | Mask entropy | `z`-region byte distance across two salts | 1 | **1196/1200 bytes differ** |
 | B9 | Decode edges | `t1` coeff `= Q`; pack scalar `= 0xFFFFFFFF` | 2 | both `MalformedEncoding` |
-| B10 | Framing | lengths 0 / 4576 / 4577 / 4578 / 6497 | 5 | only exact length parses |
-| B11 | API limits | 32769 B hash; 2049 B XOF out; 65 B label; 2049 B absorb; 0x00/0xFF matrix seeds | 6 | all fail closed / derive fine |
+| B10 | Framing | lengths 0 / 7360 / 7361 / 7362 / 4577 | 5 | only exact length parses |
+| B11 | API limits | 32769 B hash; 2049 B XOF out; 65 B label; 4097 B absorb; 0x00/0xFF matrix seeds | 6 | all fail closed / derive fine |
 | B12 | (in B11 file section: seed edges) | — | — | deterministic + reduced + distinct |
 | B13 | Transcript framing | `("ab","c")` vs `("a","bc")`; tag separation | 2 | diverge |
 | B14 | Zero witness | `(w=0,y=0,t=0)` proves ×2 salts, verifies, diversifies | 2 | accept + diversify |
@@ -26,36 +28,44 @@ Every entry below ran; counts are exact assertions in `tests/brutal.rs`
 ## Prior suites (re-verified this campaign)
 
 - 65-pos sampled sweep (`prove_verify`): reject (kept; B1 supersedes with
-  36,616 exhaustive — notably, the old sweep MISSED position 4229, a
-  `v`-slot flip that accepted until audit finding F24 closed it).
+  58,888 exhaustive).
 - Wrong-`y`/`t`, tamper ×2, prover refusal, version/truncation, norm
-  edges, grinding floor `C(64,16)·2^16 ≥ 2^64`, salt determinism: all green.
+  edges, grinding floor `C(64,26)·2^26 ≥ 2^85` (two rounds `≥ 2^170`), salt
+  determinism/discipline, NUMS recompute, ctx/hedge paths (7 new
+  `p1_ctx_hedge` tests): all green.
 - Python adversarial agreement: 13/13 mutants rejected identically by both
-  implementations (`tools/diff_vectors.py`).
+  implementations (`tools/diff_vectors.py`, v3 layout positions).
 - In-tree fuzzer: 2000-case mutation sweep + random arrays + transcript
   fuzz, green. `cargo-fuzz` run below.
 
-## F24 malleability (found BY this campaign, fixed, exhibited)
+## F24 malleability (found by the v2 campaign, fix carried into v3)
 
-Exhaustive B1 found flips at wire 4229 (`v0` slot) that verified: the
-zeroed `v` slots were unauthenticated (verifier never read them).
+Exhaustive B1 (v2 layout) found flips at wire 4229 (`v0` slot) that
+verified: the zeroed `v` slots were unauthenticated (verifier never read
+them).
   Impact: malleability only (same statement, no forgery, nothing learned).
   Fix: verifier enforces `v`-slots zero (`MalformedEncoding`); every wire
   byte is now functional+bound or enforced-zero. Python model mirrors the
-  check. B1 re-run post-fix: 36,616/36,616 reject.
+  check. v3 B1 re-run post-cutover: 58,888/58,888 reject.
 
 ## Deliberately not executed (with reason, not silently dropped)
 
 - Second-preimage on `t = A·w` / collisions on BLAKE3: infeasible by
   hardness assumption; covered analytically (`docs/lattice-margin.md`,
-  KATs), not by trials.
+  KATs + official XOF vectors), not by trials.
 - Fault injection / power / EM: no lab on this PC (threat model R3).
-- Network adversary / replay across sessions: NIZK proofs are replayable
-  by design; replay protection is the integrator's job (documented).
-- `v1` resurrect-attacks: version byte enforced; legacy rejection tested.
+- Network adversary / cross-chain replay on the LEGACY path: legacy
+  `prove`/`verify` bind no context by design; deployments MUST use the ctx
+  entry points (Phase 1.7). Cross-chain replay on the ctx path fails closed
+  (wrong-ctx rejection tested).
+- `v1`/`v2` resurrect-attacks: version byte enforced (v3 only);
+  legacy rejection tested.
 
 ## Tool runs (this campaign)
 
-- `cargo-fuzz verify_parse`: see results (background run at log time).
+- `cargo-fuzz verify_parse`: 9.0 M runs, 0 crashes (v3 code, 90 s smoke;
+  corpus kept at `fuzz/corpus/verify_parse/`).
 - Miri full lib: see results (background run at log time).
-- `cargo test`: 75/75 green (35 lib + 14 brutal + 3 + 3 + 1 + 2 + 5 + 8 + 3 + 1).
+- `cargo test`: 84/84 green dev and `--release` (37 lib + 14 brutal +
+  7 p1_ctx_hedge + 3 fuzz_in_tree + 3 kat_hash + 1 model_diff + 2 p7_audit +
+  5 p8_redteam + 8 prove_verify + 3 timing + 1 tiny_extract).

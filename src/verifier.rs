@@ -14,7 +14,7 @@
 //! challenge) and range-checked; the packing-sufficiency aggregation (an
 //! equation checkable without `w`) is the labeled P5-follow-up — see
 //! `docs/results.md`. Forgery without a satisfying witness must grind the
-//! transcript challenge (`≈2^-130` over two rounds, ROM).
+//! transcript challenge (`≈2^-170` over two rounds, ROM).
 
 use crate::commit::{commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA};
 use crate::error::{Error, Result};
@@ -211,8 +211,19 @@ mod tests {
     fn biased_packing_scalars_still_verify() {
         let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-        let p: crate::proof::Proof =
-            prove_with_u_bias(&a, &w, &y, t, &[33; 32], 1).expect("biased prove");
-        assert!(verify(&a, &y, t, &p).is_ok());
+        // v3 acceptance ≈ 0.25/attempt: a fixed salt may exhaust. Scan a
+        // deterministic salt sequence for the first working one (frozen
+        // params ⇒ frozen choice); the band/gate tests measure the rate.
+        let mut found: bool = false;
+        for i in 0..200u32 {
+            let mut salt: [u8; 32] = [33; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(p) = prove_with_u_bias(&a, &w, &y, t, &salt, 1) {
+                assert!(verify(&a, &y, t, &p).is_ok());
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "no working salt in 200 tries — sampler suspect");
     }
 }

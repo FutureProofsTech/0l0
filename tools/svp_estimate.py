@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Core-SVP cost estimates for the 0l0 SIS instance (Q4 audit artifact).
+"""Core-SVP cost estimates for the 0l0 SIS instance (Q4 audit artifact,
+updated to v3 params; interim authority is tools/param_search.py).
 
 Self-validating: parses D/Q/N_ROWS/M_COLS from src/params.rs and refuses to
 run if they differ from the hardcoded analysis inputs (no param drift).
@@ -35,8 +36,8 @@ RESP = const_int("RESP_BOUND")
 BETA = const_int("BETA")
 
 # Analysis inputs (must match frozen params or the script aborts).
-assert (D, Q, NROWS, MCOLS) == (64, 1073750017, 4, 8), "param drift!"
-assert RESP == 65472 and BETA == 1
+assert (D, Q, NROWS, MCOLS) == (64, 1073750017, 9, 10), "param drift!"
+assert RESP == 12972 and BETA == 1
 
 d = MCOLS * D            # 512
 logdet = NROWS * D * math.log(Q)   # ln det
@@ -79,9 +80,9 @@ def report(name, B):
 print(f"SIS lattice: dim={d} log2(det)={logdet / math.log(2):.1f} GH={gh:.0f}")
 print("Targets are attacker goals; costs are Core-SVP BKZ estimates.")
 print("(>=512 floor) = at/below estimator resolution, not an exact figure.")
-b1 = report("response-level kernel", 2 * 65472 * math.sqrt(512))
-b2 = report("mask recovery", 65536 * math.sqrt(512))
-b3 = report("ternary witness", math.sqrt(512))
+b1 = report("response-level kernel", 2 * 12972 * math.sqrt(640))
+b2 = report("mask recovery", 13000 * math.sqrt(640))
+b3 = report("ternary witness", math.sqrt(640))
 
 
 def bkz_tour_simulate(beta, tours=30):
@@ -115,11 +116,11 @@ def bkz_tour_simulate(beta, tours=30):
 
 
 print("BKZ tour simulation (30 tours, simplified model):")
-for beta in (104, 145, 200):
+for beta in (200, 400, 600):
     got = bkz_tour_simulate(beta)
     closed = (delta_of_beta(beta) ** d) * math.exp(logdet / d)
     print(f"  beta={beta:>4d}  simulated shortest={got:.0f}  closed-form={closed:.0f}  "
           f"ratio={got / closed:.2f}")
 
-print("RESULT " + ("MARGINAL (see docs/lattice-margin.md)" if min(b1, b2) < 300 else "OK"))
+print("RESULT " + ("MARGINAL (see docs/lattice-margin.md)" if min(b1, b2) < 300 else "UNIQUE-REGIME (see docs/lattice-margin.md)"))
 sys.exit(0)

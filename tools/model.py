@@ -2,7 +2,7 @@
 """Independent full-protocol model of 0l0 (Q5 audit artifact).
 
 Reimplements from the spec (docs/spec.md): BLAKE3 compression + tree hash,
-XOF cascade, ring arithmetic (naive AND NTT, cross-checked), matrix
+official seek-mode XOF, ring arithmetic (naive AND NTT, cross-checked), matrix
 expansion, transcript, commit, prove, verify. Produces BYTE-IDENTICAL proofs
 to the Rust implementation for the same inputs -- see tools/diff_vectors.py.
 
@@ -17,15 +17,21 @@ import sys
 # ---------------------------------------------------------------- parameters
 D = 64
 Q = 1073750017
-NROWS, MCOLS = 4, 8
+NROWS, MCOLS = 9, 10
 BETA, B_NORM = 1, 64
-MASK_S, RESP = 65536, 65472
-CHAL_W = 16
+MASK_S, RESP = 13000, 12972
+CHAL_W = 26
 TAU = 2
 RETRIES = 8
-PROOF_BYTES = 1 + TAU * (1024 + 1088) + 288 + 64
-assert PROOF_BYTES == 4577, PROOF_BYTES
-PROOF_VERSION = 2
+COMMIT_N, Z_N = 2304, 1200
+ROUND_N = COMMIT_N + Z_N
+PACK_BASE = TAU * ROUND_N
+CHAL_BASE = PACK_BASE + 288
+PROOF_BYTES = 1 + TAU * (COMMIT_N + Z_N) + 288 + 64
+assert PROOF_BYTES == 7361, PROOF_BYTES
+PROOF_VERSION = 3
+PACK_BITS, PACK_OFF_V = 15, 16384
+Z_MIN, Z_MAX = PACK_OFF_V - RESP, PACK_OFF_V + RESP
 
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
       0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
@@ -139,20 +145,39 @@ def _parent(l: bytes, r: bytes, root: bool) -> bytes:
     return cv_bytes(l + r, IV, 0, 64, fl)
 
 
+def _root_out_single(pre: bytes):
+    # Tail Output for a short preimage (all model preimages fit one chunk).
+    assert len(pre) <= 1024
+    nblocks = max(1, (len(pre) + 63) // 64)
+    cv = list(IV)
+    for i in range(nblocks - 1):
+        blk = pre[i * 64:(i + 1) * 64]
+        fl = 1 if i == 0 else 0
+        cv = cv_words(blk, cv, 0, 64, fl)
+    tail = pre[(nblocks - 1) * 64:]
+    blk = tail + bytes(64 - len(tail))
+    fl = (1 if nblocks == 1 else 0) | 2
+    return cv, struct.unpack("<16I", blk), len(tail), fl
+
+
+def _root_block(roi, counter: int) -> bytes:
+    cv, bw, blen, fl = roi
+    st = compress(cv, struct.pack("<16I", *bw), counter, blen, fl | 8)
+    first = [(st[i] ^ st[i + 8]) & M32 for i in range(8)]
+    second = [(st[i + 8] ^ cv[i]) & M32 for i in range(8)]
+    return struct.pack("<16I", *(first + second))
+
+
 def xof(data: bytes, tag: int, n: int) -> bytes:
+    # Official seek-mode XOF over the tag-prefixed preimage (mirrors Rust).
     assert n <= 2048
-    out = b""
-    if len(data) <= 256:
-        ctr = 0
-        while len(out) < n:
-            out += blake3(data + bytes([tag]) + struct.pack("<Q", ctr))
-            ctr += 1
-    else:
-        pre = blake3(blake3(data) + bytes([tag]))
-        ctr = 0
-        while len(out) < n:
-            out += blake3(pre + bytes([tag]) + struct.pack("<Q", ctr))
-            ctr += 1
+    pre = bytes([tag]) + data
+    assert len(pre) <= 512
+    roi = _root_out_single(pre)
+    out, ctr = b"", 0
+    while len(out) < n:
+        out += _root_block(roi, ctr)
+        ctr += 1
     return out[:n]
 
 
@@ -249,7 +274,7 @@ class T:
         self.s = blake3(domain)
 
     def absorb(self, label: bytes, data: bytes):
-        assert len(label) <= 64 and len(data) <= 2048
+        assert len(label) <= 64 and len(data) <= 4096
         if len(data) <= 1024:
             self.s = blake3(self.s + label + struct.pack("<H", len(data)) + data)
         else:
@@ -345,7 +370,7 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
             r = sample_mask(seed)
             t1 = matvec(A, r)
             u = inner(r, r)
-            tr = T(b"sq-pq/v0.1/R*")
+            tr = T(b"sq-pq/v0.3/R*")
             pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
                 + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
                 + RESP.to_bytes(4, "little") + bytes([TAU, PROOF_VERSION]) + b"\x00" * 6
@@ -368,13 +393,13 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
                 break
         else:
             raise RuntimeError("sampling exhausted")
-        off = j * 2112
-        body[off:off + 1024] = flat_polys(t1)
-        body[off + 1024:off + 2112] = pack_z(z)
+        off = j * ROUND_N
+        body[off:off + COMMIT_N] = flat_polys(t1)
+        body[off + COMMIT_N:off + ROUND_N] = pack_z(z)
         uvs += [u, v]
     for i, v in enumerate(uvs):
-        body[4224 + i * 4:4224 + (i + 1) * 4] = struct.pack("<I", v)
-    body[4512:4544] = salt
+        body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
+    body[CHAL_BASE:CHAL_BASE + 32] = salt
     return bytes([PROOF_VERSION]) + bytes(body)
 
 
@@ -387,39 +412,39 @@ def flat_polys(polys):
 
 
 def pack_z(z):
-    # 17-bit LSB-first offset-binary, coeff-major; mirrors encode_z_packed.
-    out = bytearray(1088)
+    # 15-bit LSB-first offset-binary, coeff-major; mirrors encode_z_packed.
+    out = bytearray(Z_N)
     acc = bits = pos = 0
     for p in z:
         for c in p:
-            v = c if c <= 65472 else c - Q
-            assert -65472 <= v <= 65472, "model encodes valid z only"
-            e = v + 65536
+            v = c if c <= RESP else c - Q
+            assert -RESP <= v <= RESP, "model encodes valid z only"
+            e = v + PACK_OFF_V
             acc |= e << bits
-            bits += 17
+            bits += PACK_BITS
             while bits >= 8:
                 out[pos] = acc & 0xFF
                 acc >>= 8
                 bits -= 8
                 pos += 1
-    assert pos == 1088 and bits == 0
+    assert pos == Z_N and bits == 0
     return bytes(out)
 
 
 def unpack_z(raw):
-    assert len(raw) == 1088
+    assert len(raw) == Z_N
     out, acc, bits, pos = [], 0, 0, 0
     cur = []
-    for _ in range(8 * 64):
-        while bits < 17:
+    for _ in range(MCOLS * D):
+        while bits < PACK_BITS:
             acc |= raw[pos] << bits
             bits += 8
             pos += 1
-        w = acc & 0x1FFFF
-        acc >>= 17
-        bits -= 17
-        assert 64 <= w <= 131008, f"non-canonical word {w}"
-        v = w - 65536
+        w = acc & 0x7FFF
+        acc >>= PACK_BITS
+        bits -= PACK_BITS
+        assert Z_MIN <= w <= Z_MAX, f"non-canonical word {w}"
+        v = w - PACK_OFF_V
         cur.append(v % Q)
         if len(cur) == 64:
             out.append(cur)
@@ -431,25 +456,25 @@ def verify(A, y, t, proof: bytes) -> bool:
     if len(proof) != PROOF_BYTES or proof[0] != PROOF_VERSION:
         return False
     body = proof[1:]
-    if any(body[4240:4512]) or any(body[4544:]):
+    if any(body[PACK_BASE + 16:CHAL_BASE]) or any(body[CHAL_BASE + 32:]):
         return False
     # Pack v slots canonically zero (F24 malleability fix, mirrors Rust).
-    if any(body[4228:4232]) or any(body[4236:4240]):
+    if any(body[PACK_BASE + 4:PACK_BASE + 8]) or any(body[PACK_BASE + 12:PACK_BASE + 16]):
         return False
-    salt = body[4512:4544]
-    for i in range(4):
-        if struct.unpack("<I", body[4224 + i * 4:4228 + i * 4])[0] >= Q:
+    salt = body[CHAL_BASE:CHAL_BASE + 32]
+    for i in range(2 * TAU):
+        if struct.unpack("<I", body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4])[0] >= Q:
             return False
     for j in range(TAU):
-        base = j * 2112
+        base = j * ROUND_N
         t1 = [list(struct.unpack("<64I", body[base + r * 256:base + (r + 1) * 256]))
               for r in range(NROWS)]
         if any(c >= Q for p in t1 for c in p):
             return False
-        zb = base + 1024
-        z = unpack_z(bytes(body[zb:zb + 1088]))
-        u = struct.unpack("<I", body[4224 + 2 * j * 4:4228 + 2 * j * 4])[0]
-        tr = T(b"sq-pq/v0.1/R*")
+        zb = base + COMMIT_N
+        z = unpack_z(bytes(body[zb:zb + Z_N]))
+        u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
+        tr = T(b"sq-pq/v0.3/R*")
         pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
             + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
             + RESP.to_bytes(4, "little") + bytes([TAU, PROOF_VERSION]) + b"\x00" * 6

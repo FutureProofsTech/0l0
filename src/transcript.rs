@@ -35,10 +35,13 @@ impl Transcript {
 
     /// Absorb `(label || data)` with a canonical length prefix.
     ///
+    /// Data over 1024 B is digested before staging (stack stays bounded);
+    /// the hard cap is 4096 B (raised in v3: `y`/`t1` absorbs are 2304 B).
+    ///
     /// # Errors
-    /// * [`Error::TranscriptError`] if `label.len() > 64` or `data.len() > 2048`.
+    /// * [`Error::TranscriptError`] if `label.len() > 64` or `data.len() > 4096`.
     pub fn absorb(&mut self, label: &[u8], data: &[u8]) -> Result<()> {
-        if label.len() > 64 || data.len() > 2048 {
+        if label.len() > 64 || data.len() > 4096 {
             return Err(Error::TranscriptError);
         }
         let len16: u16 = u16::try_from(data.len()).map_err(|_| Error::TranscriptError)?;

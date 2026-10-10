@@ -11,10 +11,13 @@
 #![allow(clippy::missing_panics_doc)]
 #![allow(clippy::many_single_char_names)]
 
+mod common;
+
+use common::prove_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::params::{M_COLS, PROOF_BYTES};
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::sample_witness_for;
 use sq_pq::ring::Poly;
 use sq_pq::transcript::Transcript;
 use sq_pq::verifier::verify;
@@ -30,7 +33,7 @@ const fn splitmix(s: &mut u64) -> u64 {
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-    let p: Proof = prove(&a, &w, &y, t, &[33; 32]).expect("prove");
+    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     (a, w, y, t, p)
 }
 
@@ -105,27 +108,28 @@ fn fuzz_random_arrays_no_panic() {
 }
 
 /// Transcript fuzz: arbitrary label/data lengths (incl. over-limit) never
-/// panic; in-domain behavior deterministic.
+/// panic; in-domain behavior deterministic. Cap is 4096 B (v3: `y`/`t1`
+/// absorbs are 2304 B); generated lengths span both sides of both caps.
 #[test]
 fn fuzz_transcript_total() {
     let mut s: u64 = 0xA11CE;
     for _ in 0..500 {
         let ll: usize = (splitmix(&mut s) % 80) as usize;
-        let dl: usize = (splitmix(&mut s) % 2200) as usize;
+        let dl: usize = (splitmix(&mut s) % 4200) as usize;
         let mut label: [u8; 80] = [0; 80];
-        let mut data: [u8; 2200] = [0; 2200];
+        let mut data: [u8; 4200] = [0; 4200];
         for b in &mut label[..ll] {
             *b = u8::try_from(splitmix(&mut s) % 256).expect("byte");
         }
         for b in &mut data[..dl] {
             *b = u8::try_from(splitmix(&mut s) % 256).expect("byte");
         }
-        let mut t1: Transcript = Transcript::new(b"sq-pq/v0.1/R*");
-        let mut t2: Transcript = Transcript::new(b"sq-pq/v0.1/R*");
+        let mut t1: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
+        let mut t2: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
         let r1: Result<(), sq_pq::error::Error> = t1.absorb(&label[..ll], &data[..dl]);
         let r2: Result<(), sq_pq::error::Error> = t2.absorb(&label[..ll], &data[..dl]);
         assert_eq!(r1.is_ok(), r2.is_ok());
-        assert_eq!(r1.is_ok(), ll <= 64 && dl <= 2048);
+        assert_eq!(r1.is_ok(), ll <= 64 && dl <= 4096);
         if r1.is_ok() {
             let mut o1: [u8; 32] = [0; 32];
             let mut o2: [u8; 32] = [0; 32];

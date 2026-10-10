@@ -15,7 +15,7 @@ FIXED (changed in this push with test), ACCEPTED (residual, quantified).
 | 4 | `centered()` | FIXED | was `if c <= half` branch → now wrapping-sub mask arithmetic, `const fn`; behavior identical (full test suite green) |
 | 5 | `response_ok()` | FIXED | was early-return (leaked first-bad position) → constant-scan flag accumulation; measured first-vs-last-bad Welch `t = 0.76` (pre-fix shape would be in the hundreds) |
 | 6 | `check_relation` early returns | ACCEPTED | failure position leaks to a timing observer of the *prover*, who already knows `w`. Guidance: never call it on secrets in timing-sensitive contexts; `prove()` gates first. No remote oracle (caller-local). |
-| 7 | `prove_round` attempt loop (≤8) | ACCEPTED | attempt count depends on secret-derived `z`; measured prove-latency spread min 154 / p50 204 / max 699 µs (dev, post-S1). Fixed-iteration (always 8) would 8× prover cost — deferred with these numbers. Salt rotation keeps trials independent. |
+| 7 | `prove_round` attempt loop (≤8) | ACCEPTED | attempt count depends on secret-derived `z`; v3 spread is wider (acceptance 0.25 vs 0.61 — see bench p99/p50 ≈ 1.9× release). Fixed-iteration (always 8) would 8× prover cost — deferred with these numbers. Salt rotation keeps trials independent. |
 | 8 | `sample_mask` rejection `continue` | SAFE | over public XOF stream; acceptance independent of secrets |
 | 9 | `expand_challenge` duplicate-skip | SAFE | over public XOF stream |
 | 10 | `inner_prod` accumulation | SAFE | straight-line, `i128` exact |

@@ -59,7 +59,7 @@ def main():
     assert model.flat_polys(y).hex() == vals["Y"][0], "y mismatch"
     assert struct.pack("<I", t).hex() == vals["T"][0], "t mismatch"
     assert model.verify(A, y, t, bytes.fromhex(vals["PROOF"][0])), "rust proof must verify in model"
-    for salt, hexp in zip((bytes([33] * 32), bytes([44] * 32)), vals["PROOF"]):
+    for salt, hexp in zip((bytes([2] * 32), bytes([3] * 32)), vals["PROOF"]):
         mine = model.prove(A, w, y, t, salt).hex()
         assert mine == hexp, f"proof mismatch salt={salt.hex()}"
     print(f"proof differential: {len(vals['PROOF'])}/{len(vals['PROOF'])} byte-identical")
@@ -67,7 +67,7 @@ def main():
     # (10 fixed bitflips across regions + version flip + truncation/overlong.)
     base = bytes.fromhex(vals["PROOF"][0])
     muts = 0
-    for pos in (0, 1, 100, 1024, 1025, 2112, 2113, 4224, 4225, 4512):
+    for pos in (0, 1, 100, 2304, 2305, 4000, 7009, 7010, 7297, 7300):
         bad = bytearray(base)
         bad[pos] ^= 0x01
         assert not model.verify(A, y, t, bytes(bad)), f"mutant accepted at {pos}"

@@ -1,5 +1,25 @@
 # Changelog (`0l0`)
 
+## Unreleased — v0.4.0-dev: Phase 1 hardening (v3 cutover, BREAKING)
+
+- Params (Phase 1.2, `tools/param_search.py`): `N_ROWS 4→9`, `M_COLS 8→10`,
+  `MASK/RESP 65536/65472→13000/12972` (15-bit packing), `CHAL_WEIGHT 16→26`,
+  `PROOF_VERSION 2→3`, wire `4577→7361 B`. Both lattice legs now unique-SVP
+  regime (gaps `2^10.3` bind / `2^11.3` hide; v2 mask leg `2^38–2^42`
+  retired); grind `≈2^-130→≈2^-170` ROM. Cost: prover p50 `188→456 µs`,
+  verifier p50 `82→183 µs` (re-baselined, not a regression).
+- XOF (O5 CLOSED): cascade → official BLAKE3 seek mode, pinned by 2
+  official extended-output vectors (`xof_seek_kat`); 11 hash KATs unchanged.
+- Phase 1.5/1.6/1.7: NUMS matrix (`…/v3`), hedged provers
+  (`XOF(witness‖salt‖entropy)`), ctx-bound provers/verifiers (dedicated
+  domain, no cross-verification with legacy).
+- Hiding restated honestly: joint union bound vacuous (0.64) →
+  conditional-exact + abort-local + computational; rate `0.606→0.252`
+  (`M ≈ 3.97`); test suite converted to deterministic salt-scan helpers
+  (`tests/common`); statistical gates re-banded.
+- Python model mirrored (2/2 byte-identical + 13/13 adversarial agreement).
+- transcript absorb cap `2048→4096 B` (v3 `y`/`t1` absorbs are 2304 B).
+
 ## Unreleased — project branding
 
 - Display name is now `0l0` (README, docs, papers, copyright headers).

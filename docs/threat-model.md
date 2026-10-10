@@ -1,4 +1,4 @@
-# `0l0` Threat Model (Prototype Bar)
+# `0l0` Threat Model (v3 bar — Phase 1.2 hardened params)
 
 ## Attacker goals (red-team gates P8)
 
@@ -11,38 +11,53 @@
    packing-scalar variance (CLOSED — `v` removed), rejection-rate,
    salt reuse across proofs).
 7. Swap `A` (weak matrix) or downgrade `version`.
+8. Replay a proof under a different chain context (NEW in Phase 1:
+   closed on the ctx path — `prove_ctx`/`verify_ctx` bind `ctx` under a
+   dedicated domain; the legacy path binds no context BY DESIGN and MUST
+   NOT be deployed — see `docs/phase0.md` §0.2.5).
 
-## What v0.1 enforces (P6 verifier)
+## What v0.3 enforces (P6 verifier + Phase 1)
 
-Strict version check, canonical parsing (no trailing bytes, coefficients
-`< q`), transcript binding of *all* public inputs including the frozen
-`(D, Q, β, B)` params block and proof `version`, Ajtai + response + packing
-openings, challenge recomputation.
+Strict version check (v3 only — v1/v2 rejected at parse), canonical
+parsing (no trailing bytes, coefficients `< q`), transcript binding of
+*all* public inputs including the frozen `(D, Q, β, B)` params block and
+proof `version`, Ajtai + response + packing openings, challenge
+recomputation. Canonical deployment matrix `nums_matrix()` (NUMS,
+Phase 1.5). Hedged prover entry points (Phase 1.6). Context-bound entry
+points (Phase 1.7). Official BLAKE3 seek-mode XOF (O5 closed, KAT-pinned).
 
 ## Assumptions (explicit, not proven here)
 
-- SIS/LWE-style hardness of the concrete `(D=64, q≈2^30, ternary)` Ajtai
-  instance; LaBRADOR-family analysis is young — parameters carry a
-  cryptanalysis-risk margin note, not a reduction proof.
-- BLAKE3-32 core spec-exact (KATs); XOF cascade assumed PRF (documented
-  deviation from official seek mode).
-- Accepted responses are exactly uniform on `[-B,B]^512` (χ²-exhibited),
-  `u`/salts carry no witness signal, and the leaky `v` wire value was
-  removed; hiding-distance bounds are recorded exactly (`tools/renyi.py`
-  for the unconditional distributions). Computational hiding rests on
-  mask recovery (Core-SVP `2^38–2^42`, MARGINAL — not production-grade).
+- Unique-SVP hardness of the concrete `(D=64, N/M=9/10, q≈2^30)`
+  instances at gaps `2^10.3` (binding) / `2^11.3` (hiding)
+  (`docs/lattice-margin.md`); Sage `lattice-estimator` confirmation is
+  the Phase 1 gate input, not yet in hand.
+- BLAKE3-32 core + XOF seek mode spec-exact (11 KATs + 2 official
+  extended-output vectors, re-run in an independent Python model).
+- Accepted responses are exactly uniform on `[-B,B]^640` (χ²-exhibited);
+  rejection events never leave the prover (abort locality); the
+  unconditional `(t1, u)` signal is answered computationally (mask leg).
+- Soundness grinding bound `≈2^-170` is ROM; QROM reduction is heuristic
+  (`docs/qrom.md`).
+- No external audit; no formal methods; NTT/sampling timing discipline is
+  documented-effort only (microarch oracles accepted).
+- Single fixed relation: no VM, no recursion, no gadget composition beyond
+  what compiles to `R*`.
 
 ## Accepted risks (do not file as bugs)
 
-- No external audit; no formal methods; NTT/sampling timing discipline is
-  documented-effort only (microarch oracles accepted).
+- No external audit; no lab side-channel evaluation.
 - Deterministic builds/`no_std` are best-effort (SBOM stub, no CVE process).
-- Single fixed relation: no VM, no recursion, no gadget composition beyond
-  what compiles to `R*`.
+- `R_chain` (balance/ownership/nullifier/membership) does not exist yet:
+  `R*` MUST NOT be used for money/identity/consensus (Phase 0 gate open).
 
 ## Misuse (DON'T)
 
 - DON'T use for production, money, identity, or consensus.
-- DON'T change `(D, Q, β, B, TAU)` or the mask/challenge bounds without
-  re-running KATs + adversarial suite + updating `params-rationale.md`.
-- DON'T strip `version` or truncate proofs (`4577 B` exact, v2 only — v1 stopped verifying at the cutover).
+- DON'T change `(D, Q, N, M, β, B, S, S', w_c, TAU)` or the mask/challenge
+  bounds without re-running KATs + adversarial suite + `param_search.py` +
+  updating `params-rationale.md`.
+- DON'T strip `version` or truncate proofs (`7361 B` exact, v3 only).
+- DON'T deploy the legacy (context-free) `prove`/`verify` — use
+  `prove_ctx*`/`verify_ctx` with a unique chain context.
+- DON'T reuse salts without per-proof OS entropy (use `prove_hedged`).

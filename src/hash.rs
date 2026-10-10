@@ -9,9 +9,13 @@
 //! stays a zero-dependency monolith. 32-byte [`hash`] is spec-exact against
 //! the official test vectors (`input[i] = (i % 251) as u8`).
 //!
-//! XOF note (honest deviation): extended output uses a documented
-//! counter-cascade over [`hash`], not the official `compress_xof` seekable
-//! mode. 32-byte [`hash`] itself matches the reference bitwise.
+//! XOF (Phase 1, O5 closed): official seek-mode `root_output_bytes`
+//! (BLAKE3 reference impl): output block `i` is `compress(root_cv,
+//! root_block, counter=i, root_len, root_flags | ROOT)` with the reference
+//! double feedforward (`out[0..8] = s[0..8]^s[8..16]`,
+//! `out[8..16] = s[8..16]^root_cv`). Pinned against the official extended
+//! outputs (`xof_seek_kat`). Domain separation is by tag-prefixed preimage
+//! (`tag ‖ input`), so every [`xof_into`] caller keeps its own stream.
 
 use crate::error::{Error, Result};
 
@@ -243,52 +247,147 @@ fn chunk_cv(chunk: &[u8], chunk_counter: u64) -> [u8; 32] {
     words_to_le_bytes8(&cv)
 }
 
-/// Single-chunk root hash (last block carries `ROOT`).
-fn single_chunk_root(chunk: &[u8]) -> [u8; 32] {
-    debug_assert!(chunk.len() <= CHUNK_LEN);
-    if chunk.is_empty() {
-        let block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-        let cv: [u32; 8] = compress_cv(&IV, &block, 0, 0, CHUNK_START | CHUNK_END | ROOT);
-        return words_to_le_bytes8(&cv);
-    }
-    let mut cv: [u32; 8] = IV;
-    let num_blocks: usize = chunk.len().div_ceil(BLOCK_LEN);
-    for (i, block_slice) in chunk.chunks(BLOCK_LEN).enumerate() {
-        let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-        block[..block_slice.len()].copy_from_slice(block_slice);
-        let mut flags: u32 = 0;
-        if i == 0 {
-            flags |= CHUNK_START;
-        }
-        let last: bool = i == num_blocks - 1;
-        if last {
-            flags |= CHUNK_END | ROOT;
-        }
-        let out: [u32; 8] = compress_cv(
-            &cv,
-            &block,
-            0,
-            u32::try_from(block_slice.len()).expect("block <= 64"),
-            flags,
-        );
-        cv = out;
-    }
-    words_to_le_bytes8(&cv)
+/// Captured root state: everything `root_output_bytes` needs (reference
+/// `Output` struct). The `ROOT` flag is applied at squeeze time, never here.
+struct RootOutput {
+    input_cv: [u32; 8],
+    block_words: [u32; 16],
+    block_len: u32,
+    flags: u32,
 }
 
-fn parent_cv_raw(left: &[u8; 32], right: &[u8; 32], is_root: bool) -> [u8; 32] {
+/// Fold all but the last block of `chunk` into a chaining value, returning
+/// the tail [`RootOutput`] (reference `ChunkState::output`).
+fn chunk_tail(chunk: &[u8], chunk_counter: u64) -> RootOutput {
+    let num_blocks: usize = core::cmp::max(1, chunk.len().div_ceil(BLOCK_LEN));
+    let mut cv: [u32; 8] = IV;
+    for i in 0..num_blocks - 1 {
+        let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
+        block.copy_from_slice(&chunk[i * BLOCK_LEN..(i + 1) * BLOCK_LEN]);
+        let flags: u32 = if i == 0 { CHUNK_START } else { 0 };
+        cv = compress_cv(&cv, &block, chunk_counter, BLOCK_LEN as u32, flags);
+    }
+    let tail: &[u8] = &chunk[(num_blocks - 1) * BLOCK_LEN..];
     let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-    block[..32].copy_from_slice(left);
-    block[32..].copy_from_slice(right);
-    let flags: u32 = if is_root { PARENT | ROOT } else { PARENT };
-    let cv: [u32; 8] = compress_cv(
-        &IV,
-        &block,
-        0,
-        u32::try_from(BLOCK_LEN).expect("const 64"),
+    block[..tail.len()].copy_from_slice(tail);
+    let flags: u32 = (if num_blocks == 1 { CHUNK_START } else { 0 }) | CHUNK_END;
+    RootOutput {
+        input_cv: cv,
+        block_words: block_words_from_bytes(&block),
+        block_len: tail.len() as u32,
         flags,
+    }
+}
+
+/// One 64-byte root output block with seek `counter` (reference
+/// `Output::root_output_bytes`): full 16-word state with the reference
+/// double feedforward. Block 0's first half equals [`hash`].
+fn root_block(out: &RootOutput, counter: u64) -> [u8; 64] {
+    let s: [u32; 16] = compress_inner(
+        &out.input_cv,
+        &out.block_words,
+        counter,
+        out.block_len,
+        out.flags | ROOT,
     );
-    words_to_le_bytes8(&cv)
+    let mut block: [u8; 64] = [0; 64];
+    for i in 0..8 {
+        block[i * 4..i * 4 + 4].copy_from_slice(&(s[i] ^ s[i + 8]).to_le_bytes());
+        block[32 + i * 4..36 + i * 4].copy_from_slice(&(s[i + 8] ^ out.input_cv[i]).to_le_bytes());
+    }
+    block
+}
+
+/// Squeeze `out.len()` bytes from a captured [`RootOutput`] (seekable).
+fn squeeze_output(out: &RootOutput, dest: &mut [u8]) {
+    let mut counter: u64 = 0;
+    let mut pos: usize = 0;
+    while pos < dest.len() {
+        let block: [u8; 64] = root_block(out, counter);
+        let take: usize = core::cmp::min(64, dest.len() - pos);
+        dest[pos..pos + take].copy_from_slice(&block[..take]);
+        pos += take;
+        counter += 1;
+    }
+}
+
+/// Capture the [`RootOutput`] for `data` (reference `Hasher::finalize`
+/// up to the squeeze step).
+///
+/// # Errors
+/// * [`Error::InputTooLong`] if `data.len() > MAX_INPUT_LEN`.
+fn root_output(data: &[u8]) -> Result<RootOutput> {
+    if data.len() > MAX_INPUT_LEN {
+        return Err(Error::InputTooLong);
+    }
+    if data.len() <= CHUNK_LEN {
+        return Ok(chunk_tail(data, 0));
+    }
+    // Multi-chunk: chunk CVs on stack, then collapse carrying words; the
+    // final pair forms the root output (never a carried middle CV: the loop
+    // below only stops at exactly two).
+    let num_chunks: usize = data.len().div_ceil(CHUNK_LEN);
+    let mut cvs: [[u32; 8]; 32] = [[0; 8]; 32];
+    for (i, chunk) in data.chunks(CHUNK_LEN).enumerate() {
+        let bytes: [u8; 32] = chunk_cv(chunk, u64::try_from(i).expect("chunk count < 32"));
+        let mut w: [u32; 8] = [0; 8];
+        for (k, slot) in w.iter_mut().enumerate() {
+            *slot = u32::from_le_bytes([
+                bytes[k * 4],
+                bytes[k * 4 + 1],
+                bytes[k * 4 + 2],
+                bytes[k * 4 + 3],
+            ]);
+        }
+        cvs[i] = w;
+    }
+    let mut n: usize = num_chunks;
+    let mut buf: [[u32; 8]; 32] = [[0; 8]; 32];
+    while n > 2 {
+        let mut m: usize = 0;
+        let mut i: usize = 0;
+        while i < n {
+            if i + 1 < n {
+                buf[m] = parent_words(&cvs[i], &cvs[i + 1]);
+                m += 1;
+                i += 2;
+            } else {
+                buf[m] = cvs[i];
+                m += 1;
+                i += 1;
+            }
+        }
+        cvs[..m].copy_from_slice(&buf[..m]);
+        n = m;
+    }
+    let mut block_words: [u32; 16] = [0; 16];
+    block_words[..8].copy_from_slice(&cvs[0]);
+    block_words[8..].copy_from_slice(&cvs[1]);
+    Ok(RootOutput {
+        input_cv: IV,
+        block_words,
+        block_len: BLOCK_LEN as u32,
+        flags: PARENT,
+    })
+}
+
+/// Parent chaining value as words (no `ROOT` flag; the root pair keeps its
+/// [`RootOutput`] instead — see [`root_output`]).
+fn parent_words(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
+    let mut block_words: [u32; 16] = [0; 16];
+    block_words[..8].copy_from_slice(left);
+    block_words[8..].copy_from_slice(right);
+    let s: [u32; 16] = compress_inner(&IV, &block_words, 0, BLOCK_LEN as u32, PARENT);
+    [
+        s[0] ^ s[8],
+        s[1] ^ s[9],
+        s[2] ^ s[10],
+        s[3] ^ s[11],
+        s[4] ^ s[12],
+        s[5] ^ s[13],
+        s[6] ^ s[14],
+        s[7] ^ s[15],
+    ]
 }
 
 /// One-shot BLAKE3 32-byte hash, stack-only, supports `0..=MAX_INPUT_LEN` bytes.
@@ -310,49 +409,19 @@ pub fn hash(data: &[u8]) -> [u8; 32] {
 /// Never panics in practice: the chunk counter `i` stays below 32
 /// (`MAX_INPUT_LEN` bounds the chunk count); the `expect` is unreachable.
 pub fn try_hash(data: &[u8]) -> Result<[u8; 32]> {
-    if data.len() > MAX_INPUT_LEN {
-        return Err(Error::InputTooLong);
-    }
-    if data.len() <= CHUNK_LEN {
-        return Ok(single_chunk_root(data));
-    }
-    // Multi-chunk: collect chunk CVs on stack (max 32), then collapse.
-    // Pairwise with odd-carry: `m = ceil(n/2)` per level, so `m == 1`
-    // implies the previous `n == 2` and the single parent already carries
-    // `ROOT` — no extra finalization step is needed.
-    let num_chunks: usize = data.len().div_ceil(CHUNK_LEN);
-    let mut cvs: [[u8; 32]; 32] = [[0; 32]; 32];
-    for (i, chunk) in data.chunks(CHUNK_LEN).enumerate() {
-        cvs[i] = chunk_cv(chunk, u64::try_from(i).expect("chunk count < 32"));
-    }
-    let mut n: usize = num_chunks;
-    let mut buf: [[u8; 32]; 32] = [[0; 32]; 32];
-    while n > 1 {
-        let mut m: usize = 0;
-        let mut i: usize = 0;
-        while i < n {
-            if i + 1 < n {
-                let is_root: bool = n == 2 && m == 0;
-                buf[m] = parent_cv_raw(&cvs[i], &cvs[i + 1], is_root);
-                m += 1;
-                i += 2;
-            } else {
-                buf[m] = cvs[i];
-                m += 1;
-                i += 1;
-            }
-        }
-        cvs[..m].copy_from_slice(&buf[..m]);
-        n = m;
-    }
-    Ok(cvs[0])
+    let root: RootOutput = root_output(data)?;
+    let block: [u8; 64] = root_block(&root, 0);
+    let mut out: [u8; 32] = [0; 32];
+    out.copy_from_slice(&block[..32]);
+    Ok(out)
 }
 
-/// Documented counter-cascade XOF built on [`hash`].
+/// Official seek-mode XOF over a tag-prefixed preimage (Phase 1, O5).
 ///
-/// `out` is filled from `hash` blocks over `input ‖ tag ‖ LE64(counter)`
-/// (short inputs) or a digested preimage (long inputs) — see body.
-/// `domain_tag` separates transcript domains. Stack-only; `out.len()<=2048`.
+/// Stream = `root_output_bytes(tag ‖ input)`; every `domain_tag` value
+/// yields an independent stream. Preimages over 512 B hash first
+/// (tag still bound: `tag ‖ hash(input)`). Stack-only; `out.len() <= 2048`
+/// (all in-tree call sites fit; larger squeezes chunk the call).
 ///
 /// # Errors
 /// * [`Error::InputTooLong`] if `out.len() > 2048`.
@@ -360,42 +429,19 @@ pub fn xof_into(input: &[u8], domain_tag: u8, out: &mut [u8]) -> Result<()> {
     if out.len() > 2048 {
         return Err(Error::InputTooLong);
     }
-    let short: bool = input.len() <= 256;
-    let mut ctr: u64 = 0;
-    let mut pos: usize = 0;
-    if short {
-        let mut buf: [u8; 256 + 1 + 8] = [0; 265];
-        buf[..input.len()].copy_from_slice(input);
-        while pos < out.len() {
-            let base: usize = input.len();
-            buf[base] = domain_tag;
-            buf[base + 1..base + 9].copy_from_slice(&ctr.to_le_bytes());
-            let total: usize = base + 9;
-            let digest: [u8; 32] = hash(&buf[..total]);
-            let take: usize = core::cmp::min(32, out.len() - pos);
-            out[pos..pos + take].copy_from_slice(&digest[..take]);
-            pos += take;
-            ctr += 1;
-        }
+    let root: RootOutput = if input.len() < 512 {
+        let mut pre: [u8; 513] = [0; 513];
+        pre[0] = domain_tag;
+        pre[1..=input.len()].copy_from_slice(input);
+        root_output(&pre[..=input.len()])?
     } else {
-        // Long input: compress to a digest first (domain-separated).
+        let d: [u8; 32] = try_hash(input)?;
         let mut pre: [u8; 33] = [0; 33];
-        let d: [u8; 32] = hash(input);
-        pre[..32].copy_from_slice(&d);
-        pre[32] = domain_tag;
-        let pred: [u8; 32] = hash(&pre);
-        let mut buf2: [u8; 41] = [0; 41];
-        buf2[..32].copy_from_slice(&pred);
-        while pos < out.len() {
-            buf2[32] = domain_tag;
-            buf2[33..41].copy_from_slice(&ctr.to_le_bytes());
-            let digest: [u8; 32] = hash(&buf2);
-            let take: usize = core::cmp::min(32, out.len() - pos);
-            out[pos..pos + take].copy_from_slice(&digest[..take]);
-            pos += take;
-            ctr += 1;
-        }
-    }
+        pre[0] = domain_tag;
+        pre[1..].copy_from_slice(&d);
+        root_output(&pre)?
+    };
+    squeeze_output(&root, out);
     Ok(())
 }
 
@@ -459,6 +505,33 @@ mod tests {
         for (n, want) in cases {
             let input: std::vec::Vec<u8> = pattern(n);
             assert_eq!(hex(&hash(&input)), want, "n={n}");
+        }
+    }
+
+    /// Official seek-mode XOF (Phase 1, O5): extended outputs from the
+    /// BLAKE3 test vectors (`hash` field = 131 squeeze bytes; first 32 must
+    /// equal the plain hash). Pins the squeeze construction, not just the
+    /// chaining value.
+    #[test]
+    fn xof_seek_kat() {
+        use super::{root_output, squeeze_output};
+        let cases: [(usize, &str); 2] = [
+            (
+                0,
+                "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262e00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a26f5487789e8f660afe6c99ef9e0c52b92e7393024a80459cf91f476f9ffdbda7001c22e159b402631f277ca96f2defdf1078282314e763699a31c5363165421cce14d",
+            ),
+            (
+                1,
+                "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213c3a6cb8bf623e20cdb535f8d1a5ffb86342d9c0b64aca3bce1d31f60adfa137b358ad4d79f97b47c3d5e79f179df87a3b9776ef8325f8329886ba42f07fb138bb502f4081cbcec3195c5871e6c23e2cc97d3c69a613eba131e5f1351f3f1da786545e5",
+            ),
+        ];
+        for (n, want) in cases {
+            let input: std::vec::Vec<u8> = pattern(n);
+            let root: super::RootOutput = root_output(&input).expect("root output captures");
+            let mut out: [u8; 131] = [0; 131];
+            squeeze_output(&root, &mut out);
+            assert_eq!(hex(&out), want, "xof n={n}");
+            assert_eq!(&out[..32], &hash(&input), "xof prefix == hash n={n}");
         }
     }
 }

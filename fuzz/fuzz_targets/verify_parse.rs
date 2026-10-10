@@ -22,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
         // zero — caught by this fuzzer in minutes. Splits stay ordered.)
         let lo: usize = 1.min(data.len());
         let split: usize = lo + (data[0] as usize) % (data.len() + 1 - lo);
-        let mut t: Transcript = Transcript::new(b"sq-pq/v0.1/R*");
+        let mut t: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
         let _ = t.absorb(&data[lo..split], data);
         let mut out: [u8; 32] = [0; 32];
         let _ = t.squeeze(0x46, &mut out);
@@ -31,9 +31,9 @@ fuzz_target!(|data: &[u8]| {
 });
 
 fn dummy_a() -> sq_pq::commit::MatrixA {
-    [[[0; 64]; 8]; 4]
+    [[[0; 64]; 10]; 9]
 }
 
 fn dummy_y() -> sq_pq::commit::Commitment {
-    [[0; 64]; 4]
+    [[0; 64]; 9]
 }

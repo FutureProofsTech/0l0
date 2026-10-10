@@ -55,10 +55,10 @@ invertibility frequency itself (`challenge_differences_invertible`).
 
 - Direct grinding (random `(t1, z)` vs transcript-derived `c`): each trial
   must satisfy `n·d` equations over `Z_q`. Tiny: `17^-8`/trial, measured
-  `0/2400` (expectation `≈ 6e-7`). Full: `(2^30)^-256 = 2^-7680`/trial.
+  `0/2400` (expectation `≈ 6e-7`). Full: `(2^30)^-576 = 2^-17280`/trial.
 - Forking error (same commitment, fresh challenge): `1/|C|` per round.
-  Tiny: `1/24` (exact, enumerated). Full: `1/(C(64,16)·2^16) = 2^-64.8`
-  per round, `≈2^-130` over two rounds (pinned by `grinding_space_floor`).
+  Tiny: `1/24` (exact, enumerated). Full: `1/(C(64,26)·2^26) = 2^-85.1`
+  per round, `≈2^-170` over two rounds (pinned by `grinding_space_floor`).
 
 ## 5. Quantified items (final status)
 

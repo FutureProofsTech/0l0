@@ -7,9 +7,9 @@ missing and the concrete loss formula the audit must evaluate.
 ## 1. What holds in the ROM
 
 Per-round challenge space: sparse ternary weight-16 over 64 slots,
-`|C| = C(64,16)·2^16 ≈ 2^64.8`. Two independent rounds (TAU=2):
-grinding bound `≈ 2^-129.6` (pinned by `grinding_space_floor`, exhibited by
-the 20k-trial grinding game at 0 accepts and the 36,616-bitflip sweep).
+`|C| = C(64,26)·2^26 ≈ 2^85.1`. Two independent rounds (TAU=2):
+grinding bound `≈ 2^-170.1` (pinned by `grinding_space_floor`, exhibited by
+the 20k-trial grinding game at 0 accepts and the 58,888-bitflip sweep).
 Fiat-Shamir is applied to a 2-round public-coin protocol with
 commit-then-challenge structure and transcript-bound commitments.
 
@@ -23,16 +23,16 @@ Schaffner; Liu–Zhandry): informally,
 
 Concretely for multi-round FS (e.g. DFMS19 Thm: soundness error
 `≈ q_H^2 · γ / |C|`-type terms per round, with γ the protocol's
-round-by-round soundness): with `|C| ≈ 2^64.8` per round and a
+round-by-round soundness): with `|C| ≈ 2^85.1` per round and a
 `q_H ≈ 2^60` quantum adversary, the per-round term is
-`≈ 2^120 · 2^-64.8 = 2^55.2 ≫ 1` — i.e. **the current challenge space
+`≈ 2^120 · 2^-85.1 = 2^34.9 ≫ 1` — i.e. **the current challenge space
 does NOT survive the generic QROM reduction.** This is expected: the ROM
-grind bound (`2^-130`) is a heuristic argument against quantum attackers
+grind bound (`2^-170`) is a heuristic argument against quantum attackers
 only if lifting losses are accounted for, and they are not.
 
 ## 3. Honest consequences
 
-1. The `≈2^-130` figure is a ROM/classical-grinding number. Against a
+1. The `≈2^-170` figure is a ROM/classical-grinding number. Against a
    quantum adversary the proven bound is vacuous with current parameters.
 2. Closing it requires either (a) larger challenge space per round
    (parameter change — Phase 1.2, blocked on `R_chain`), or (b) a

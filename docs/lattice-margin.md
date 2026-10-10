@@ -1,48 +1,49 @@
-# Lattice Margin Memo (Q4 — Core-SVP estimates, prototype bar)
+# Lattice Margin Memo (v3 — Phase 1.2 hardened set)
 
-Measured 2026-09-30 via `tools/svp_estimate.py` (self-validating: aborts on
-param drift). Model: standard Core-SVP (BKZ-`β` root-Hermite factor
-Chen–Nguyen, costs `2^{0.292β}` classical / `2^{0.265β}` quantum) on the SIS
-lattice `Λ = {x : A·x = 0}` (dim 512, `log2(det) = 7680`, GH ≈ 179411).
+Measured 2026-10-10 via `tools/param_search.py` (interim authority:
+primal δ-inversion + dual + slot-wise + size/rate/grind search) and
+cross-checked by `tools/svp_estimate.py` (closed-form + BKZ-tour simulator,
+ratio ≤1.03):
 
 ```
-response-level kernel   B=   2962924  beta= 104  classical 2^30.4  quantum 2^27.6
-mask recovery           B=   1482910  beta= 145  classical 2^42.3  quantum 2^38.4
-ternary witness         B=        23  beta= 512 (>=512 floor)  classical 2^149.5  quantum 2^135.7
-RESULT MARGINAL
+SIS lattice: dim=640 log2(det)=17280.0 GH=821609926
+response-level kernel   B=656337   beta=640 (floor)  classical 2^186.9  quantum 2^169.6
+mask recovery           B=328877   beta=640 (floor)  classical 2^186.9  quantum 2^169.6
+ternary witness         B=25       beta=640 (floor)  classical 2^186.9  quantum 2^169.6
 ```
 
-Cross-validation (same script, `bkz_tour_simulate`, 30 tours, simplified
-Chen–Nguyen profile dynamics, teaching-grade — validates ORDER, not
-constants): simulated shortest vs closed-form shortest vectors agree to
-1–3% (`β=104: 2955434 vs 2920273`; `β=145: 1481929 vs 1468311`;
-`β=200: 797368 vs 776383`). The closed-form costs above are therefore
-not a formula artifact; a second dynamical computation lands in the same
-place.
+Gap table (GH over planted upper bound — the comparable figure):
+
+| Leg | Gap | Regime |
+|---|---|---|
+| Binding (kernel, `B = 2·RESP·√n`) | `2^10.3` | unique (below full-dim BKZ reach) |
+| Hiding (mask, `B = S·√n`) | `2^11.3` | unique |
+| Witness (ternary) | `2^24.6` | unique, very deep |
+| Slot-wise (per-slot BDD, typical projection) | silent | no δ-inversion success anywhere; exact SVP finds only random kernel vectors |
 
 ## Reading these numbers honestly
 
-- **Forgery is NOT broken by the β=104 leg.** A short kernel vector alone
-  forges nothing: every forgery attempt must *also* satisfy the transcript
-  equation for a fresh challenge (grind `≈2^-130` over two rounds) with a
-  per-attempt ISIS preimage at mask-recovery cost. Defense in depth holds:
-  grinding-bound × ISIS-per-attempt.
-- **Hiding IS marginal** (the headline): mask recovery at `2^38–2^42` is
-  within reach of well-funded attackers, and recovering `r` from
-  `t1 = A·r` exposes `w = c⁻¹⋆(z−r)`. This agrees with the independent
-  Rényi finding (joint statistical edge `≈2^-4`). Prototype verdict:
-  soundness/binding acceptable at prototype bar; **hiding is not
-  production-grade** — follow-up is Gaussian sampling with Rényi analysis
-  and/or larger `S` (with re-measured acceptance `M`).
-- **Secret recovery is strong** (`≥ floor`): ternary `w` sits below the
-  Gaussian heuristic; the estimator cannot even resolve it (full-dimension
-  regime). No exact figure is claimed — the `2^149.5` is the floor cap,
-  labeled as such in the script output.
+- **Both v2-weak legs are now in the unique-SVP regime.** The v2 margin
+  (`2^38–2^42` mask) is closed by construction (`N/M = 9/10` ratio, not
+  bigger secrets — bigger secrets would have made knapsack recovery
+  EASIER, the v2 analysis trap documented in `docs/phase1.md`).
+- **"Floor" figures (`2^186.9`) are resolution caps, not claims** (same
+  labeling discipline as the v2 memo's ternary leg). The comparable
+  strength statement is the gap column: both production legs sit at
+  `2^10+` below GH at dims 576–640 — the shape lattice-estimator must
+  confirm (spec in `docs/phase1.md` §1.1; Sage unavailable on this PC).
+- **Hiding is now computational-first by design.** The joint union bound
+  went vacuous (`0.64`) when masks shrank; statistical hiding rests on
+  exact conditional uniformity of accepted responses (window containment,
+  exhibited) + abort locality. The `(t1, u)` signal is answered by the
+  mask leg above — no longer marginal. See `tools/renyi.py` (v3 verdict)
+  and `docs/reduction.md` O3–O5.
+- **Forgery is grind-plus-unique-SVP defense in depth:** `≈2^-170` ROM
+  transcript grinding × per-attempt kernel BDD at gap `2^10.3`.
 
 ## What would change the verdict
 
-Estimator pass with BKZ simulators (G6K-style) instead of closed-form
-δ(β); module-lattice (algebraic) attack surface review for `R_q` with
-`q ≡ 1 (mod 128)` (the splitting that enables our NTT also enables
-slot-wise attacks — currently unreviewed, explicitly listed); fresh
-measurement after any parameter change (script aborts on drift by design).
+- Sage `lattice-estimator` run (primal/dual BKZ-simulated, module-embedding
+  included) confirming `β ≥ 380` on both legs — the Phase 1 gate input.
+- Any parameter change re-runs `tools/param_search.py` (it aborts nothing
+  by design — it SEARCHES; `svp_estimate.py` keeps the drift guard).

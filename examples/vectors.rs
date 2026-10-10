@@ -21,7 +21,7 @@ fn hex(bytes: &[u8]) -> String {
 fn main() {
     let amat = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&amat, &[22; 32]);
-    let mut yflat: [u8; 1024] = [0; 1024];
+    let mut yflat: [u8; 2304] = [0; 2304];
     for (r, poly) in y.iter().enumerate() {
         for (k, c) in poly.iter().enumerate() {
             yflat[r * 256 + k * 4..r * 256 + k * 4 + 4].copy_from_slice(&c.to_le_bytes());
@@ -29,7 +29,8 @@ fn main() {
     }
     println!("Y={}", hex(&yflat));
     println!("T={}", hex(&t.to_le_bytes()));
-    for salt in [[33; 32], [44; 32]] {
+    // v3 working salts (acceptance ~0.25: [33]/[44] exhaust here).
+    for salt in [[2; 32], [3; 32]] {
         let p = prove(&amat, &w, &y, t, &salt).expect("prove");
         println!("PROOF={}", hex(&p.to_bytes()));
     }

@@ -36,10 +36,10 @@ Symbol & Value & Definition \\
 \midrule
 $D$ & $64$ & ring degree, $R_q = \mathbb{Z}_q[X]/(X^D+1)$ \\
 $q$ & $1073750017$ & prime field modulus, $q = 2^{30}+2^{13}+1$ \\
-$n, m$ & $4$, $8$ & commitment matrix shape over $R_q$ \\
+$n, m$ & $9$, $10$ & commitment matrix shape over $R_q$ \\
 $\beta, B$ & $1$, $64$ & witness norm bounds \\
-$S, S'$ & $65536$, $65472$ & mask / response bounds \\
-$w_c$ & $16$ & challenge weight \\
+$S, S'$ & $13000$, $12972$ & mask / response bounds \\
+$w_c$ & $26$ & challenge weight \\
 $\tau$ & $2$ & rounds \\
 $W_{64}$ & $817737403$ & primitive $64$-th root of unity mod $q$ \\
 $\psi$ & $187094501$ & $128$-th root with $\psi^2 = W_{64}$ \\
@@ -63,17 +63,17 @@ $c - q$ if $c > q/2$ else $c$.
 \toprule
 Object & Bytes & Layout \\
 \midrule
-\texttt{t1} round commitment & $1024$ & $4$ polys $\times$ LE32 coeffs \\
-\texttt{z} response (unpacked) & $2048$ & $8$ polys $\times$ LE32 coeffs \\
-\texttt{z} response (packed) & $1088$ & $512 \times 17$-bit offset-binary words, LSB-first \\
+\texttt{t1} round commitment & $2304$ & $9$ polys $\times$ LE32 coeffs \\
+\texttt{z} response (unpacked) & $2560$ & $10$ polys $\times$ LE32 coeffs \\
+\texttt{z} response (packed) & $1200$ & $640 \times 15$-bit offset-binary words, LSB-first \\
 \texttt{pack} block & $288$ & $u_0[4]\,0[4]\,u_1[4]\,0[4]$ then $272$ zero bytes \\
 \texttt{chal} block & $64$ & master salt ($32$) then $32$ zero bytes \\
-proof & $4577$ & version byte ($2$) then round$_0$, round$_1$, pack, chal \\
+proof & $7361$ & version byte ($3$) then round$_0$, round$_1$, pack, chal \\
 \bottomrule
 \end{tabular}
 \caption{Exact wire layout. Packed words are offset-binary
-$w = \bar{z} + 65536$ for centered $\bar{z}$; valid iff
-$64 \le w \le 131008$ (one check enforces canonicality and bound).}
+$w = \bar{z} + 16384$ for centered $\bar{z}$; valid iff
+$3412 \le w \le 29356$ (one check enforces canonicality and bound).}
 \end{table}
 
 \section{Algorithms}
@@ -87,16 +87,16 @@ Normative result equals schoolbook $O(D^2)$ multiplication bitwise.
 \begin{definition}[Prove, per round $j$ with salt $s$]
 For $\mathit{attempt} \in \{0,\dots,7\}$: seed
 $\gets H(s\Vert j\Vert\mathit{attempt})$; sample mask $r$ uniform on
-$[-S,S]^{512}$ by rejection from the XOF stream; $t_1 \gets A\cdot r$;
+$[-S,S]^{640}$ by rejection from the XOF stream; $t_1 \gets A\cdot r$;
 $u \gets \langle r,r\rangle$. Let $h$ be the transcript output of
 Section~4; the challenge $c \gets \texttt{Expand}(h)$
-is sparse ternary with exactly $16$ nonzero $\pm 1$ entries.
+is sparse ternary with exactly $26$ nonzero $\pm 1$ entries.
 Respond $z \gets r + c\star w$; accept iff
 $\lVert z\rVert_\infty \le S'$.
 \end{definition}
 
 \begin{definition}[Verify]
-Parse version ($=2$), enforce zero regions and packed-word ranges, then per
+Parse version ($=3$), enforce zero regions and packed-word ranges, then per
 round re-derive $c$ and check $A\cdot z = t_1 + c\star y$ and
 $\lVert z\rVert_\infty \le S'$. Reject on any failure
 (\textsf{MalformedEncoding} for encoding, \textsf{VerificationFailed} else).
@@ -105,25 +105,25 @@ $\lVert z\rVert_\infty \le S'$. Reject on any failure
 \section{Transcript schedule}
 
 \texttt{FS} absorbs, in order: \texttt{params} ($D,q,\beta,B,S',\tau$,
-version), \texttt{A} ($H$ of the flattened matrix), \texttt{y} (1024 B),
-\texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} (1024 B),
+version), \texttt{A} ($H$ of the flattened matrix), \texttt{y} (2304 B),
+\texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} (2304 B),
 \texttt{u}. Absorption is $H(\mathit{state}\Vert\mathit{label}\Vert
 \mathit{len}_{16}\Vert\mathit{data})$ (data over 1024 B is digested first);
-labels $\le 64$ B, data $\le 2048$ B. Challenges squeeze 32 B under tag
-$0x50$. The hash is BLAKE3-32 (spec-exact) with a documented
-counter-cascade XOF, not the official seek mode.
+labels $\le 64$ B, data $\le 4096$ B. Challenges squeeze 32 B under tag
+$0x50$. The hash and XOF are BLAKE3-32 official seek mode (spec-exact,
+vector-pinned).
 
 \section{Test vectors}
 
-Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[33;32]$
+Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[2;32]$
 (full values: run \texttt{examples/vectors}):
 \begin{itemize}
-\item $y$ ($1024$ B, LE32): begins \texttt{e406e318\ldots}.
-\item $t = $ \texttt{4b010000} (LE32 of $331$, the witness support weight).
-\item proof ($4577$ B, version byte \texttt{02}),
-  first $32$ bytes \texttt{026d1d3f\ldots}; SHA-256:
-{\footnotesize\begin{verbatim}79095a012e44d5cbd784430bf449f8e668e72d25bf22
-841189245615f59be624\end{verbatim}}
+\item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots}.
+\item $t = $ \texttt{97010000} (LE32 of $407$, the witness support weight).
+\item proof ($7361$ B, version byte \texttt{03}),
+  first $32$ bytes \texttt{034f1488\ldots}; SHA-256:
+{\footnotesize\begin{verbatim}81a471b2cc6f8d76baca3ce33ec96b4ae22cbb4a1f04
+32f47098e107b7cd60fd\end{verbatim}}
 \end{itemize}
 BLAKE3 vectors: the 11 official $n \in \{0,1,2,31,32,63,64,65,1023,1024,
 1025\}$ cases with input $i \bmod 251$ (see \texttt{tests/kat\_hash.rs}).

@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Versioned proof wire format (v2: packed responses, canonical).
+//! Versioned proof wire format (v3: hardened params, 15-bit responses).
 //!
-//! Body layout (round blocks: `t1` LE32 coeff-major; `z` 17-bit packed
+//! Body layout (round blocks: `t1` LE32 coeff-major; `z` 15-bit packed
 //! LSB-first coeff-major):
 //! ```text
-//! round j (2112 B each, j = 0..TAU):
-//!   t1_j : mask commitment, 4 polys  (1024 B)
-//!   z_j  : response, 512 coeffs × 17 bits (1088 B, no pad bits)
+//! round j (3504 B each, j = 0..TAU):
+//!   t1_j : mask commitment, 9 polys  (2304 B)
+//!   z_j  : response, 640 coeffs × 15 bits (1200 B, no pad bits)
 //! pack (288 B): u0[4] 0[4] u1[4] 0[4] ‖ reserved (272 B zero)
 //! (the `v = ⟨r,c⋆w⟩` slots stay zero: its variance leaks `‖cw‖₂`)
 //! chal (64 B):  master salt (32 B) ‖ reserved (32 B zero)
 //! ```
-//! Total body `4576 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
+//! Total body `7360 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
 //! outside `[Z_PACK_MIN, Z_PACK_MAX]` are non-canonical
 //! ([`Error::MalformedEncoding`]); `t1` coefficients `< Q` as before.
-//! v1 (unpacked, 6497 B) stopped verifying at the v2 cutover.
+//! v2 (4577 B) and v1 (6497 B, unpacked) stopped verifying at the v3 cutover.
 
 use crate::error::{Error, Result};
 use crate::params::{
-    CHALLENGE_BYTES, COMMIT_BYTES, M_COLS, PROOF_BYTES, PROOF_VERSION, QUAD_OPEN_BYTES, TAU,
-    Z_PACKED_BYTES,
+    CHALLENGE_BYTES, COMMIT_BYTES, M_COLS, PACK_BITS, PACK_OFFSET, PROOF_BYTES, PROOF_VERSION,
+    QUAD_OPEN_BYTES, TAU, Z_PACKED_BYTES,
 };
 use crate::ring::{Poly, NCOEFFS};
 
@@ -41,8 +41,8 @@ const _: () = assert!(
     CHAL_OFF + CHALLENGE_BYTES == PROOF_BYTES - 1,
     "layout fills body"
 );
-const _: () = assert!(ROUND_BYTES == 2112, "round layout");
-const _: () = assert!(PROOF_BYTES == 4577, "v2 wire size");
+const _: () = assert!(ROUND_BYTES == 3504, "round layout");
+const _: () = assert!(PROOF_BYTES == 7361, "v3 wire size");
 
 /// Versioned proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,12 +151,12 @@ pub fn decode_u32(raw: &[u8]) -> Result<u32> {
     Ok(u32::from_le_bytes(b))
 }
 
-/// Pack 8 response polys into [`Z_PACKED_BYTES`] bytes (v2, S2).
+/// Pack 10 response polys into [`Z_PACKED_BYTES`] bytes (v3, 15-bit).
 ///
 /// Each coefficient must satisfy `|centered| ≤ RESP_BOUND`; values are
-/// stored offset-binary (`centered + 65536`) at 17 bits LSB-first,
-/// coeff-major. Exactly `512 × 17 = 8704` bits — no padding bits, so no
-/// reserved-bit ambiguity. Branchless over the coefficient values
+/// stored offset-binary (`centered + PACK_OFFSET`) at [`PACK_BITS`] bits
+/// LSB-first, coeff-major. Exactly `640 × 15 = 9600` bits — no padding bits,
+/// so no reserved-bit ambiguity. Branchless over the coefficient values
 /// (prover-side secrets); out-of-range inputs fail closed.
 ///
 /// # Errors
@@ -166,9 +166,10 @@ pub fn decode_u32(raw: &[u8]) -> Result<u32> {
 ///   the decoder range-checks, so verification still fails closed.)
 pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
     use crate::params::{Q, RESP_BOUND, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
-    // Offset base `Q - 65536`: upper-range coefficients subtract it.
+    // Offset base `Q - PACK_OFFSET`: upper-range coefficients subtract it.
     // (Item first in the body: `items_after_statements` lint.)
-    const NEG_BASE: u32 = 1_073_750_017 - 65_536;
+    const NEG_BASE: u32 = 1_073_750_017 - 16_384;
+    const WORD_MASK: u32 = (1 << PACK_BITS) - 1;
     if out.len() != Z_PACKED_BYTES {
         return Err(Error::InvalidParams);
     }
@@ -187,15 +188,15 @@ pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
                 return Err(Error::InvalidParams);
             }
             let e: u32 = small
-                .wrapping_mul(c.wrapping_add(65_536))
+                .wrapping_mul(c.wrapping_add(PACK_OFFSET))
                 .wrapping_add(big.wrapping_mul(c.wrapping_sub(NEG_BASE)));
-            // `e` is exactly 17 bits on valid input; mask defensively so a
-            // caller bug cannot desynchronize the bit stream (decode then
-            // rejects via the range check — fail closed, never desync).
-            let word: u32 = e & 0x1FFFF;
+            // `e` is exactly PACK_BITS wide on valid input; mask defensively
+            // so a caller bug cannot desynchronize the bit stream (decode
+            // then rejects via the range check — fail closed, never desync).
+            let word: u32 = e & WORD_MASK;
             debug_assert!((Z_PACK_MIN..=Z_PACK_MAX).contains(&word));
             acc |= word << bits;
-            bits += 17;
+            bits += PACK_BITS;
             while bits >= 8 {
                 out[pos] = acc as u8;
                 acc >>= 8;
@@ -209,9 +210,9 @@ pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
-/// Unpack [`Z_PACKED_BYTES`] bytes into 8 response polys (v2, S2).
+/// Unpack [`Z_PACKED_BYTES`] bytes into 10 response polys (v3).
 ///
-/// Single range check per 17-bit word: reject outside
+/// Single range check per 15-bit word: reject outside
 /// `[Z_PACK_MIN, Z_PACK_MAX]` (canonicality + response bound together).
 /// Verifier-side input is public, so plain branches are fine.
 ///
@@ -219,30 +220,31 @@ pub fn encode_z_packed(z: &[Poly; M_COLS], out: &mut [u8]) -> Result<()> {
 /// * [`Error::MalformedEncoding`] on length mismatch or any non-canonical
 ///   word.
 pub fn decode_z_packed(raw: &[u8]) -> Result<[Poly; M_COLS]> {
-    use crate::params::{Q, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
+    use crate::params::{PACK_BITS, PACK_OFFSET, Q, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
     if raw.len() != Z_PACKED_BYTES {
         return Err(Error::MalformedEncoding);
     }
+    let word_mask: u32 = (1 << PACK_BITS) - 1;
     let mut out: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
     let mut pos: usize = 0;
     for poly in &mut out {
         for c in poly.iter_mut() {
-            while bits < 17 {
+            while bits < PACK_BITS {
                 acc |= u32::from(raw[pos]) << bits;
                 bits += 8;
                 pos += 1;
             }
-            let word: u32 = acc & 0x1FFFF;
-            acc >>= 17;
-            bits -= 17;
+            let word: u32 = acc & word_mask;
+            acc >>= PACK_BITS;
+            bits -= PACK_BITS;
             if !(Z_PACK_MIN..=Z_PACK_MAX).contains(&word) {
                 return Err(Error::MalformedEncoding);
             }
             // Offset-binary back to mod-`Q` representative (`as` casts exact
             // in the checked range; crate-level truncation allow applies).
-            let centered: i64 = i64::from(word) - 65_536;
+            let centered: i64 = i64::from(word) - i64::from(PACK_OFFSET);
             *c = if centered < 0 {
                 Q - (-centered) as u32
             } else {
@@ -288,7 +290,8 @@ mod tests {
     #[test]
     fn z_pack_roundtrip_edges() {
         use super::{decode_z_packed, encode_z_packed};
-        use crate::params::{Q, RESP_BOUND, Z_PACKED_BYTES};
+        use crate::params::{M_COLS, Q, RESP_BOUND, Z_PACKED_BYTES};
+        use crate::ring::NCOEFFS;
         // Edge centered values: ±bound, ±1, 0.
         for v in [
             -(i64::from(RESP_BOUND)),
@@ -300,53 +303,62 @@ mod tests {
             i64::from(RESP_BOUND),
         ] {
             let c: u32 = if v < 0 { Q - (-v) as u32 } else { v as u32 };
-            let z: [[u32; 64]; 8] = [[c; 64]; 8];
+            let z: [[u32; NCOEFFS]; M_COLS] = [[c; NCOEFFS]; M_COLS];
             let mut out: [u8; Z_PACKED_BYTES] = [0; Z_PACKED_BYTES];
             encode_z_packed(&z, &mut out).expect("valid edge");
             assert_eq!(decode_z_packed(&out).expect("decode"), z);
         }
         // Out-of-range field values fail closed at encode time.
         for c in [RESP_BOUND + 1, Q - RESP_BOUND - 1, Q / 2] {
-            let z: [[u32; 64]; 8] = [[c; 64]; 8];
+            let z: [[u32; NCOEFFS]; M_COLS] = [[c; NCOEFFS]; M_COLS];
             let mut out: [u8; Z_PACKED_BYTES] = [0; Z_PACKED_BYTES];
             assert!(encode_z_packed(&z, &mut out).is_err());
         }
     }
 
-    /// Exhaustive canonicality: every 17-bit word decodes iff it lies in
-    /// `[Z_PACK_MIN, Z_PACK_MAX]` (131072 cases, each pinned exactly).
+    /// Exhaustive canonicality: every 15-bit word decodes iff it lies in
+    /// `[Z_PACK_MIN, Z_PACK_MAX]` (32768 cases, each pinned exactly).
     /// Under Miri the interior is sampled (every 256th word) while all six
     /// boundary words stay exhaustive — full sweep runs in normal CI.
     #[test]
     fn z_pack_exhaustive_words() {
         use super::{decode_z_packed, encode_z_packed};
-        use crate::params::{Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
+        use crate::params::{M_COLS, Z_PACKED_BYTES, Z_PACK_MAX, Z_PACK_MIN};
+        use crate::ring::NCOEFFS;
         // One full valid block to mutate word-by-word.
-        let z0: [[u32; 64]; 8] = [[0; 64]; 8];
+        let z0: [[u32; NCOEFFS]; M_COLS] = [[0; NCOEFFS]; M_COLS];
         let mut base: [u8; Z_PACKED_BYTES] = [0; Z_PACKED_BYTES];
         encode_z_packed(&z0, &mut base).expect("zero valid");
         let check = |w: u32| {
-            // Splice word `w` into position 0 (bits 0..17: bytes 0,1 and
-            // bit 0 of byte 2; bits 1..7 of byte 2 belong to word 1).
+            // Splice word `w` into position 0 (bits 0..15: bytes 0,1 low 7
+            // bits; bit 7 of byte 1 belongs to word 1).
             let mut raw: [u8; Z_PACKED_BYTES] = base;
             raw[0] = w as u8;
-            raw[1] = (w >> 8) as u8;
-            raw[2] = (raw[2] & 0xFE) | ((w >> 16) & 1) as u8;
+            raw[1] = (raw[1] & 0x80) | ((w >> 8) & 0x7F) as u8;
             let ok: bool = (Z_PACK_MIN..=Z_PACK_MAX).contains(&w);
             assert_eq!(decode_z_packed(&raw).is_ok(), ok, "word {w}");
         };
         // Boundaries always exhaustive (both valid edges and invalid neighbors).
-        for w in [0, 63, 64, 65, 131_007, 131_008, 131_009, 131_071] {
+        for w in [
+            0,
+            Z_PACK_MIN - 1,
+            Z_PACK_MIN,
+            Z_PACK_MIN + 1,
+            Z_PACK_MAX - 1,
+            Z_PACK_MAX,
+            Z_PACK_MAX + 1,
+            32_767,
+        ] {
             check(w);
         }
         if cfg!(miri) {
             let mut w: u32 = 0;
-            while w < 131_072 {
+            while w < 32_768 {
                 check(w);
                 w += 256;
             }
         } else {
-            for w in 0..131_072u32 {
+            for w in 0..32_768u32 {
                 check(w);
             }
         }
