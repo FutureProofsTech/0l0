@@ -10,7 +10,7 @@
 //! v0.1 already uses it in red-team gadget roundtrips.
 
 use crate::error::{Error, Result};
-use crate::hash::xof_into;
+use crate::hash::{hash, xof_into};
 use crate::params::{D, M_COLS, N_ROWS, Q};
 use crate::ring::{Poly, NCOEFFS};
 
@@ -22,6 +22,11 @@ pub type Commitment = [Poly; N_ROWS];
 
 /// Domain tag for matrix expansion (distinct from transcript tags).
 pub const TAG_MATRIX: u8 = 0x41;
+
+/// Nothing-up-my-sleeve seed string (Phase 1.5): the canonical deployment
+/// matrix is `derive_matrix(hash(NUMS_SEED_STRING))`, recomputable by anyone
+/// from this string alone. Fixed ASCII, no hidden constants.
+pub const NUMS_SEED_STRING: &[u8] = b"0l0/R*/matrix/v1/nothing-up-my-sleeve";
 
 /// Expand one uniform `< Q` coefficient from the XOF stream.
 ///
@@ -98,6 +103,21 @@ pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
         }
     }
     Ok(a)
+}
+
+/// Canonical deployment matrix (Phase 1.5, NUMS).
+///
+/// `derive_matrix(hash(NUMS_SEED_STRING))`: no party chose the entries; any
+/// auditor recomputes it from the public string (see
+/// `nums_matrix_recomputes_from_public_string`). Deployments MUST use this
+/// matrix — a swapped weak `A` is threat-model item 7.
+///
+/// # Panics
+/// Panics if XOF derivation fails (unreachable for the frozen sizes —
+/// `derive_matrix` only errors after 8 exhausted attempts per poly).
+#[must_use]
+pub fn nums_matrix() -> MatrixA {
+    derive_matrix(&hash(NUMS_SEED_STRING)).expect("NUMS matrix derives")
 }
 
 /// Commit `t = A·w` (fast path — see [`commit_fast`]; bitwise identical).
@@ -254,6 +274,7 @@ pub fn decomp_poly(p: &Poly) -> [[u8; GADGET_LEN]; NCOEFFS] {
 mod tests {
     use super::{
         commit, commit_fast, commit_naive_row, compose_coeff, decomp_coeff, derive_matrix,
+        nums_matrix, NUMS_SEED_STRING,
     };
     use super::{GADGET_LEN, M_COLS, N_ROWS};
     use crate::params::Q;
@@ -346,5 +367,22 @@ mod tests {
         for r in 0..N_ROWS {
             assert_eq!(commit_fast(&a, &max)[r], commit_naive_row(&a, &max, r));
         }
+    }
+
+    /// Phase 1.5: anyone recomputes the canonical matrix from the public
+    /// string alone; entries are reduced; NUMS matrix differs from ad-hoc
+    /// test seeds (no silent aliasing with test vectors).
+    #[test]
+    fn nums_matrix_recomputes_from_public_string() {
+        let seed: [u8; 32] = crate::hash::hash(NUMS_SEED_STRING);
+        assert_eq!(nums_matrix(), derive_matrix(&seed).expect("derive"));
+        for row in &nums_matrix() {
+            for poly in row {
+                for c in poly {
+                    assert!(*c < Q);
+                }
+            }
+        }
+        assert_ne!(nums_matrix(), derive_matrix(&[11; 32]).expect("derive"));
     }
 }

@@ -111,8 +111,17 @@ pub fn prove(
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) =
-            prove_round(&antt, w, &pubs, t, salt, j, 0)?;
+        let inp: RoundInputs<'_> = RoundInputs {
+            w,
+            pubs: &pubs,
+            t,
+            mask_base: salt,
+            salt,
+            round: j,
+            u_bias: 0,
+            ctx: None,
+        };
+        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1, &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
@@ -160,7 +169,27 @@ fn finish_proof(
     body[CHAL_OFF..CHAL_OFF + 32].copy_from_slice(salt);
 }
 
+/// Per-round prover inputs, bundled so [`prove_round`] stays under the
+/// argument-count lint (the bundle itself is plain references, no logic).
+struct RoundInputs<'a> {
+    w: &'a [Poly; M_COLS],
+    pubs: &'a Publics,
+    t: u32,
+    mask_base: &'a [u8; 32],
+    salt: &'a [u8; 32],
+    round: usize,
+    u_bias: u32,
+    ctx: Option<&'a [u8]>,
+}
+
 /// One round: mask → commit → challenge → respond (with rejection retries).
+///
+/// `mask_base` seeds mask derivation (`salt` in the unhedged path, the
+/// `H(witness ‖ salt ‖ entropy)` digest in the hedged path); `salt` itself
+/// is always stored in the body and absorbed into the challenge (the
+/// verifier recomputes challenges from it). `ctx` selects the challenge
+/// domain: `None` = legacy `R*` domain (byte-identical to v0.3.0),
+/// `Some` = `R*-ctx` domain with `ctx` absorbed (Phase 1.7).
 ///
 /// `u_bias` (wrapping-added to `u` before challenge derivation and storage)
 /// is 0 in production. The P8 red-team harness passes nonzero bias to prove
@@ -168,29 +197,27 @@ fn finish_proof(
 /// resulting proof still verifies iff the linear equations hold.
 fn prove_round(
     antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
-    w: &[Poly; M_COLS],
-    pubs: &Publics,
-    t: u32,
-    salt: &[u8; 32],
-    round: usize,
-    u_bias: u32,
+    inp: &RoundInputs<'_>,
 ) -> Result<(Commitment, [Poly; M_COLS], u32, u32)> {
     let mut attempt: u8 = 0;
     while attempt < SAMPLING_RETRIES {
         let mut seed_in: [u8; 34] = [0; 34];
-        seed_in[..32].copy_from_slice(salt);
-        seed_in[32] = round as u8;
+        seed_in[..32].copy_from_slice(inp.mask_base);
+        seed_in[32] = inp.round as u8;
         seed_in[33] = attempt;
         let seed: [u8; 32] = hash(&seed_in);
         let r: [Poly; M_COLS] = sample_mask(&seed)?;
         let t1: Commitment = commit_precomputed(antt, &r);
-        let u: u32 = inner_prod(&r, &r).wrapping_add(u_bias);
-        let c_seed: [u8; 32] = round_challenge(pubs, t, salt, round, &t1, u)?;
+        let u: u32 = inner_prod(&r, &r).wrapping_add(inp.u_bias);
+        let c_seed: [u8; 32] = match inp.ctx {
+            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)?,
+            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)?,
+        };
         let c: Poly = expand_challenge(&c_seed);
         // `cw = c⋆w`, `z = r + cw`, `v = ⟨r,cw⟩`.
         let cntt: Poly = twist_ntt(&c);
         let mut cw: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
-        for (dst, src) in cw.iter_mut().zip(w.iter()) {
+        for (dst, src) in cw.iter_mut().zip(inp.w.iter()) {
             *dst = poly_mul_nwc_pre(&cntt, src);
         }
         let mut z: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
@@ -239,8 +266,17 @@ pub(crate) fn prove_with_u_bias(
     let mut body: [u8; PROOF_BYTES - 1] = [0; PROOF_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) =
-            prove_round(&antt, w, &pubs, t, salt, j, bias)?;
+        let inp: RoundInputs<'_> = RoundInputs {
+            w,
+            pubs: &pubs,
+            t,
+            mask_base: salt,
+            salt,
+            round: j,
+            u_bias: bias,
+            ctx: None,
+        };
+        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1, &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
@@ -460,6 +496,199 @@ pub(crate) fn round_challenge(
     tr.absorb(b"t1", &t1bytes)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
+}
+
+/// Round challenge, context-bound path (Phase 1.7).
+///
+/// Identical absorbs to [`round_challenge`] under a distinct domain
+/// (`sq-pq/v0.2/R*-ctx`) plus `absorb("ctx", ctx)`: proofs made for one
+/// context never verify under another (cross-chain replay fails closed),
+/// and ctx-path proofs never verify under legacy [`crate::verifier::verify`]
+/// or vice versa (domain separation, not version bits).
+///
+/// Callers assemble `ctx` as `chain_id ‖ protocol_version ‖ tx_hash`
+/// (recommended 96 B or less); the transcript caps absorbs at 2048 B and
+/// longer contexts fail closed with [`Error::TranscriptError`].
+///
+/// # Errors
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub(crate) fn round_challenge_ctx(
+    pubs: &Publics,
+    t: u32,
+    salt: &[u8; 32],
+    round: usize,
+    t1: &Commitment,
+    u: u32,
+    ctx: &[u8],
+) -> Result<[u8; 32]> {
+    let mut tr: Transcript = Transcript::new(b"sq-pq/v0.2/R*-ctx");
+    let mut pbytes: [u8; 32] = [0; 32];
+    pbytes[0..8].copy_from_slice(&(crate::params::D as u64).to_le_bytes());
+    pbytes[8..12].copy_from_slice(&Q.to_le_bytes());
+    pbytes[12..16].copy_from_slice(&BETA.to_le_bytes());
+    pbytes[16..20].copy_from_slice(&B_NORM.to_le_bytes());
+    pbytes[20..24].copy_from_slice(&RESP_BOUND.to_le_bytes());
+    pbytes[24] = TAU as u8;
+    pbytes[25] = crate::params::PROOF_VERSION;
+    tr.absorb(b"params", &pbytes)?;
+    tr.absorb(b"A", &pubs.a_digest)?;
+    tr.absorb(b"y", &pubs.ybytes)?;
+    tr.absorb(b"t", &t.to_le_bytes())?;
+    tr.absorb(b"ctx", ctx)?;
+    tr.absorb(b"salt", salt)?;
+    tr.absorb(b"round", &[round as u8])?;
+    let mut t1bytes: [u8; 1024] = [0; 1024];
+    for (r, poly) in t1.iter().enumerate() {
+        for (k, coeff) in poly.iter().enumerate() {
+            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
+                .copy_from_slice(&coeff.to_le_bytes());
+        }
+    }
+    tr.absorb(b"t1", &t1bytes)?;
+    tr.absorb(b"u", &u.to_le_bytes())?;
+    tr.challenge32(TAG_PROJ)
+}
+
+/// Hedged mask base (Phase 1.6): `H(flatten(w) ‖ salt ‖ entropy)`.
+///
+/// Mask randomness derives from `XOF(witness ‖ salt ‖ OS randomness)` per
+/// the plan: a caller salt mistake alone no longer fixes the masks. The
+/// digest is prover-local (masks never leave the prover except through
+/// `t1`/`u`/`z`), so hedging changes no wire byte and needs no verifier
+/// change — hedged proofs verify under legacy
+/// [`crate::verifier::verify`]. `entropy` SHOULD be 32 fresh OS bytes per
+/// proof; all-zero entropy degrades to witness+salt hedging (documented,
+/// still strictly better than salt-only determinism).
+fn hedge_digest(w: &[Poly; M_COLS], salt: &[u8; 32], entropy: &[u8; 32]) -> [u8; 32] {
+    let mut input: [u8; 2048 + 32 + 32] = [0; 2048 + 32 + 32];
+    for (c, poly) in w.iter().enumerate() {
+        for (k, coeff) in poly.iter().enumerate() {
+            let o: usize = (c * NCOEFFS + k) * 4;
+            input[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
+        }
+    }
+    input[2048..2080].copy_from_slice(salt);
+    input[2080..2112].copy_from_slice(entropy);
+    hash(&input)
+}
+
+/// Shared body of the context/hedged provers (legacy [`prove`] keeps its
+/// own path so its bytes stay pinned by the Python differential).
+fn prove_path(
+    a: &MatrixA,
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    ctx: Option<&[u8]>,
+    hedge: Option<[u8; 32]>,
+) -> Result<Proof> {
+    if !check_relation(a, w, y, t) {
+        return Err(Error::UnsatisfiedRelation);
+    }
+    if let Some(c) = ctx {
+        if c.len() > 2048 {
+            return Err(Error::TranscriptError);
+        }
+    }
+    let pubs: Publics = digest_publics(a, y);
+    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let mask_base: [u8; 32] = hedge.unwrap_or(*salt);
+    let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
+    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
+    for j in 0..TAU {
+        let inp: RoundInputs<'_> = RoundInputs {
+            w,
+            pubs: &pubs,
+            t,
+            mask_base: &mask_base,
+            salt,
+            round: j,
+            u_bias: 0,
+            ctx,
+        };
+        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
+        store_round(&mut body, j, &t1, &z)?;
+        uvs[2 * j] = u;
+        uvs[2 * j + 1] = v;
+    }
+    finish_proof(&mut body, &uvs, salt);
+    Ok(Proof {
+        version: PROOF_VERSION,
+        body,
+    })
+}
+
+/// Prove with context binding (Phase 1.7): `ctx` (chain id, protocol
+/// version, tx hash) feeds every round challenge under a dedicated domain.
+///
+/// A proof made for `ctx_a` fails under any `ctx_b != ctx_a`, and never
+/// verifies under legacy [`crate::verifier::verify`] (or vice versa).
+/// Deployments MUST use this entry point, never [`prove`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn prove_ctx(
+    a: &MatrixA,
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    ctx: &[u8],
+) -> Result<Proof> {
+    prove_path(a, w, y, t, salt, Some(ctx), None)
+}
+
+/// Prove with hedged masking randomness (Phase 1.6).
+///
+/// Masks derive from `XOF(witness ‖ salt ‖ entropy)` instead of salt alone,
+/// so reusing a salt (caller bug) no longer reuses masks across different
+/// witnesses, and fresh per-proof `entropy` (caller OS randomness) makes
+/// even same-witness salt reuse safe. Wire format unchanged: verifies under
+/// legacy [`crate::verifier::verify`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+pub fn prove_hedged(
+    a: &MatrixA,
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<Proof> {
+    prove_path(a, w, y, t, salt, None, Some(hedge_digest(w, salt, entropy)))
+}
+
+/// Prove with both context binding and hedged masks (deployment entry
+/// point: Phase 1.6 + 1.7 combined). Verifies under
+/// [`crate::verifier::verify_ctx`] with the same `ctx`.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn prove_ctx_hedged(
+    a: &MatrixA,
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<Proof> {
+    prove_path(
+        a,
+        w,
+        y,
+        t,
+        salt,
+        Some(ctx),
+        Some(hedge_digest(w, salt, entropy)),
+    )
 }
 
 /// Deterministic ternary witness sampler for tests/benches.

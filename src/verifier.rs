@@ -22,7 +22,9 @@ use crate::params::{M_COLS, N_ROWS, PROOF_VERSION, Q, RESP_BOUND, TAU};
 use crate::proof::{
     decode_poly, decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF,
 };
-use crate::prover::{centered, digest_publics, expand_challenge, round_challenge, Publics};
+use crate::prover::{
+    centered, digest_publics, expand_challenge, round_challenge, round_challenge_ctx, Publics,
+};
 use crate::ring::{add_mod, poly_mul_nwc, Poly, NCOEFFS};
 
 /// Verify `proof` against `(a, y, t)`.
@@ -31,10 +33,35 @@ use crate::ring::{add_mod, poly_mul_nwc, Poly, NCOEFFS};
 /// crafted for another `t` fails the linear equations under the recomputed
 /// challenges. Exact packing sufficiency is the documented follow-up.
 ///
+/// Legacy path (no context): kept byte-stable for the Python differential.
+/// Deployments MUST use [`verify_ctx`] instead.
+///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
 pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> {
+    verify_path(a, y, t, proof, None)
+}
+
+/// Verify a context-bound proof (Phase 1.7) against `(a, y, t, ctx)`.
+///
+/// Recomputes challenges under the `R*-ctx` domain with `ctx` absorbed:
+/// accepts iff the proof was made for exactly this `ctx` (same `salt` is
+/// read from the proof body, as in the legacy path). Legacy proofs always
+/// fail here and ctx proofs always fail under [`verify`] — domain
+/// separation is total, so no downgrade path exists.
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+fn verify_path(
+    a: &MatrixA,
+    y: &Commitment,
+    t: u32,
+    proof: &Proof,
+    ctx: Option<&[u8]>,
+) -> Result<()> {
     if proof.version != PROOF_VERSION {
         return Err(Error::MalformedEncoding);
     }
@@ -74,41 +101,77 @@ pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> 
         }
     }
     for j in 0..TAU {
-        verify_round(&antt, &pubs, y, t, &salt, j, proof)?;
+        let inp: VerifyRound<'_> = VerifyRound {
+            pubs: &pubs,
+            y,
+            t,
+            salt: &salt,
+            round: j,
+            proof,
+            ctx,
+        };
+        verify_round(&antt, &inp)?;
     }
     Ok(())
 }
 
-/// One round: decode → challenge → linear equation → bounds.
-fn verify_round(
-    antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
-    pubs: &Publics,
-    y: &Commitment,
+/// Verify a context-bound proof (Phase 1.7 entry point).
+///
+/// See [`verify_path`]: `ctx` must equal the context the proof was made
+/// for, byte for byte.
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn verify_ctx(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]) -> Result<()> {
+    if ctx.len() > 2048 {
+        return Err(Error::TranscriptError);
+    }
+    verify_path(a, y, t, proof, Some(ctx))
+}
+
+/// Per-round verifier inputs, bundled so [`verify_round`] stays under the
+/// argument-count lint (plain references, no logic).
+struct VerifyRound<'a> {
+    pubs: &'a Publics,
+    y: &'a Commitment,
     t: u32,
-    salt: &[u8; 32],
+    salt: &'a [u8; 32],
     round: usize,
-    proof: &Proof,
-) -> Result<()> {
-    let base: usize = round_off(round);
+    proof: &'a Proof,
+    ctx: Option<&'a [u8]>,
+}
+
+/// One round: decode → challenge → linear equation → bounds.
+fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>) -> Result<()> {
+    let base: usize = round_off(inp.round);
     // Decode `t1` (range-checked).
     let mut t1: [Poly; N_ROWS] = [[0; NCOEFFS]; N_ROWS];
     for (r, slot) in t1.iter_mut().enumerate() {
-        *slot = decode_poly(&proof.body[base + r * NCOEFFS * 4..base + (r + 1) * NCOEFFS * 4])?;
+        *slot = decode_poly(&inp.proof.body[base + r * NCOEFFS * 4..base + (r + 1) * NCOEFFS * 4])?;
     }
     // Decode `z` (packed, range-checked: canonicality + bound together).
     let zb: usize = base + crate::params::COMMIT_BYTES;
-    let z: [Poly; M_COLS] = decode_z_packed(&proof.body[zb..zb + crate::params::Z_PACKED_BYTES])?;
-    // Re-derive the challenge from the proof's own commitments (plus `t`).
-    let u: u32 =
-        decode_u32(&proof.body[PACK_OFF + (2 * round) * 4..PACK_OFF + (2 * round + 1) * 4])?;
-    let c_seed: [u8; 32] =
-        round_challenge(pubs, t, salt, round, &t1, u).map_err(|_| Error::VerificationFailed)?;
+    let z: [Poly; M_COLS] =
+        decode_z_packed(&inp.proof.body[zb..zb + crate::params::Z_PACKED_BYTES])?;
+    // Re-derive the challenge from the proof's own commitments (plus `t`,
+    // plus `ctx` on the context-bound path).
+    let u: u32 = decode_u32(
+        &inp.proof.body[PACK_OFF + (2 * inp.round) * 4..PACK_OFF + (2 * inp.round + 1) * 4],
+    )?;
+    let c_seed: [u8; 32] = match inp.ctx {
+        Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)
+            .map_err(|_| Error::VerificationFailed)?,
+        None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)
+            .map_err(|_| Error::VerificationFailed)?,
+    };
     let c: Poly = expand_challenge(&c_seed);
     // Linear equation: `A·z = t1 + c⋆y` per row (fast NTT path with
     // hoisted matrix; equivalence proven by `commit_fast_matches_naive`).
     let az: Commitment = commit_precomputed(antt, &z);
     for r in 0..N_ROWS {
-        let cy: Poly = poly_mul_nwc(&c, &y[r]);
+        let cy: Poly = poly_mul_nwc(&c, &inp.y[r]);
         for k in 0..NCOEFFS {
             if az[r][k] != add_mod(t1[r][k], cy[k]) {
                 return Err(Error::VerificationFailed);
