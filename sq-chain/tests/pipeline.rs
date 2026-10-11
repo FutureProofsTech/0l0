@@ -262,11 +262,14 @@ impl LedgerView for TestLedger {
 
 impl TestLedger {
     fn add_note(&mut self, leaf: [u8; 32], cv: &Commitment, cm: &Commitment, pk: &Address) {
-        self.notes.insert(leaf, NoteRecord {
-            cv: *cv,
-            cm: *cm,
-            pk: *pk,
-        });
+        self.notes.insert(
+            leaf,
+            NoteRecord {
+                cv: *cv,
+                cm: *cm,
+                pk: *pk,
+            },
+        );
     }
 }
 

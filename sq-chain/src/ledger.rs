@@ -671,9 +671,8 @@ impl SpentStore {
         if self.blooms.borrow()[part].contains(&id.0) && self.scan_tail(part, &id.0)? {
             return Ok(true);
         }
-        self.base_file(part, false)?.map_or(Ok(false), |mut f| {
-            sorted_file_contains(&mut f, &id.0, 32)
-        })
+        self.base_file(part, false)?
+            .map_or(Ok(false), |mut f| sorted_file_contains(&mut f, &id.0, 32))
     }
 
     /// Linear scan of one bounded tail journal (Bloom-gated: only on hits).
