@@ -32,9 +32,11 @@ path, `K` replaced by finality signal, no rework).
 | Roots (32 B + count/height) | root journal, forever | 3.2 KB/day, negligible |
 
 Net steady state per 100 TPS after P2: live-set churn (bounded by
-unspent count, not history) + ~1.7 GB/day append-only (nullifiers ~0.55
-+ tree nodes ~1.1) + headers. Full-history column in `tps-estimate.md` stays
-as the do-nothing baseline; the pruned column becomes this policy.
+unspent count, not history) + ~2.4 GB/day append-only (nullifiers ~0.55
++ tree nodes ~1.1 + roots ~0.7; bodies and heights net-zero via
+free-list reuse and journal compaction). Full-history column in
+`tps-estimate.md` stays as the do-nothing baseline; the pruned column
+is this policy, implemented and measured.
 
 ## P1a — file-backed tree (this commit): RAM → zero, `leaves.dat` dropped
 
@@ -103,6 +105,10 @@ Validators use `LevelStore` (`sq-chain/src/ledger.rs`):
   merge tests (16k inserts fire genuine merges), Bloom FP pin (<5%),
   orphan/dangling/backfill invariant tests, legacy import/rename/torn
   tests, full suites green.
+- Measured lookup costs (release, reference box, 2k-note store):
+  LRU-hit `get_note` 0.1 µs, tail-path 6 µs, merged-index 12 µs;
+  `contains_serial` Bloom-miss 0.2 µs, tail-hit 1.4 µs. Per-tx DB share
+  ≈ 1–30 µs (<2% of the 1.83 ms verify) — the capacity tables count it.
 
 ## P2 — confirmation pruning (shipped)
 

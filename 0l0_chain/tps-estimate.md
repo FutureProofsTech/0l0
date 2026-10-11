@@ -10,8 +10,10 @@ cutover + leaf-ref codec): proofs 2×3385 + 2×2841 = 12,452 B; body
 leaf/nullifier/amount/bit-packed path + 2×5,380 B outputs + 2,560 B
 Δrv). Planning figure 30 KB.
 Per-tx verify = 2×512 + 2×365 + ~50 (balance) + ~10 (paths/codec)
-= **1,814 µs** single-thread (v7 re-measured below — digest recompute
-is cheaper than 2.3 KB `t1` decoding per section).
++ ~15 (disk-backed lookups: freshness + bodies, measured — LRU 0.1 µs,
+tail 5–13 µs, merged-index ~12 µs per lookup)
+= **1,829 µs ≈ 1.83 ms** single-thread (v7 crypto re-measured below —
+digest recompute is cheaper than 2.3 KB `t1` decoding per section).
 Validator-side numbers are what matter (every validator re-verifies
 every tx; provers scale horizontally). Wallet proving runs salt search
 (~3–5 salts typical), so expect ~3× the single-salt prove figures.
@@ -26,10 +28,11 @@ every tx; provers scale horizontally). Wallet proving runs salt search
 ## Per-transaction verify (2-in-2-out, the reference tx)
 
 2×512 + 2×365 (proofs) + ~50 µs (balance commit) + ~10 µs (2 Merkle
-paths + codec) ≈ **1.81 ms single-thread ⇒ ~550 TPS per core.**
+paths + codec) + ~15 µs (disk-backed lookups, measured) ≈ **1.83 ms
+single-thread ⇒ ~550 TPS per core (546.8 exact).**
 
-16-core validator box: embarrassingly parallel across txs ⇒ ideal ~8.8 k
-TPS, ~5% serial fraction (state commit, root update) ⇒ **~8.4 k TPS CPU
+16-core validator box: embarrassingly parallel across txs ⇒ ideal ~8.7 k
+TPS, ~5% serial fraction (state commit, root update) ⇒ **~8.3 k TPS CPU
 ceiling per box.**
 
 ## Reference tx wire (codec-computed, not estimated)
@@ -54,29 +57,36 @@ Block time 10 s is the recommendation: at ≤250 TPS on 1 Gb/s links,
 verify + propagation consume <25% of the slot on the spec'd box, leaving
 headroom for gossip, votes, and RPC. Above that, buy the NIC in the
 table — not shorter blocks. Scaling rule for other block times `T`:
-block txs = TPS×`T`; verify cores ≥ TPS×0.0055, i.e. TPS/184 at any
-block time (burst block-verify inside one third of the slot);
+block txs = TPS×`T`; verify cores ≥ TPS×0.0055, i.e. TPS/182 at any
+block time (burst block-verify inside one third of the slot, 1.83 ms
+per tx measured with disk-backed lookups);
 sustained link = TPS×47 kbps, doubled for headroom.
 
-Assumptions, all stated: every validator re-verifies every tx;
+Assumptions, all stated: every validator re-verifies every tx
+(1.83 ms, incl. measured DB lookups: LRU 0.1 µs, tail 5–13 µs,
+merged-index ~12 µs per lookup — under 2% of per-tx verify);
 bandwidth ×2 redundancy (mempool gossip + block relay + votes margin);
 verify ≤50% of one core's duty per core, burst block-verify ≤1/3 slot;
-mempool holds 2 blocks; disk figures are exact products
-(TPS×29,522×86,400 full history; pruned = live notes ≈10.9 KB/tx +
-nullifier ids, spent notes dropped after finality). No BFT layer ships
+mempool holds 2 blocks; RAM is mempool + ~15 MB indexes/caches
+(state is disk-resident since pruning P1 — the RAM column is honest
+now; pre-pruning designs OOMed in hours and the old table hid it);
+disk figures are exact products (TPS×29,522×86,400 full history;
+pruned ≈272 B/tx steady growth = nullifiers 64 B + tree nodes 128 B +
+roots 80 B per 2-in-2-out, bodies net-zero via free-list reuse).
+No BFT layer ships
 yet — HotStuff-class votes are ~KB/s against MB/s of data plane and are
 inside the ×2 margin, not modeled separately.
 
-| Sustained TPS | Txs / block | Block size | Verify / block (spec'd box) | Propagate @1 Gb/s | Link needed (sustained, ×2) | NIC (1 s burst + margin) | CPU / box | RAM / box | Disk / day (full history) | Disk / day (pruned live-set) | Server (per validator) |
+| Sustained TPS | Txs / block | Block size | Verify / block (spec'd box) | Propagate @1 Gb/s | Link needed (sustained, ×2) | NIC (1 s burst + margin) | CPU / box | RAM / box | Disk / day (full history) | Disk / day (pruned, P2 policy) | Server (per validator) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 50 | 500 | 14.8 MB | 0.11 s (8c) | 0.12 s | 24 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.13 TB | 47 GB | 8c / 16 GB / 1 Gb/s, SSD |
-| 100 | 1,000 | 29.5 MB | 0.23 s (8c) | 0.24 s | 47 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.26 TB | 95 GB | 8c / 16 GB / 1 Gb/s, SSD |
-| 250 | 2,500 | 73.8 MB | 0.57 s (8c) | 0.59 s | 118 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.64 TB | 236 GB | 8c / 16 GB / 1 Gb/s, SSD |
-| 500 | 5,000 | 147.6 MB | 0.57 s (16c) | 1.18 s | 236 Mbps | 2.5 Gb/s | 16 cores | 32 GB | 1.28 TB | 472 GB | 16c / 32 GB / 2.5 Gb/s, NVMe |
-| 1,000 | 10,000 | 295.2 MB | 0.57 s (32c) | 2.36 s | 472 Mbps | 2.5 Gb/s | 32 cores | 32 GB | 2.55 TB | 945 GB | 32c / 32 GB / 2.5 Gb/s, NVMe RAID |
+| 50 | 500 | 14.8 MB | 0.11 s (8c) | 0.12 s | 24 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.13 TB | 1.2 GB | 8c / 16 GB / 1 Gb/s, SSD |
+| 100 | 1,000 | 29.5 MB | 0.23 s (8c) | 0.24 s | 47 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.26 TB | 2.4 GB | 8c / 16 GB / 1 Gb/s, SSD |
+| 250 | 2,500 | 73.8 MB | 0.57 s (8c) | 0.59 s | 118 Mbps | 1 Gb/s | 8 cores | 16 GB | 0.64 TB | 5.9 GB | 8c / 16 GB / 1 Gb/s, SSD |
+| 500 | 5,000 | 147.6 MB | 0.57 s (16c) | 1.18 s | 236 Mbps | 2.5 Gb/s | 16 cores | 32 GB | 1.28 TB | 11.8 GB | 16c / 32 GB / 2.5 Gb/s, NVMe |
+| 1,000 | 10,000 | 295.2 MB | 0.57 s (32c) | 2.36 s | 472 Mbps | 2.5 Gb/s | 32 cores | 32 GB | 2.55 TB | 23.5 GB | 32c / 32 GB / 2.5 Gb/s, NVMe RAID |
 
 Read it as: **100 TPS runs on one 8-core box with 16 GB RAM and a
-1 Gb/s port, writing 0.26 TB/day of full history (95 GB/day pruned)** —
+1 Gb/s port, writing 0.26 TB/day of full history (2.4 GB/day pruned)** —
 and every doubling of TPS past ~500 is bought with NIC bandwidth, not
 CPUs (verify scales embarrassingly parallel; the wire does not).
 
@@ -117,7 +127,7 @@ Reference tx = 29,522 B wire (see table above).
 | 100 MB/s (datacenter) | ~1,700 |
 | 1 Gb/s | ~2,100 |
 | 2.5 Gb/s | ~5,000 |
-| 10 Gb/s | ~10,000 (CPU ceiling ~8.4 k/box binds first) |
+| 10 Gb/s | ~10,000 (CPU ceiling ~8.3 k/box binds first) |
 
 ## Latency (not TPS, but adjacent)
 
@@ -129,10 +139,10 @@ is then dominated by the recommended 10 s block time, not by crypto
 ## Verdict
 
 **Possible: ~550 TPS per validator core; ~170–2,100 TPS network-wide
-on commodity pipes (bandwidth-bound, not CPU-bound); ~8.4 k TPS CPU ceiling
+on commodity pipes (bandwidth-bound, not CPU-bound); ~8.3 k TPS CPU ceiling
 per 16-core box (needs 2.5 Gb/s to feed it).** State growth at 500 TPS ≈ 14.8 MB/s ingress (≈1.28 TB/day
-full history, ≈472 GB/day pruned) — pruning/retention policy required
-regardless (live-set only, see deployment table).
+full history, ≈11.8 GB/day pruned under the implemented P2 policy) —
+pruning/retention is implemented (see deployment table), not planned.
 
 ## Comparisons (same metric, published figures)
 

@@ -61,12 +61,12 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 Measured network capacity, 10 s blocks (full derivation in
 [`0l0_chain/tps-estimate.md`](0l0_chain/tps-estimate.md)):
 
-| Sustained TPS | Block | Server per validator | Disk/day (pruned) |
+| Sustained TPS | Block | Server per validator | Disk/day (pruned, P2 policy) |
 |---|---|---|---|
-| 100 | 29.5 MB | 8 cores / 16 GB / 1 Gb/s | 0.26 TB (95 GB) |
-| 250 | 73.8 MB | 8 cores / 16 GB / 1 Gb/s | 0.64 TB (236 GB) |
-| 500 | 147.6 MB | 16 cores / 32 GB / 2.5 Gb/s | 1.28 TB (472 GB) |
-| 1,000 | 295.2 MB | 32 cores / 32 GB / 2.5 Gb/s | 2.55 TB (945 GB) |
+| 100 | 29.5 MB | 8 cores / 16 GB / 1 Gb/s | 0.26 TB (2.4 GB) |
+| 250 | 73.8 MB | 8 cores / 16 GB / 1 Gb/s | 0.64 TB (5.9 GB) |
+| 500 | 147.6 MB | 16 cores / 32 GB / 2.5 Gb/s | 1.28 TB (11.8 GB) |
+| 1,000 | 295.2 MB | 32 cores / 32 GB / 2.5 Gb/s | 2.55 TB (23.5 GB) |
 
 Gossip converges in-slot to 300 validators on the spec'd ports
 (1000 TPS *requires* 2.5 Gb/s at 100+ validators — 7.66 s vs 7 s
