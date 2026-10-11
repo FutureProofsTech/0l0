@@ -85,7 +85,11 @@
   (n=200, v3 params). p99 spread on prove (≈1.9× p50) is the retry channel R1
   (`docs/ct-audit.md`); verifier tight (1.0×). `no_std` builds green on
   `thumbv7em-none-eabihf` + `wasm32-unknown-unknown`. MSRV: stable 1.97.
-  v3 budgets (+10%): prover ≤ 502us, verifier ≤ 201us.
+  v3 budgets (+10%): prover ≤ 502us, verifier ≤ 201us (retired 2026-10-11:
+  +10%-over-dev-machine flaked on shared CI runners — 4 red runs incl. one
+  pre-existing flake; loaded reference box reads 366/190us).
+  v7 budgets (2× reference p50): prover ≤ 600us, verifier ≤ 250us
+  (catches ≥2× code regressions, tolerates ≤2× machine variance).
 - Bugs found by tests (published): XOF 2048-cap vs matrix expansion
   (fixed: per-poly streams), gadget `30→31` bits (`Q > 2^30`), norm
   accumulator overflow (two-pass gate), mask malleability heritage
