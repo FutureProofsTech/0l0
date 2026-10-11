@@ -34,13 +34,29 @@ pub struct MerkleTree {
     pub len: u64,
 }
 
-fn hash_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
+/// Pair hash (also used by the file-backed level store — identical math).
+pub(crate) fn hash_pair(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {
     let mut buf: [u8; 64] = [0; 64];
     buf[..32].copy_from_slice(left);
     buf[32..].copy_from_slice(right);
     hash(&buf)
 }
 
+/// Default (empty-subtree) hash for `level` (level 0 = `hash([0; 32])`).
+#[must_use]
+pub(crate) fn default_hash(level: usize) -> [u8; 32] {
+    let mut h: [u8; 32] = hash(&[0; 32]);
+    for _ in 0..level {
+        h = hash_pair(&h, &h);
+    }
+    h
+}
+
+/// Genesis root (empty tree) — bit-identical to `MerkleTree::new().root()`.
+#[must_use]
+pub(crate) fn genesis_root() -> [u8; 32] {
+    hash_pair(&default_hash(TREE_DEPTH - 1), &default_hash(TREE_DEPTH - 1))
+}
 impl MerkleTree {
     /// Empty tree (all-default hashes).
     #[must_use]

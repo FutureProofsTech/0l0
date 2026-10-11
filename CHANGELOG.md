@@ -1,5 +1,11 @@
 # Changelog (`0l0`)
 
+## Unreleased — file-backed Merkle levels: validator tree RAM → zero (pruning P1a)
+
+- `FileLedger` no longer replays the tree into RAM: per-level positional files (`levels/00–31.dat`) + append-only root journal (`roots.dat`, the commit point). Open cost O(levels), inserts O(32) small writes + ordered fsyncs, paths 32 positional reads, root cached. `leaves.dat` deleted (leaves recoverable from `notes.dat` via `cm`).
+- Crash semantics upgraded: torn tails past the committed count self-repair by deterministic truncation on open (any length); root-journal tears, short files, and data-without-journal still fail closed. Pinned by repair/fail-closed tests + a 100-leaf mem-vs-file differential (roots, every path, reopen persistence).
+- `TornFile.file` is now `String` (level names are dynamic); `leaf_count` is no longer `const`.
+
 ## Unreleased — v7 digest cutover: recompute-`t1`, don't send (wire 50.6 KB → 29.5 KB)
 
 - Proofs send `H(t1)` (32 B per section) instead of full `t1` sections; the verifier recomputes `t1' = A·z − c⋆y` and checks the digest (replaces the equation check, tautological under recompute). Versions unify at 7 (`PROOF_VERSION`, `MIXED_VERSION`); sizes 1273 / 3385 / 2841 B (were 3545 / 9401 / 7385). Binding re-anchors from inclusion to a 256-bit digest fixed point (strictly stronger per-attempt grinding barrier); forking/extraction argument unchanged (`0l0_chain/v7-digests.md` carries the analysis).
