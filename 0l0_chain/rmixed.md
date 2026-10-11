@@ -213,6 +213,18 @@ catch unsoundness (any candidate must be reviewable, not just green):
    but research-grade (2023–24), no audited implementation, and folding
    our NWC/Stern structure is novel protocol design. Track, do not
    build on yet.
+4. **Stern-permutation range: CLOSED AS DEAD (measured 2026-10-10).**
+   Stern reveals *permuted* bits; weighted amounts need *positions*.
+   Measured: 3,560 distinct 20-bit amounts share weight 10 alone — weight
+   (all a position-hiding verifier sees) cannot determine amount.
+   Unary amounts cap at 64/instance; 2^20 needs 16k instances. No
+   Stern variant escapes: position-hiding ⟂ weighted sums, structurally.
+5. **General-circuit transparent ZK (MPCitH/Ligero-class) for the range
+   sub-circuit: the only viable v2 direction.** Proves arbitrary circuits
+   (range + linkage by construction, single circuit) with no setup and
+   PQ from symmetric primitives — at ~100KB–1MB per proof and a new
+   engine (months + external review). Not started; not startable soundly
+   in-session. This is the v2 program when funded.
 
 No path is approved. O-RANGE stays open with the fence above until one
 is — that is the honest production state.

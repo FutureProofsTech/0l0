@@ -11,7 +11,7 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 130/130 green (dev; v4/v6 cutover 2026-10-10 — was
+- `cargo test`: 130/130 green (dev) + full release suite green (all 19 binaries incl. sweeps; v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5) incl. exhaustive packer sweep, 30,856-bitflip sweep,
   74,248-mixed-constrained sweep + O-RANGE tripwire —
   lib 42 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
