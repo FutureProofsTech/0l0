@@ -6,7 +6,10 @@
 #   python3 tools/sbom.py && git diff --exit-code sbom.json
 #   cargo run --release --example bench   (budgets: prover p50 <= 502us, verifier p50 <= 201us)
 # Nightly (not per-commit): cargo mutants (proof.rs, verifier.rs),
-#   cargo kani (arithmetic harnesses), cargo-fuzz 10min/target, Miri full lib.
+#   cargo kani (arithmetic harnesses), cargo-fuzz 10min/target
+#   (verify_parse, prove_roundtrip, mixed_parse, tx_deserialize),
+#   Miri full lib. Timing suites (`tests/timing.rs`) gate on
+#   SQ_RUN_TIMING=1 (quiet machine only) — default CI skips them.
 
 name: ci
 on: [push, pull_request]

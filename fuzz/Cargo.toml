@@ -13,6 +13,9 @@ libfuzzer-sys = "0.4"
 [dependencies.sq-pq]
 path = ".."
 
+[dependencies.sq-chain]
+path = "../sq-chain"
+
 [[bin]]
 name = "verify_parse"
 path = "fuzz_targets/verify_parse.rs"
@@ -23,3 +26,11 @@ path = "fuzz_targets/prove_roundtrip.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mixed_parse"
+path = "fuzz_targets/mixed_parse.rs"
+
+[[bin]]
+name = "tx_deserialize"
+path = "fuzz_targets/tx_deserialize.rs"

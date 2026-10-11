@@ -41,6 +41,15 @@
   covered by 9.3M fuzz runs + exhaustive sweeps.
 - `cargo doc` fixed (3 broken intra-doc links — not covered by CI);
   large-input streaming unit test Miri-green (431 s).
+- Timing suites quarantined behind `SQ_RUN_TIMING=1` (shared-VM flakes
+  poison CI signal; suites still run on quiet machines/nightly).
+  Root-caused one flake class: fixed A/B order let sub-clock systematic
+  bias masquerade as leakage (t = 66 vs 0.8 identical code); `centered`
+  dudect now randomizes order per iteration (t ≈ 0.3–3.6, threshold
+  unchanged) — function is branchless-cmov constant-time; the old
+  harness was unreliable, not the code.
+- New fuzz targets `mixed_parse` (seeded with real proofs: 86 k deep
+  verifies clean) and `tx_deserialize` (79 M runs clean) + seed corpus.
 
 ## Unreleased — TAU=1 + reserved trim (BREAKING wires: R* v4, mixed v6)
 
