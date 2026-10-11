@@ -59,6 +59,7 @@
 - `cargo audit`: exit 0, 0 vulnerabilities (1 crate — zero dependencies).
 - Miri full lib suite: 37/37 green on v3 code (3158 s), targeted streaming-hash unit green (431 s, no UB/overflow/OOB in new recursion), plus 35/35 on
   v0.3.0 final, 33/33 (1789 s) and 29/29 (1401 s) on earlier snapshots.
+  `mixed_in_roundtrip` (real `R_mixed` prove→verify under Miri): PASS, 2540 s, 2026-10-11.
   No UB in the 100% safe codebase under Miri's checks (expected —
   `forbid(unsafe_code)` — exhibited, not assumed).
 - Miri incident note (published as found): an earlier v0.3.0 attempt
