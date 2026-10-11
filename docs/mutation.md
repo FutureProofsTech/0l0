@@ -64,6 +64,24 @@ every cutover-touched line (full campaign stays nightly-CI scope):
 6/6 killed or caught. Row #3 disposition updated: equivalent-at-TAU=2 →
 live-and-killed (the exactness tests exist because of it).
 
+## Re-mutation round 2 (2026-10-10, post-cutover security code)
+
+Targeted manual re-mutation of every new security gate (full campaign
+stays nightly-CI scope). Method: apply mutant, run the single covering
+test (must FAIL), restore byte-identical (verified via backup `cmp`):
+
+| # | Mutant | Killer test | Verdict |
+|---|---|---|---|
+| S1 | `balance_check`: norm check disabled (`let _ = ...`) | `solved_delta_inflation_rejects` (inflated tx validates) | KILLED |
+| S2 | `validate`: balance moved after proofs | `real_negatives` cv-tamper pin flips to `BadInputProof` | KILLED |
+| S3 | `ledger`: torn-tail check deleted (silent truncation) | `torn_tail_fails_closed` | KILLED |
+| S4 | `ledger`: spent-dedup deleted | persist double-spend assertion | KILLED |
+| S5 | `deserialize_proofs`: exact caps loosened +100000 | wrong-size rejection test | KILLED |
+
+5/5 killed. (S1 first attempted as full deletion — dead-code lint
+caught it at compile time instead; re-done as disable-while-compiling
+for a true test-kill.)
+
 ### Salt-shape blind spot (found by R1, fixed globally)
 
 R1 survived roundtrips because every test salt had small low words:

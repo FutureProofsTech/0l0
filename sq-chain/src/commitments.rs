@@ -176,22 +176,24 @@ pub fn commit_note(a: u32, pk: &Address, rhom: &[Poly; RAND_POLYS]) -> Result<Co
 /// boundary stay pinned (below).
 pub(crate) fn delta_within_bound(delta_rcv: &[Poly; RAND_POLYS], nin: usize, nout: usize) -> bool {
     let bound: usize = nin + nout;
-    for poly in delta_rcv {
-        for c in poly {
-            // Reduced first: total over all u32 inputs (consistent with
-            // the mod-Q equation below — no underflow, no panic path).
-            let r: u32 = *c % Q;
-            let v: usize = if r > Q / 2 {
-                (Q - r) as usize
-            } else {
-                r as usize
-            };
-            if v > bound {
-                return false;
-            }
-        }
-    }
-    true
+    delta_rcv
+        .iter()
+        .all(|poly| poly.iter().all(|c| coeff_in_bound(*c, bound)))
+}
+
+/// One coefficient within bound (centered, reduced first): the exact
+/// predicate the SIS reduction rests on — Kani-proven below, so the
+/// loop above adds no logic beyond `&&`-accumulation.
+const fn coeff_in_bound(c: u32, bound: usize) -> bool {
+    // Reduced first: total over all u32 inputs (consistent with
+    // the mod-Q equation below — no underflow, no panic path).
+    let r: u32 = c % Q;
+    let v: usize = if r > Q / 2 {
+        (Q - r) as usize
+    } else {
+        r as usize
+    };
+    v <= bound
 }
 
 /// Balance check: `A_v·Δrcv + fee·1 == Σcv_in − Σcv_out` over `R_q`.
@@ -352,5 +354,31 @@ mod bound_tests {
         let mut one: [Poly; NP] = [[0; NCOEFFS]; NP];
         one[0][0] = 1;
         assert!(!delta_within_bound(&one, 0, 0));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Kani harnesses (`cargo kani --harness <name>`; `cfg(kani)` only, the
+// library stays zero-dependency).
+
+/// Kani pins for the balance soundness gate.
+#[cfg(kani)]
+mod kani_harness {
+    use sq_pq::params::Q;
+    use sq_pq::prover::centered;
+
+    /// `coeff_in_bound` accepts exactly `|centered| ≤ bound` (the exact
+    /// predicate the SIS reduction rests on; the caller loop adds only
+    /// `&&`-accumulation, covered by boundary unit tests).
+    #[kani::proof]
+    fn h_coeff_bound_exact() {
+        let c: u32 = kani::any();
+        let bound: usize = kani::any();
+        kani::assume(bound <= 16);
+        let r: u32 = c % Q;
+        let v: i64 = centered(r);
+        let b: i64 = bound as i64;
+        let expected: bool = v >= -b && v <= b;
+        assert_eq!(super::coeff_in_bound(c, bound), expected);
     }
 }

@@ -69,7 +69,7 @@
   slower than the 0.12 s native run). Killed after positive diagnosis;
   policy recorded: exhaustive sweeps get Miri-sampled paths with
   exhaustive boundaries; full sweeps stay in normal CI.
-- `cargo-fuzz` `verify_parse`: 9.3 M runs on v4/v6 code, 0 crashes (90 s smoke; `mixed_parse` 91 M shallow + 86 k deep verifies + `tx_deserialize` 79 M runs, 0 crashes; seeded corpus kept);
+- `cargo-fuzz` on v4/v6 code, 0 crashes: `verify_parse` 9.3 M, `mixed_parse` 91 M shallow + 86 k deep verifies, `tx_deserialize` 79 M + 236 M extended, `prove_roundtrip` 25.8 k (seeded corpus kept);
   cumulative 49 M+ across runs incl. 14.9 M on v0.3.0, 1 harness-side bug
   found+fixed; corpus kept at `fuzz/corpus/verify_parse/`).
 - `cargo clippy --all-targets`: exit 0 under `deny(warnings)` (audited
