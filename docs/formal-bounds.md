@@ -16,6 +16,7 @@ pinned test. Status table:
 | `check_amount_block` (amount elem) | exact accept-set | `h_amount_block_exact` | VERIFIED |
 | `check_bits` (sum-of-squares binary) | exact accept-set | `h_bits_exact` | VERIFIED |
 | amount-block `response_ok_n` | exact `M_RESP_A` bound | `h_amount_response_exact` | VERIFIED |
+| `coeff_in_bound` (balance norm predicate) | exact accept-set | `h_coeff_bound_exact` (sq-chain) | VERIFIED |
 | `encode_z_packed` shifts | shift ≤ 7 before drain, `pos` exact | — (bounded: 32768-word exhaustive sweep) | tested |
 | `stream_coeff` cursor | length-checked indexing | — (bounded: matrix tests + fuzz) | tested |
 

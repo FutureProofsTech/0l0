@@ -82,6 +82,24 @@ test (must FAIL), restore byte-identical (verified via backup `cmp`):
 caught it at compile time instead; re-done as disable-while-compiling
 for a true test-kill.)
 
+## Re-mutation round 3 (2026-10-10, hash rewrite + new security code)
+
+Same method (byte-identical restores verified via backup `cmp`):
+
+| # | Mutant | Killer test | Verdict |
+|---|---|---|---|
+| N1a | `hash`: largest-pow2 split without the `n/2` fallback | `b3sum_reference_crosscheck` | KILLED |
+| N1b | `hash`: right-subtree counter not offset | official KATs PASS (single-chunk vectors never touch it!) but `b3sum_reference_crosscheck` (multi-KB) FAILS | KILLED — and a coverage lesson: KATs alone are insufficient for multi-chunk logic, which is why the crosscheck sizes were extended |
+| N2 | `mixed`: `yrc` absorb deleted | SURVIVED black-box verify (link equation enforces recipient first) → disposition: **redundant-by-construction** (same class as row #9): transcript binding duplicates the link-equation enforcement; kept as cheap insurance that survives equation refactors |
+| N3 | `real`: input relation pre-check deleted | `wide_randomness` (error degrades `Relation`→`Proving`) | KILLED |
+| N4 | `wallet`: receipt check bypassed | receipt refusal test | KILLED |
+| N5 | `MIXED_VERSION` 6→5 | roundtrips PASS (self-consistent) but byte-identical differential FAILS | KILLED at differential level (cross-implementation agreement enforced; the value itself is conventional) |
+
+5/6 killed in this round, 1 redundant-by-construction with written
+rationale (N2). Running totals: 16 targeted kills across three rounds
+(6 + 5 + 5), plus the 190-mutant baseline campaign (150 caught, 31
+unviable, 3 equivalent, 1 redundant-documented).
+
 ### Salt-shape blind spot (found by R1, fixed globally)
 
 R1 survived roundtrips because every test salt had small low words:
