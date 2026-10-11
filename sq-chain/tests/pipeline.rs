@@ -12,7 +12,9 @@
 
 #![allow(clippy::missing_panics_doc)]
 
-use sq_chain::commitments::{balance_check, commit_note, commit_value, decompose_amount};
+use sq_chain::commitments::{
+    balance_check, commit_note, commit_value, decompose_amount, sample_note_rand,
+};
 use sq_chain::keys::{address_of, Address, SpendKey};
 use sq_chain::merkle::{note_leaf, verify_path, MerkleTree};
 use sq_chain::nullifier::{nullifier, serial_id, Serial, SerialId};
@@ -29,22 +31,13 @@ use sq_chain::{MAX_AMOUNT, MAX_IN};
 use sq_pq::commit::Commitment;
 use sq_pq::ring::{Poly, NCOEFFS};
 
+// Ternary test randomness: norm-checked balance requires short
+// openings (wide randomness no longer validates — the oracle checks
+// openings by recomputation, unaffected by width).
 fn test_rand(tag: u8) -> [Poly; 10] {
-    let mut stream: [u8; 512] = [0; 512];
-    sq_pq::hash::xof_into(&[tag; 32], 0x6D, &mut stream).expect("stream");
-    let s: i64 = 13000;
-    let mut out: [Poly; 10] = [[0; NCOEFFS]; 10];
-    for poly in &mut out {
-        for (k, c) in poly.iter_mut().enumerate() {
-            let v: i64 = i64::from(stream[(k * 7) % 512]) % (2 * s + 1) - s;
-            *c = if v < 0 {
-                sq_pq::params::Q - u32::try_from(-v).expect("bounded")
-            } else {
-                u32::try_from(v).expect("bounded")
-            };
-        }
-    }
-    out
+    let mut seed: [u8; 32] = [tag; 32];
+    seed[31] = tag ^ 0x5A;
+    sample_note_rand(&seed)
 }
 
 fn flat_cm(cm: &Commitment) -> Vec<u8> {
@@ -705,4 +698,280 @@ fn ctx_construction_separates_chains() {
     let c2: Vec<u8> = build_ctx(&[0xC1; 32], &htx);
     assert_ne!(c1, c2);
     assert_eq!(c1.len(), 68);
+}
+
+/// T1-kill exhibit: INFLATED outputs (70 + 60 = 130 from 100) with a
+/// `Δrcv` obtained by SOLVING the balance equation via Gaussian
+/// elimination mod `q` (576×640, always solvable — the equation alone
+/// constrains nothing). The test asserts BOTH that the solved `Δ`
+/// satisfies the equation exactly AND that validation still rejects
+/// (`Imbalance`, solely through the norm check). Pre-norm-check, this
+/// transaction validated: pure linear-algebra minting, no custom prover
+/// needed. The norm bound (`‖Δ‖∞ ≤ nin+nout`) is the entire fix —
+/// finding a SHORT solution is SIS (estimator gap `2^21`).
+#[test]
+fn solved_delta_inflation_rejects() {
+    use sq_pq::commit::Commitment;
+    const ROWS: usize = 9 * 64;
+    let oracle: Oracle = Oracle;
+    let cid: [u8; 32] = [0xC0; 32];
+    let mut ledger: TestLedger = TestLedger::default();
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let bob_idx: usize = wallet.receive(&[0xB0; 32]);
+    let bob_addr: Address = wallet.address(bob_idx).expect("bob");
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("alice addr");
+    let fund: Note = make_note(100, &alice_addr, 61);
+    let fund_idx: u64 = ledger
+        .tree
+        .insert(note_leaf(&flat_cm(&fund.cm)))
+        .expect("insert");
+    let fund_path = ledger.tree.path(fund_idx).expect("path");
+    // Inflation: 100 in, 70 + 60 = 130 out, fee 0 (mints 30).
+    let out1: Note = make_note(70, &bob_addr, 62);
+    let out2: Note = make_note(60, &bob_addr, 63);
+    let q: u64 = u64::from(sq_pq::params::Q);
+    let amat = sq_chain::commitments::value_matrix();
+    let target: [u64; ROWS] = inflated_target(&fund.cv, &[&out1.cv, &out2.cv], q);
+    let delta = solve_balance_delta(&amat, &target);
+    // The solved Δ satisfies the equation EXACTLY (mechanism, not assumption).
+    let lhs: Commitment = sq_pq::commit::commit(&amat, &delta);
+    let mut rhs: Commitment = [[0; sq_pq::ring::NCOEFFS]; 9];
+    for (dst, src) in rhs.iter_mut().zip(fund.cv.iter()) {
+        for (d, s) in dst.iter_mut().zip(src.iter()) {
+            *d = (*d + *s) % sq_pq::params::Q;
+        }
+    }
+    for cv in [&out1.cv, &out2.cv] {
+        for (dst, src) in rhs.iter_mut().zip(cv.iter()) {
+            for (d, s) in dst.iter_mut().zip(src.iter()) {
+                *d = (*d + sq_pq::params::Q - *s) % sq_pq::params::Q;
+            }
+        }
+    }
+    assert_eq!(lhs, rhs, "solved delta satisfies balance equation");
+    // ...yet validation rejects SOLELY through the norm check.
+    let mut tx: TransferTx = TransferTx {
+        cid,
+        root: ledger.root(),
+        inputs: vec![TxInput {
+            cv: fund.cv,
+            cm: fund.cm,
+            pk: alice_addr,
+            nullifier: nullifier(&alice_key).expect("serial"),
+            amount: fund.amount,
+            path: fund_path,
+            proof: Vec::new(),
+        }],
+        outputs: vec![
+            TxOutput {
+                cv: out1.cv,
+                cm: out1.cm,
+                recipient: bob_addr,
+                amount: out1.amount,
+                proof: Vec::new(),
+            },
+            TxOutput {
+                cv: out2.cv,
+                cm: out2.cm,
+                recipient: bob_addr,
+                amount: out2.amount,
+                proof: Vec::new(),
+            },
+        ],
+        fee: 0,
+        delta_rcv: delta,
+    };
+    prove_inflated_tx(
+        &oracle,
+        &cid,
+        &mut tx,
+        &alice_key,
+        &fund,
+        &[&out1, &out2],
+        &bob_addr,
+    );
+    assert_eq!(
+        validate(&tx, &ledger, &Oracle),
+        Err(ValidationError::Imbalance),
+        "solved-delta inflation must die at the norm check"
+    );
+}
+
+/// Target vector `Σcv_in − Σcv_out` over `Z_q` for the solver.
+fn inflated_target(
+    base: &sq_pq::commit::Commitment,
+    rest: &[&sq_pq::commit::Commitment],
+    q: u64,
+) -> [u64; 576] {
+    let mut target: [u64; 576] = [0; 576];
+    for r in 0..9 {
+        for k in 0..64 {
+            let mut t: u64 = u64::from(base[r][k]);
+            for cv in rest {
+                t = (t + q - u64::from(cv[r][k])) % q;
+            }
+            target[r * 64 + k] = t;
+        }
+    }
+    target
+}
+
+/// Attach oracle proofs to the inflated tx (all statements consistent —
+/// only the balance is attacked, so proofs pass and the norm check alone
+/// decides).
+#[allow(clippy::too_many_arguments)]
+fn prove_inflated_tx(
+    oracle: &Oracle,
+    cid: &[u8; 32],
+    tx: &mut TransferTx,
+    alice_key: &SpendKey,
+    fund: &Note,
+    outs: &[&Note],
+    bob: &Address,
+) {
+    let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(tx));
+    let ctx: Vec<u8> = build_ctx(cid, &htx);
+    let in_stmt: InputStatement = InputStatement {
+        cv: fund.cv,
+        cm: fund.cm,
+        pk: address_of(alice_key).expect("addr"),
+        nullifier: nullifier(alice_key).expect("serial"),
+        amount: fund.amount,
+    };
+    tx.inputs[0].proof = oracle
+        .prove_input(
+            &in_stmt,
+            alice_key,
+            &InputRandomness {
+                rcv: fund.rcv,
+                bits: fund.bits,
+                rhom: fund.rhom,
+            },
+            &ctx,
+        )
+        .expect("oracle input");
+    for (k, out) in outs.iter().enumerate() {
+        let stmt: OutputStatement = OutputStatement {
+            cv: out.cv,
+            cm: out.cm,
+            recipient: *bob,
+            amount: out.amount,
+        };
+        tx.outputs[k].proof = oracle
+            .prove_output(
+                &stmt,
+                &OutputRandomness {
+                    rcv: out.rcv,
+                    bits: out.bits,
+                    rhom: out.rhom,
+                },
+                &ctx,
+            )
+            .expect("oracle output");
+    }
+}
+
+/// Solve `A·x = t` over `Z_q` for the value matrix in negacyclic
+/// expansion (576 equations, 640 unknowns — underdetermined, free
+/// variables stay zero). Test-only linear algebra for the T1 exhibit.
+fn solve_balance_delta(amat: &sq_pq::commit::MatrixA, target: &[u64; 576]) -> [Poly; 10] {
+    const ROWS: usize = 9 * 64;
+    const COLS: usize = 10 * 64;
+    let q: u64 = u64::from(sq_pq::params::Q);
+    let mut mat: Vec<Vec<u64>> = vec![vec![0; COLS + 1]; ROWS];
+    for (r, arow) in amat.iter().enumerate() {
+        for (c, apoly) in arow.iter().enumerate() {
+            for k in 0..64 {
+                for (j, cell) in mat[r * 64 + k].iter_mut().enumerate().skip(c * 64).take(64) {
+                    let jj: usize = j - c * 64;
+                    let (kk, neg): (usize, bool) = if k >= jj {
+                        (k - jj, false)
+                    } else {
+                        (k + 64 - jj, true)
+                    };
+                    let a: u64 = u64::from(apoly[kk]);
+                    let v: u64 = if neg { (q - a) % q } else { a };
+                    *cell = (*cell + v) % q;
+                }
+            }
+        }
+    }
+    for (r, slot) in mat.iter_mut().enumerate() {
+        slot[COLS] = target[r];
+    }
+    gauss_jordan(&mut mat, q);
+    let mut delta: [Poly; 10] = [[0; sq_pq::ring::NCOEFFS]; 10];
+    for (r, mrow) in mat.iter().enumerate() {
+        let mut lead: Option<usize> = None;
+        for (c, val) in mrow.iter().enumerate().take(COLS) {
+            if *val == 1 {
+                let clean: bool = mat
+                    .iter()
+                    .enumerate()
+                    .all(|(rr, orow)| rr == r || orow[c] == 0);
+                if clean {
+                    lead = Some(c);
+                    break;
+                }
+            }
+        }
+        if let Some(c) = lead {
+            delta[c / 64][c % 64] = u32::try_from(mrow[COLS]).expect("reduced mod q fits u32");
+        }
+    }
+    delta
+}
+
+/// Gauss-Jordan elimination to reduced form over `Z_q` (`q` prime).
+fn gauss_jordan(mat: &mut [Vec<u64>], q: u64) {
+    let rows: usize = mat.len();
+    let cols: usize = mat[0].len() - 1;
+    let mut row: usize = 0;
+    for col in 0..cols {
+        let mut piv: Option<usize> = None;
+        for (r, mrow) in mat.iter().enumerate().skip(row) {
+            if mrow[col] % q != 0 {
+                piv = Some(r);
+                break;
+            }
+        }
+        let Some(pr) = piv else { continue };
+        mat.swap(row, pr);
+        let inv: u64 = modinv(mat[row][col], q);
+        for cell in mat[row].iter_mut().skip(col) {
+            *cell = (*cell * inv) % q;
+        }
+        let prow: Vec<u64> = mat[row].clone();
+        for (r, mrow) in mat.iter_mut().enumerate() {
+            if r != row && mrow[col] != 0 {
+                let f: u64 = mrow[col];
+                for (c, cell) in mrow.iter_mut().enumerate().skip(col) {
+                    *cell = (*cell + q - f * prow[c] % q) % q;
+                }
+            }
+        }
+        row += 1;
+        if row == rows {
+            break;
+        }
+    }
+}
+
+/// Modular inverse via extended Euclid (`q` prime; input nonzero).
+fn modinv(val: u64, modulus: u64) -> u64 {
+    let (mut t, mut nt): (i64, i64) = (0, 1);
+    let (mut r, mut nr): (i64, i64) = (
+        i64::try_from(modulus).expect("modulus fits i64"),
+        i64::try_from(val % modulus).expect("reduced fits i64"),
+    );
+    while nr != 0 {
+        let quot: i64 = r / nr;
+        (t, nt) = (nt, t - quot * nt);
+        (r, nr) = (nr, r - quot * nr);
+    }
+    let mi: i64 = i64::try_from(modulus).expect("modulus fits i64");
+    let v: i64 = ((t % mi + mi) % mi + mi) % mi;
+    u64::try_from(v).expect("reduced mod q fits u64")
 }

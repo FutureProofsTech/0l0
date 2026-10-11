@@ -8,7 +8,10 @@
 //! default: [`Wallet::receive`] always generates a fresh address, and
 //! [`Wallet::spend_key`] hands out each key at most once.
 
+use crate::commitments::{commit_note, commit_value};
 use crate::keys::{address_of, generate_key, Address, SpendKey};
+use sq_pq::params::M_COLS;
+use sq_pq::ring::Poly;
 
 /// In-memory wallet: owned keys with spent flags.
 #[derive(Debug, Default)]
@@ -25,6 +28,9 @@ pub enum WalletError {
     AlreadySpent,
     /// Key failed validation (unreachable for generated keys).
     BadKey,
+    /// Note opening does not recompute (mislabeled or foreign note —
+    /// do NOT credit; O-RANGE griefing class).
+    OpeningMismatch,
 }
 
 impl core::fmt::Display for WalletError {
@@ -33,8 +39,37 @@ impl core::fmt::Display for WalletError {
             Self::UnknownKey => write!(f, "unknown key index"),
             Self::AlreadySpent => write!(f, "key already spent; rotate"),
             Self::BadKey => write!(f, "key failed validation"),
+            Self::OpeningMismatch => write!(f, "note opening does not recompute"),
         }
     }
+}
+
+/// Verify a received note opening BEFORE crediting.
+///
+/// Recomputes `cv`/`cm` from the sender-transmitted openings against your
+/// address and requires exact match. A mismatch means the label lies
+/// about the true committed amount (or the note is not yours) — crediting
+/// it would book phantom value (O-RANGE griefing class: consensus
+/// conserves true value exactly, so this only ever harms the
+/// recipient's books).
+///
+/// # Errors
+/// * [`WalletError::OpeningMismatch`] on any recomputation mismatch
+///   (including over-range amounts, which fail inside the recompute).
+pub fn verify_note_opening(
+    amount: u32,
+    rcv: &[Poly; M_COLS],
+    rhom: &[Poly; M_COLS],
+    pk: &Address,
+    cv: &sq_pq::commit::Commitment,
+    cm: &sq_pq::commit::Commitment,
+) -> Result<(), WalletError> {
+    let cv2 = commit_value(amount, rcv).map_err(|_| WalletError::OpeningMismatch)?;
+    let cm2 = commit_note(amount, pk, rhom).map_err(|_| WalletError::OpeningMismatch)?;
+    if cv2 != *cv || cm2 != *cm {
+        return Err(WalletError::OpeningMismatch);
+    }
+    Ok(())
 }
 
 /// Receive: generate a FRESH key/address pair for a new note. `seed` MUST
@@ -104,5 +139,38 @@ mod tests {
         assert_eq!(s1, sk);
         assert!(w.spend_key(i).is_err());
         assert!(w.address(99).is_err());
+    }
+}
+
+#[cfg(test)]
+mod opening_tests {
+    use super::{verify_note_opening, WalletError};
+    use crate::commitments::{commit_note, commit_value, sample_note_rand};
+    use crate::keys::{address_of, generate_key};
+
+    #[test]
+    fn receipt_verification_accepts_honest_and_refuses_lies() {
+        let sk = generate_key(&[5; 32]);
+        let pk = address_of(&sk).expect("addr");
+        let rcv = sample_note_rand(&[6; 32]);
+        let rhom = sample_note_rand(&[7; 32]);
+        let cv = commit_value(100, &rcv).expect("cv");
+        let cm = commit_note(100, &pk, &rhom).expect("cm");
+        verify_note_opening(100, &rcv, &rhom, &pk, &cv, &cm).expect("honest receipt");
+        // Wrong label, wrong randomness, foreign address: all refuse.
+        assert_eq!(
+            verify_note_opening(70, &rcv, &rhom, &pk, &cv, &cm),
+            Err(WalletError::OpeningMismatch)
+        );
+        let other = sample_note_rand(&[8; 32]);
+        assert_eq!(
+            verify_note_opening(100, &other, &rhom, &pk, &cv, &cm),
+            Err(WalletError::OpeningMismatch)
+        );
+        let pk2 = address_of(&generate_key(&[9; 32])).expect("addr");
+        assert_eq!(
+            verify_note_opening(100, &rcv, &rhom, &pk2, &cv, &cm),
+            Err(WalletError::OpeningMismatch)
+        );
     }
 }

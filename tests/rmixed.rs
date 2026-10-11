@@ -197,8 +197,10 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
 /// - the proof does NOT establish `0 ≤ a < 2^20`, only `|a| < 2^27` centered;
 /// - a custom prover (reimplementing the documented deterministic
 ///   blocks) can validate notes with true amounts up to ~2^27 under
-///   cosmetic labels — INFLATION once deployed (the chain overflow
-///   theorem `(nin+nout)·MAX_AMOUNT < q` is UNSATISFIED);
+///   cosmetic labels — but that mints nothing: norm-checked balance
+///   forces exact conservation (SIS gap `2^21`), so the residual is
+///   wallet mislabeling, not inflation (see O-RANGE conservation
+///   analysis in `0l0_chain/rmixed.md`);
 /// - honest APIs cannot mint (`check_relation` refuses `≥ 2^20` before
 ///   any bytes are emitted — pinned by
 ///   `sq-chain/tests/real_prover.rs::oversize_amount_refused`);

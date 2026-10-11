@@ -95,12 +95,15 @@ validation) is worked in
 | Mutation-tested | Cutover re-triage 6/6 killed · salt-shape blind spot found & fixed |
 
 > [!WARNING]
-> **O-RANGE (open soundness item, mainnet-blocker):** amount *range* is not
-> proven at verify time (`|a| < 2²⁷` centered — negatives included — not `0 ≤ a < 2²⁰`). Fenced by tripwire
-> test `mixed_zb_unconstrained_range_gap`; honest APIs refuse `≥ 2²⁰`;
-> full analysis in [`0l0_chain/rmixed.md`](0l0_chain/rmixed.md) and
-> [`docs/extraction.md`](docs/extraction.md) §7. Consensus is prototype
-> plumbing until it closes.
+> **O-RANGE (open property, consensus-contained):** amount *range* is not
+> proven at verify time (`|a| < 2²⁷` centered — not `0 ≤ a < 2²⁰`). Fenced by tripwire
+> tests + measured forgery exhibits; honest APIs refuse `≥ 2²⁰`. But
+> consensus does not need range: norm-checked balance forces exact
+> conservation (SIS gap `2²¹`), killing inflation — residual is wallet
+> mislabeling, met by receipt verification. Full analysis in
+> [`0l0_chain/rmixed.md`](0l0_chain/rmixed.md) and
+> [`docs/extraction.md`](docs/extraction.md) §7. Range-as-property stays
+> open until Stern-grade machinery lands (v2 scope).
 
 > [!IMPORTANT]
 > Prototype, not production: no external audit · ROM soundness `2⁻⁸⁵` by

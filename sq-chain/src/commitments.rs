@@ -172,9 +172,14 @@ pub fn commit_note(a: u32, pk: &Address, rhom: &[Poly; RAND_POLYS]) -> Result<Co
 
 /// Balance check: `A_v·Δrcv + fee·1 == Σcv_in − Σcv_out` over `R_q`.
 ///
-/// With key-free value commitments this is exact: success implies
-/// `Δa = fee` over the integers (overflow safety is consensus — amounts
-/// and fee are range-checked by the caller/validator before this runs).
+/// Soundness (not just exactness): `Δrcv` MUST be short —
+/// `‖Δrcv‖∞ ≤ nin + nout` — or the equation is vacuous (any amounts can
+/// be "balanced" by solving the underdetermined linear system for an
+/// unbounded `Δrcv`; finding a norm-bounded one is SIS). Honest openings
+/// are ternary sums, always within bound. With the norm check, balance
+/// implies exact integer conservation of true (signed) value up to SIS
+/// (estimator gap `2^21` at the 8+8 bound) — no overflow cap, no amount
+/// bounds needed. See `0l0_chain/rmixed.md` (conservation analysis).
 #[must_use]
 pub fn balance_check(
     cvs_in: &[Commitment],
@@ -184,6 +189,22 @@ pub fn balance_check(
 ) -> bool {
     if fee > MAX_FEE {
         return false;
+    }
+    let bound: usize = cvs_in.len() + cvs_out.len();
+    for poly in delta_rcv {
+        for c in poly {
+            // Reduced first: total over all u32 inputs (consistent with
+            // the mod-Q equation below — no underflow, no panic path).
+            let r: u32 = *c % Q;
+            let v: usize = if r > Q / 2 {
+                (Q - r) as usize
+            } else {
+                r as usize
+            };
+            if v > bound {
+                return false;
+            }
+        }
     }
     let mut lhs: Commitment = commit(&value_matrix(), delta_rcv);
     for poly in &mut lhs {
@@ -215,22 +236,12 @@ mod tests {
     use sq_pq::params::M_COLS;
     use sq_pq::ring::{Poly, NCOEFFS};
 
+    // Ternary test randomness (norm-checked balance requires short
+    // openings — wide randomness no longer validates, by design).
     fn test_rand(tag: u8) -> [Poly; M_COLS] {
-        let mut stream: [u8; 512] = [0; 512];
-        sq_pq::hash::xof_into(&[tag; 32], 0x6D, &mut stream).expect("stream");
-        let s: i64 = 13000;
-        let mut out: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
-        for poly in &mut out {
-            for (k, c) in poly.iter_mut().enumerate() {
-                let v: i64 = i64::from(stream[(k * 4) % 512]) % (2 * s + 1) - s;
-                *c = if v < 0 {
-                    sq_pq::params::Q - u32::try_from(-v).expect("bounded")
-                } else {
-                    u32::try_from(v).expect("bounded")
-                };
-            }
-        }
-        out
+        let mut seed: [u8; 32] = [tag; 32];
+        seed[31] = tag ^ 0x5A;
+        super::sample_note_rand(&seed)
     }
 
     #[test]

@@ -107,10 +107,11 @@ shapes (design locked in `rmixed.md`; estimator legs rerun for each):
   polys). Input proofs bind `pk` through the link equation + `ypk`
   transcript; output proofs bind the recipient through the link
   equation + `yrc` transcript (v5).
-- Range is OPEN (O-RANGE, see `rmixed.md`): proofs establish an amount
-  element bounded `≲ 2^26`, NOT `0 ≤ a < MAX_AMOUNT`. The §5 ownership /
-  integrity / balance arguments all assume true amounts in range — that
-  assumption is currently unwitnessed, so the overflow theorem
-  (`n·MAX_AMOUNT < q`) is UNSATISFIED and consensus is NOT deployable.
-  Honest provers cannot mint (pre-proof refusal); only custom provers
-  exploit the gap. Fenced by `rmixed::mixed_zb_unconstrained_range_gap`.
+- Range is OPEN as a property (O-RANGE, see `rmixed.md`): proofs establish
+  an amount element bounded `|a| < 2^27` centered, NOT `0 ≤ a < MAX_AMOUNT`.
+  Consensus does NOT need it: norm-checked balance (`‖Δrcv‖∞ ≤ nin+nout`)
+  forces exact integer conservation of true signed value up to SIS
+  (gap `2^21`), so inflation via over-range, negative, or overflow vectors
+  is dead — mislabeling degrades to wallet griefing, met by
+  `verify_note_opening`. Honest provers cannot mint (pre-proof refusal).
+  Fenced by `rmixed::mixed_zb_unconstrained_range_gap` + forge gate.

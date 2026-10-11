@@ -1,5 +1,22 @@
 # Changelog (`0l0`)
 
+## Unreleased — balance soundness: norm-checked Δrcv closes inflation (no wire change)
+
+- Production-critical fix: the balance equation with unbounded public
+  `Δrcv` was vacuous (any amounts balance via linear algebra — exhibited:
+  solved-Δ 70+60-from-100 validates pre-fix). `balance_check` now enforces
+  `‖Δrcv‖∞ ≤ nin+nout` (honest ternary sums always pass); forging a
+  non-conserving short `Δrcv` is SIS (estimator gap `2^21`, unique-regime).
+  Every validating transaction now EXACTLY conserves true signed value —
+  no overflow cap, no amount bounds, no count/fee changes: over-range,
+  negative-input, and exact-`q` overflow inflation all dead up to SIS.
+  O-RANGE reclassified: property still open (tripwires + forge gates
+  intact), consensus consequence closed; residual is wallet mislabeling,
+  met by new `wallet::verify_note_opening` (recompute-before-credit).
+- Test randomness goes ternary chain-wide (norm-checked balance rejects
+  wide openings by design); solved-Δ inflation exhibit
+  (`solved_delta_inflation_rejects`: equation holds, norm check kills).
+
 ## Unreleased — streaming BLAKE3 (consensus DoS fix, no wire change)
 
 - Production bug, found by audit (not by tests): `hash()` panicked past

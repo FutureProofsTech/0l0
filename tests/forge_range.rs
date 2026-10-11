@@ -7,8 +7,9 @@
 //! amount 1,100,000 (above `MAX_AMOUNT = 2^20`) by running the exact
 //! prover pipeline while bypassing the relation asserts honest code
 //! enforces. This test feeds those bytes to the REAL Rust verifier and
-//! asserts acceptance — the inflation hole, measured end-to-end, not
-//! hypothesized.
+//! asserts acceptance — the range hole, measured end-to-end, not
+//! hypothesized. (Consequence contained: norm-checked balance forces
+//! exact conservation, so forged notes cannot mint — see O-RANGE.)
 //!
 //! TRIPWIRE: this test MUST keep passing while O-RANGE is open. If it
 //! ever fails, range may be closing: confirm a real verifier-side range

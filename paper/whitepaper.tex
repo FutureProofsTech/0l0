@@ -178,9 +178,12 @@ binary-ness, $R_{\mathrm{mixed}}$ bit/consistency/range) are
 extractor-\emph{checked}, not soundness-anchored: acceptance does not entail
 them. In particular amount \emph{range} is open (O-RANGE): proofs establish
 an amount element with $|a| < 2^{27}$ centered (negatives included), not $0 \le a < 2^{20}$ —
-exhibited by surviving $z_b$ flips (tripwire test). Honest APIs cannot mint
-(pre-proof refusal); consensus is prototype plumbing, not deployable,
-until O-RANGE closes. Full analysis: \texttt{docs/extraction.md} \S7.
+exhibited by surviving $z_b$ flips (tripwire test) and two measured forgeries accepted by the
+real verifier. Honest APIs cannot mint (pre-proof refusal). Consensus does not need range:
+norm-checked balance ($\lVert\Delta\rVert_\infty \le n_{in}+n_{out}$) forces exact integer
+conservation up to SIS (gap $2^{21}$) — inflation via over-range, negative, or overflow vectors
+is dead; residual is wallet mislabeling (receipt verification). Full analysis:
+\texttt{docs/extraction.md} \S7 and \texttt{0l0\_chain/rmixed.md} (O-RANGE).
 \end{remark}
 
 \begin{theorem}[Zero knowledge, quantified]

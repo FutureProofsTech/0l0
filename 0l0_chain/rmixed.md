@@ -146,8 +146,28 @@ Transcript/label binding cannot fix this without equation-use (vacuous);
 a sound range needs Stern-grade binary machinery whose NWC-challenge
 adaptation is novel protocol design — sketched and rejected for v1
 (the scalar-challenge quadratic identity is vacuous without
-cross-binding; Stern-ternary needs ~200 rounds). Until O-RANGE closes,
-the consensus overflow theorem is UNSATISFIED and `sq-chain` consensus
+cross-binding; Stern-ternary needs ~200 rounds).
+
+### Conservation closes consensus WITHOUT range (shipped)
+
+The old balance argument was vacuous: `A·Δrcv + fee = Σcv − Σcv'` with
+unbounded public `Δrcv` is satisfied for ANY amounts by linear algebra
+(T1 exhibit: `solved_delta_inflation_rejects` — equation holds, mint
+passes). The fix is one norm check (`‖Δrcv‖∞ ≤ nin+nout` in
+`balance_check`): honest openings are ternary sums, always within
+bound; finding a SHORT `Δrcv` for a non-conserving target is SIS
+(estimator gap `2^21` at the 8+8 bound, unique-regime). With it, every
+validating transaction EXACTLY conserves true signed value (minus fee)
+— no overflow cap, no amount bounds, no count or fee changes needed:
+forgery needs a norm-`≤ 16` preimage of a public target under a NUMS
+matrix, independent of witness sizes or conditioning. Inflation
+(over-range AND negative-input vectors, including the exact `q`
+overflow above) is dead up to SIS. Residual: cosmetic mislabeling
+(amounts on receipts vs in commitments) — pure wallet griefing, met by
+`wallet::verify_note_opening` (recompute-before-credit). O-RANGE stays
+OPEN as a property (tripwires intact) but is NO LONGER a consensus
+soundness item. Until O-RANGE closes,
+`sq-chain` consensus
 is prototype plumbing, NOT deployable. Measured forgery: `tools/forge_range.py` crafts VALID input proofs
 for amount 1,100,000 (above `MAX_AMOUNT`) and for `ab = [q-100]`
 (centered −100) by running the exact prover pipeline minus the relation

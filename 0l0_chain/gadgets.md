@@ -44,14 +44,19 @@ consensus on the strength of this section.
 - `cv = A_v·rcv + a·1` (key-free). Opening knowledge + range on `a` is one
   `R_bin`-shaped proof per note (witness block `b` binary via the equation
   above, randomness block bounded — see `R_mixed`).
-- Balance: prover publishes `Δrcv = Σ rcv_in − Σ rcv_out`; verifiers check
-  `A_v·Δrcv = Σ cv_in − Σ cv_out`. Then `Δa·1 = 0` in `R_q`, and with
-  `|Δa| ≤ (nin+nout)·MAX_AMOUNT = 16·2^20 = 2^24 ≪ q`, `Δa = 0` over the
-  integers. Revealing `Δrcv` leaks nothing (fresh uniform randomness,
-  amount-independent). Cost: one ring-vector check, no proof bytes beyond
-  `Δrcv` itself.
-- Overflow safety is a CONSENSUS theorem, not cryptography: it holds iff
-  `(nin+nout)·MAX_AMOUNT < q` — enforced by `consensus.md` constants.
+- Balance: prover publishes `Δrcv` with `‖Δrcv‖∞ ≤ nin+nout`
+  (norm-checked); verifiers check `A_v·Δrcv = Σ cv_in − Σ cv_out`. The
+  norm check is load-bearing, not cosmetic: without it the equation is
+  vacuous (any amounts balance via linear algebra — exhibited by
+  `solved_delta_inflation_rejects`). With it, forging a non-conserving
+  `Δrcv` is SIS (estimator gap `2^21`), and every validating transaction
+  EXACTLY conserves true signed value — no overflow cap, no amount
+  bounds, no count changes needed. Revealing `Δrcv` leaks nothing (fresh
+  uniform randomness, amount-independent). Cost: one ring-vector check
+  plus the norm scan, no proof bytes beyond `Δrcv` itself.
+- Overflow safety is a CONSENSUS theorem, not cryptography: exact
+  conservation holds for all validating transfers (norm-checked balance
+  up to SIS) — enforced in code, not by constants.
 
 ## Note integrity (amount↔address linkage)
 
