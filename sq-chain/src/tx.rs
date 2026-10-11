@@ -444,11 +444,17 @@ pub fn deserialize_body(raw: &[u8]) -> SqResult<TransferTx> {
 /// Parse [`serialize_proofs`] output into per-note proof byte vectors
 /// (positional: inputs then outputs).
 ///
+/// Proof lengths are EXACT (`M_IN_BYTES` in / `M_OUT_BYTES` out) — not a
+/// generous cap. A 1 MB-style cap would let an attacker force ~16 MB
+/// allocations per tx before verification rejects (memory-exhaustion attack); exact
+/// lengths bound allocation to ~134 KB worst case and fail closed on any
+/// version skew (upgrades coordinate wire versions by design).
+///
 /// # Errors
 /// * [`SqError::MalformedEncoding`] on truncation, trailing bytes, or any
-///   proof over the 1 MB cap.
+///   proof whose length is not exactly the frozen wire size.
 pub fn deserialize_proofs(raw: &[u8], nin: usize, nout: usize) -> SqResult<ProofBundle> {
-    const CAP: usize = 1 << 20;
+    use sq_pq::mixed::{M_IN_BYTES, M_OUT_BYTES};
     let mut pos: usize = 0;
     let ni: u32 = get_u32(raw, &mut pos)?;
     if ni as usize != nin {
@@ -457,7 +463,7 @@ pub fn deserialize_proofs(raw: &[u8], nin: usize, nout: usize) -> SqResult<Proof
     let mut pi: Vec<Vec<u8>> = Vec::with_capacity(nin);
     for _ in 0..nin {
         let len: usize = get_u32(raw, &mut pos)? as usize;
-        if len > CAP || pos + len > raw.len() {
+        if len != M_IN_BYTES || pos + len > raw.len() {
             return Err(SqError::MalformedEncoding);
         }
         pi.push(raw[pos..pos + len].to_vec());
@@ -470,7 +476,7 @@ pub fn deserialize_proofs(raw: &[u8], nin: usize, nout: usize) -> SqResult<Proof
     let mut po: Vec<Vec<u8>> = Vec::with_capacity(nout);
     for _ in 0..nout {
         let len: usize = get_u32(raw, &mut pos)? as usize;
-        if len > CAP || pos + len > raw.len() {
+        if len != M_OUT_BYTES || pos + len > raw.len() {
             return Err(SqError::MalformedEncoding);
         }
         po.push(raw[pos..pos + len].to_vec());
@@ -483,23 +489,24 @@ pub fn deserialize_proofs(raw: &[u8], nin: usize, nout: usize) -> SqResult<Proof
 }
 
 /// Serialize the opaque proofs: `nin ‖ len+bytes… ‖ nout ‖ len+bytes…`
-/// (length caps fail closed at 1 MB per proof — far above any envelope).
+/// (lengths are exact wire sizes — mirrors [`deserialize_proofs`]).
 ///
 /// # Panics
-/// Panics on absurd lengths (same bound as [`serialize_body`]).
+/// Panics on any proof whose length is not exactly the frozen wire size
+/// (local bug catcher: our own provers only emit exact sizes).
 #[must_use]
 pub fn serialize_proofs(tx: &TransferTx) -> Vec<u8> {
-    const CAP: usize = 1 << 20;
+    use sq_pq::mixed::{M_IN_BYTES, M_OUT_BYTES};
     let mut v: Vec<u8> = Vec::new();
     put_u32(&mut v, len_u32(tx.inputs.len()));
     for inp in &tx.inputs {
-        assert!(inp.proof.len() <= CAP);
+        assert_eq!(inp.proof.len(), M_IN_BYTES);
         put_u32(&mut v, len_u32(inp.proof.len()));
         v.extend_from_slice(&inp.proof);
     }
     put_u32(&mut v, len_u32(tx.outputs.len()));
     for out in &tx.outputs {
-        assert!(out.proof.len() <= CAP);
+        assert_eq!(out.proof.len(), M_OUT_BYTES);
         put_u32(&mut v, len_u32(out.proof.len()));
         v.extend_from_slice(&out.proof);
     }
@@ -545,14 +552,14 @@ mod tests {
                 siblings: [[4; 32]; 32],
                 is_left: [true; 32],
             },
-            proof: vec![7; 16],
+            proof: vec![7; sq_pq::mixed::M_IN_BYTES],
         };
         let out: TxOutput = TxOutput {
             cv: [[5; 64]; 9],
             cm: [[6; 64]; 9],
             recipient: crate::keys::Address([[7; 64]; 3]),
             amount: 6,
-            proof: vec![8; 16],
+            proof: vec![8; sq_pq::mixed::M_OUT_BYTES],
         };
         let tx: TransferTx = TransferTx {
             cid: [1; 32],
@@ -571,13 +578,23 @@ mod tests {
         let mut bad: Vec<u8> = body;
         bad[78] = 9; // nin field → 9 > MAX_IN
         assert!(deserialize_body(&bad).is_err());
-        // Proofs codec roundtrip + framing.
+        // Proofs codec roundtrip + framing (exact wire sizes).
         let proofs: Vec<u8> = serialize_proofs(&tx);
         let (pi, po): (Vec<Vec<u8>>, Vec<Vec<u8>>) =
             deserialize_proofs(&proofs, 1, 1).expect("proofs roundtrip");
-        assert_eq!(pi, vec![vec![7; 16]]);
-        assert_eq!(po, vec![vec![8; 16]]);
+        assert_eq!(pi, vec![vec![7; sq_pq::mixed::M_IN_BYTES]]);
+        assert_eq!(po, vec![vec![8; sq_pq::mixed::M_OUT_BYTES]]);
         assert!(deserialize_proofs(&proofs, 2, 1).is_err());
         assert!(deserialize_proofs(&proofs[..proofs.len() - 1], 1, 1).is_err());
+        // Memory-DoS pin: a 1 MB length prefix fails WITHOUT allocating.
+        let mut huge: Vec<u8> = 1u32.to_le_bytes().to_vec();
+        huge.extend_from_slice(&((1 << 20) as u32).to_le_bytes());
+        assert!(deserialize_proofs(&huge, 1, 0).is_err());
+        // Wrong-size (but small) proof fails too.
+        let mut short: Vec<u8> = 1u32.to_le_bytes().to_vec();
+        short.extend_from_slice(&16u32.to_le_bytes());
+        short.extend_from_slice(&[9u8; 16]);
+        short.extend_from_slice(&0u32.to_le_bytes());
+        assert!(deserialize_proofs(&short, 1, 0).is_err());
     }
 }

@@ -1,5 +1,13 @@
 # Changelog (`0l0`)
 
+## Unreleased — codec memory-DoS closed (exact proof lengths)
+
+- `deserialize_proofs` capped proofs at 1 MB each: ~16 MB allocations per
+  attacking tx before verification rejects. Lengths are now EXACT
+  (`M_IN_BYTES`/`M_OUT_BYTES` — fail-closed on version skew, ~134 KB worst
+  case); `serialize_proofs` asserts exact sizes (local bug catcher).
+  Pinned by oversize-prefix and wrong-size rejection tests.
+
 ## Unreleased — balance soundness: norm-checked Δrcv closes inflation (no wire change)
 
 - Production-critical fix: the balance equation with unbounded public
