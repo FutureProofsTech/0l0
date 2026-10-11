@@ -340,6 +340,15 @@ fn real_negatives_reject_with_right_errors() {
     MixedVerifier
         .verify_output(&good_o, &o0.proof, &ctx0)
         .expect("good output verifies");
+    // Tampered value commitment fails at balance (cheap, before proofs):
+    // flipping cv bytes breaks the balance equation while the (now
+    // ctx-mismatched) proofs would fail later — order pinned here.
+    let mut tcv: TransferTx = tx.clone();
+    tcv.inputs[0].cv[0][0] ^= 1;
+    assert_eq!(
+        validate(&tcv, &ledger, &MixedVerifier),
+        Err(ValidationError::Imbalance)
+    );
     // Truncated proof bytes fail closed.
     let mut t4: TransferTx = tx.clone();
     t4.inputs[0].proof.truncate(100);
@@ -420,6 +429,46 @@ fn validate_accepts_over_file_ledger() {
         .expect("fund leaf");
     validate(&tx, &ledger, &MixedVerifier).expect("validates over file ledger");
     std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+/// Cross-note confusion refuses before any proof exists: `cv` opens 100
+/// while `cm` opens 70. The statement-consistency pre-check catches it
+/// (`StatementMismatch` — recomputing `cm` from the stated amount
+/// disagrees); behind it stands the relation check (the shared amount
+/// element `z_a` must satisfy BOTH the `cv` and `cm` equations, so no
+/// single witness exists). Custom-prover forgery past both needs an SIS
+/// break (bounded preimage after subtracting the equations), not just
+/// fresh bytes.
+#[test]
+fn mismatched_commitments_refuse() {
+    let mut wallet: Wallet = Wallet::new();
+    let alice_idx: usize = wallet.receive(&[0xA1; 32]);
+    let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
+    let alice_addr: Address = address_of(&alice_key).expect("addr");
+    let rcv = sample_note_rand(&[11; 32]);
+    let rhom = sample_note_rand(&[12; 32]);
+    let cv = commit_value(100, &rcv).expect("cv");
+    let cm = commit_note(70, &alice_addr, &rhom).expect("cm");
+    let stmt: InputStatement = InputStatement {
+        cv,
+        cm,
+        pk: alice_addr,
+        nullifier: nullifier(&alice_key).expect("serial"),
+        amount: 100,
+    };
+    assert_eq!(
+        MixedProver.prove_input(
+            &stmt,
+            &alice_key,
+            &InputRandomness {
+                rcv,
+                bits: decompose_amount(100).expect("bits"),
+                rhom,
+            },
+            b"ctx",
+        ),
+        Err(RealError::StatementMismatch)
+    );
 }
 
 #[test]

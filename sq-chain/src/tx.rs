@@ -6,8 +6,10 @@
 //! [`TransferTx`] carries everything validators need: public notes,
 //! nullifiers, Merkle paths, the fee, `Δrcv`, opaque proofs, and the chain
 //! context. [`validate`] runs the nine validity conditions of
-//! `0l0_chain/relation.md` §5 in ledger order (shape → membership →
-//! freshness → proofs → balance), failing closed on the first violation.
+//! `0l0_chain/relation.md` §5 in cheap-first order: shape, membership,
+//! freshness, balance, then proofs (every check before proofs costs
+//! microseconds, proofs cost milliseconds), failing closed on the first
+//! violation.
 //! Proof semantics come from [`crate::proof::TransferVerifier`]; all other
 //! checks are implemented HERE and fully tested.
 
@@ -233,7 +235,14 @@ where
             return Err(ValidationError::DoubleSpend);
         }
     }
-    // 5. Proofs under ctx = cid ‖ proto ‖ htx(public inputs).
+    // 5. Balance (cheap: rejects imbalanced spam in microseconds
+    // before any millisecond proof runs). A_v·Δrcv + fee·1 == Σcv_in − Σcv_out.
+    let cvs_in: Vec<Commitment> = tx.inputs.iter().map(|i| i.cv).collect();
+    let cvs_out: Vec<Commitment> = tx.outputs.iter().map(|o| o.cv).collect();
+    if !balance_check(&cvs_in, &cvs_out, tx.fee, &tx.delta_rcv) {
+        return Err(ValidationError::Imbalance);
+    }
+    // 6. Proofs under ctx = cid ‖ proto ‖ htx(public inputs).
     let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(tx));
     let ctx: Vec<u8> = build_ctx(&tx.cid, &htx);
     for inp in &tx.inputs {
@@ -258,12 +267,6 @@ where
         verifier
             .verify_output(&stmt, &out.proof, &ctx)
             .map_err(|_| ValidationError::BadOutputProof)?;
-    }
-    // 6. Balance: A_v·Δrcv + fee·1 == Σcv_in − Σcv_out.
-    let cvs_in: Vec<Commitment> = tx.inputs.iter().map(|i| i.cv).collect();
-    let cvs_out: Vec<Commitment> = tx.outputs.iter().map(|o| o.cv).collect();
-    if !balance_check(&cvs_in, &cvs_out, tx.fee, &tx.delta_rcv) {
-        return Err(ValidationError::Imbalance);
     }
     Ok(())
 }

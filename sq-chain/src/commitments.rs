@@ -170,6 +170,30 @@ pub fn commit_note(a: u32, pk: &Address, rhom: &[Poly; RAND_POLYS]) -> Result<Co
     Ok(cm)
 }
 
+/// Norm gate for balance randomness: every coefficient of `delta_rcv`
+/// must satisfy `|centered| ≤ nin + nout` (honest openings are ternary
+/// sums, always within bound). Testable separately so both sides of the
+/// boundary stay pinned (below).
+pub(crate) fn delta_within_bound(delta_rcv: &[Poly; RAND_POLYS], nin: usize, nout: usize) -> bool {
+    let bound: usize = nin + nout;
+    for poly in delta_rcv {
+        for c in poly {
+            // Reduced first: total over all u32 inputs (consistent with
+            // the mod-Q equation below — no underflow, no panic path).
+            let r: u32 = *c % Q;
+            let v: usize = if r > Q / 2 {
+                (Q - r) as usize
+            } else {
+                r as usize
+            };
+            if v > bound {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Balance check: `A_v·Δrcv + fee·1 == Σcv_in − Σcv_out` over `R_q`.
 ///
 /// Soundness (not just exactness): `Δrcv` MUST be short —
@@ -190,21 +214,8 @@ pub fn balance_check(
     if fee > MAX_FEE {
         return false;
     }
-    let bound: usize = cvs_in.len() + cvs_out.len();
-    for poly in delta_rcv {
-        for c in poly {
-            // Reduced first: total over all u32 inputs (consistent with
-            // the mod-Q equation below — no underflow, no panic path).
-            let r: u32 = *c % Q;
-            let v: usize = if r > Q / 2 {
-                (Q - r) as usize
-            } else {
-                r as usize
-            };
-            if v > bound {
-                return false;
-            }
-        }
+    if !delta_within_bound(delta_rcv, cvs_in.len(), cvs_out.len()) {
+        return false;
     }
     let mut lhs: Commitment = commit(&value_matrix(), delta_rcv);
     for poly in &mut lhs {
@@ -311,5 +322,35 @@ mod tests {
         assert!(balance_check(&[c1, c2], &[c3, c4], 5, &d));
         assert!(!balance_check(&[c1, c2], &[c3, c4], 6, &d));
         assert!(!balance_check(&[c1, c2], &[c3], 5, &d));
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    use super::delta_within_bound;
+    use sq_pq::params::Q;
+    use sq_pq::ring::{Poly, NCOEFFS};
+
+    const NP: usize = super::RAND_POLYS;
+
+    #[test]
+    fn bound_edges_both_sides() {
+        // Exact bound passes (honest max-alignment), bound+1 fails.
+        let mut edge: [Poly; NP] = [[0; NCOEFFS]; NP];
+        edge[0][0] = 3;
+        edge[1][0] = Q - 2;
+        assert!(delta_within_bound(&edge, 1, 2));
+        edge[2][0] = 4;
+        assert!(!delta_within_bound(&edge, 1, 2));
+        // Unreduced representatives reduce first (q-1 counts as 1).
+        let mut unred: [Poly; NP] = [[0; NCOEFFS]; NP];
+        unred[0][0] = Q - 1;
+        assert!(delta_within_bound(&unred, 0, 1));
+        // Empty fan-in: only exact zeros pass.
+        let zeros: [Poly; NP] = [[0; NCOEFFS]; NP];
+        assert!(delta_within_bound(&zeros, 0, 0));
+        let mut one: [Poly; NP] = [[0; NCOEFFS]; NP];
+        one[0][0] = 1;
+        assert!(!delta_within_bound(&one, 0, 0));
     }
 }

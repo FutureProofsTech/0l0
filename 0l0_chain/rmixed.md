@@ -122,7 +122,7 @@ extractor on HONEST transcripts (completeness). It is NOT a soundness
 argument for the non-linear properties — see `docs/extraction.md` §7.
 QROM/rewinding status: same as R* (quantified in the QROM analysis doc).
 
-## O-RANGE — amount range unproven (OPEN, mainnet-blocker)
+## O-RANGE — amount range unproven as a property (contained at consensus)
 
 `R_mixed` as built proves linear equations + shortness: every validated
 note opens to an amount ELEMENT with `|a*| < 2^27` centered. Why exact:
@@ -167,8 +167,9 @@ overflow above) is dead up to SIS. Residual: cosmetic mislabeling
 `wallet::verify_note_opening` (recompute-before-credit). O-RANGE stays
 OPEN as a property (tripwires intact) but is NO LONGER a consensus
 soundness item. Until O-RANGE closes,
-`sq-chain` consensus
-is prototype plumbing, NOT deployable. Measured forgery: `tools/forge_range.py` crafts VALID input proofs
+`sq-chain` consensus is contained (norm-checked balance forces exact
+conservation up to SIS — inflation dead; residual is wallet
+mislabeling). Measured forgery: `tools/forge_range.py` crafts VALID input proofs
 for amount 1,100,000 (above `MAX_AMOUNT`) and for `ab = [q-100]`
 (centered −100) by running the exact prover pipeline minus the relation
 asserts; `tests/forge_range.rs` feeds both to the real Rust verifier and

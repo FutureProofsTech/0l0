@@ -24,6 +24,10 @@
 - Test randomness goes ternary chain-wide (norm-checked balance rejects
   wide openings by design); solved-Δ inflation exhibit
   (`solved_delta_inflation_rejects`: equation holds, norm check kills).
+- Validation reordered cheap-first (balance before proofs: imbalanced
+  spam dies in microseconds, not milliseconds — all rejection verdicts
+  unchanged, pinned by a new cv-tamper → `Imbalance` test).
+- Norm-bound edges pinned both sides (`delta_within_bound` unit tests).
 
 ## Unreleased — streaming BLAKE3 (consensus DoS fix, no wire change)
 
@@ -121,8 +125,7 @@ Papers annotated as superseded snapshots.
   (`tools/forge_range.py` accepted by the real verifier,
   `tests/forge_range.rs` tripwire), exact ceiling `|a| < 2^27` centered,
   `docs/extraction.md` §7,
-  `rmixed.md` O-RANGE section, `relation.md` §7 (consensus overflow
-  theorem UNSATISFIED — prototype plumbing, NOT deployable).
+  `rmixed.md` O-RANGE section, `relation.md` §7.
 
 ## 0.5.1 — Phase 2 implementation hardening (no wire/API change)
 

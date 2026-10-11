@@ -106,6 +106,6 @@ A bound label or transcript absorb WITHOUT equation-use cannot fix this
 consumes it). A sound range needs Stern-grade binary machinery
 (scalar-challenge quadratic cross-check), which does not adapt to NWC
 challenges without novel protocol design — out of v1 scope, tracked as
-O-RANGE in `0l0_chain/rmixed.md`. The chain overflow theorem
-(`(nin+nout)·MAX_AMOUNT < q`) is therefore UNSATISFIED: prototype
-plumbing is complete and correct, consensus is NOT deployable.
+O-RANGE in `0l0_chain/rmixed.md`. The chain overflow theorem holds via
+norm-checked balance (exact integer conservation up to SIS) — no amount
+bounds needed; prototype plumbing is complete and correct.
