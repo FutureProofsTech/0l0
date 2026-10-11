@@ -170,7 +170,20 @@ fuzz/       libFuzzer targets (corpus kept)
 docs/       spec · extraction · threat model · params · lattice margin ·
             QROM · audits · mutation log · results
 paper/      whitepaper + yellowpaper (PDFs with LaTeX sources)
+ROADMAP.md / FUTURE_ROADMAP.md — L1 program + post-L1 frontier, gated
 ```
+
+## Roadmap
+
+- **To L1 mainnet:** [`ROADMAP.md`](ROADMAP.md) — phases A–I
+  (consensus, node, wallet, pruning P3, crypto verdicts, testnet,
+  audits, economics, launch gates). Nothing ships without its gate.
+- **Beyond L1:** [`FUTURE_ROADMAP.md`](FUTURE_ROADMAP.md) — money
+  first (mobile wallet, stable asset, payments), rails second
+  (channels, validium kit, recursion bet), programmable privacy
+  third (covenants, credentials, dark-pool DEX), platform always
+  (SDKs, grants, infra), research with kill dates. Sequenced on
+  purpose: each horizon funds the next.
 
 ## Contributing
 
