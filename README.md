@@ -42,7 +42,7 @@ flowchart LR
         TX["transactions + wallet"]
     end
     RMIX -->|"proves"| TX
-    TX --> VALIDATE["validate: shape → membership → freshness → balance → proofs"]
+    TX --> VALIDATE["validate: shape → membership → lookup → freshness → balance → proofs"]
     VALIDATE --> LEDGER[("ledger")]
 ```
 
@@ -52,11 +52,11 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 
 | Relation | Proof size | Prove | Verify |
 |---|---|---|---|
-| `R*` (v4) | **3,545 B** | 282 µs p50 | 143 µs |
-| `R_bin` (v4) | **3,545 B** | same machinery | same machinery |
-| `R_mixed` input (v6) | **9,401 B** | ~2.8 ms | 532 µs |
-| `R_mixed` output (v6) | **7,385 B** | ~0.57 ms | 418 µs |
-| 2-in-2-out transfer | **≈ 33.6 KB proofs (≈ 51 KB wire)** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
+| `R*` (v7) | **1,273 B** | 282 µs p50 | 121 µs |
+| `R_bin` (v7) | **1,273 B** | same machinery | same machinery |
+| `R_mixed` input (v7) | **3,385 B** | ~2.7 ms | 512 µs |
+| `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | 365 µs |
+| 2-in-2-out transfer | **≈ 12.5 KB proofs (≈ 29.5 KB wire)** | ~15–20 ms wallet-side | **≈ 1.8 ms** (~550 TPS/core) |
 
 > [!NOTE]
 > Every figure above is measured, with the exhibit named in
@@ -85,15 +85,15 @@ validation) is worked in
 | Claim | Exhibit |
 |---|---|
 | Completeness | Roundtrips + 200-salt census bands |
-| Linear soundness (`2⁻⁸⁵` ROM) | 30,856-bitflip exhaustive sweep · 74,248-mutant mixed sweep · 20k-trial grinding game (0 accepts) |
+| Linear soundness (`2⁻⁸⁵` ROM) | 10,184-bitflip exhaustive sweep · 26,120-mutant mixed-in + 21,768 mixed-out sweeps · 20k-trial grinding game (0 accepts, v7 fixed-point barrier) |
 | Extraction | Tiny-model extractors 488/488, zero grinds |
-| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2 full vectors + 13/13 · 6/6 · 7/7 mutant agreement) |
+| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2 full vectors + 13/13 · 8/8 · 10/10 mutant agreement) |
 | Formal bounds | Kani 11/11 harnesses VERIFIED, incl. 2 compositional `i128`-accumulator proofs + 3 mixed amount-bound harnesses (`docs/formal-bounds.md`) |
 | Hash correctness | Official BLAKE3 KATs + XOF vectors, cross-checked vs `b3sum` |
 | Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
-| Memory safety | Miri full-lib 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2540 s) · libFuzzer 9.3M + 91M/86k mixed + 79M/236M tx + 25.8k roundtrip, 0 crashes (corpus kept) |
+| Memory safety | Miri full-lib 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2541 s, v7 re-run) · libFuzzer 12.4M parse + 132M mixed-parse on v7 codec + 75M tx-deserialize, 0 crashes (corpora kept) |
 | Side channels | Branchless core (asm-verified) · Welch + dudect harness |
-| Mutation-tested | Cutover re-triage rounds 1–3: 16/16 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) |
+| Mutation-tested | Cutover re-triage rounds 1–4: 25/25 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) · v7 digest/recompute/schedule mutants executed live (round 4) |
 
 > [!WARNING]
 > **O-RANGE (open property, consensus-contained):** amount *range* is not
@@ -117,7 +117,7 @@ validation) is worked in
 
 ```sh
 cargo test                          # 130/130
-(cd sq-chain && cargo test)         # 29/29, real proofs + file ledger included
+(cd sq-chain && cargo test)         # 33/33, real proofs + file ledger included
 cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 ```

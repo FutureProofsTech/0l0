@@ -106,8 +106,8 @@ def main():
             t1n = matvec_small(An, masks["sk"])
             keys = ("b", "a", "sk", "rv", "rm")
             u = sum(model.inner([r], [r]) for k in keys for r in masks[k]) % Q
-            t1list = [(b"t1cv", flat_polys(t1cv)), (b"t1cm", flat_polys(t1cm)),
-                      (b"t1pk", flat_polys(t1pk)), (b"t1n", flat_polys(t1n))]
+            t1list = [(b"t1cv", blake3(flat_polys(t1cv))), (b"t1cm", blake3(flat_polys(t1cm))),
+                      (b"t1pk", blake3(flat_polys(t1pk))), (b"t1n", blake3(flat_polys(t1n)))]
             c = expand_chal(mixed_challenge(pubs, salt, 0, t1list, u, None, True))
             z, ok = {}, True
             for key in wb:
@@ -122,18 +122,18 @@ def main():
             if not ok:
                 continue
             body = bytearray(M_IN_BYTES - 1)
-            body[0:2304] = bytes(flat_polys(t1cv))
-            body[2304:4608] = bytes(flat_polys(t1cm))
-            body[4608:5376] = bytes(flat_polys(t1pk))
-            body[5376:6144] = bytes(flat_polys(t1n))
+            body[0:32] = blake3(flat_polys(t1cv))
+            body[32:64] = blake3(flat_polys(t1cm))
+            body[64:96] = blake3(flat_polys(t1pk))
+            body[96:128] = blake3(flat_polys(t1n))
             order = [z["b"], z["sk"], z["rv"], z["rm"]]
             packed = pack_mixed(order, M_RESP, 16384, 16384 - M_RESP,
                                 16384 + M_RESP, 15, 3000)
-            body[6144:9144] = packed
+            body[128:3128] = packed
             packed_a = pack_mixed([z["a"]], M_RESP_A, 1 << 26,
                                   (1 << 26) - M_RESP_A, (1 << 26) + M_RESP_A,
                                   27, 216)
-            body[9144:9360] = packed_a
+            body[3128:3344] = packed_a
             body[M_PACK_IN:M_PACK_IN + 4] = struct.pack("<I", u)
             body[M_PACK_IN + 4:M_PACK_IN + 8] = struct.pack("<I", 0)
             body[M_PACK_IN + 8:M_PACK_IN + 40] = salt

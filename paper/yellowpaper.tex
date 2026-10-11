@@ -74,17 +74,19 @@ $c - q$ if $c > q/2$ else $c$.
 \toprule
 Object & Bytes & Layout \\
 \midrule
-\texttt{t1} round commitment & $2304$ & $9$ polys $\times$ LE32 coeffs \\
+\texttt{digest} round commitment & $32$ & $H(t_1)$ over flat LE32 coeffs (any bytes valid) \\
 \texttt{z} response (packed) & $1200$ & $640 \times 15$-bit offset-binary words, LSB-first \\
 \texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ canonically zero \\
 \texttt{chal} block & $32$ & master salt (no reserved tail) \\
-proof & $3545$ & version byte ($4$) then round, pack, chal \\
+proof & $1273$ & version byte ($7$) then round, pack, chal \\
 \bottomrule
 \end{tabular}
-\caption{Exact v4 wire layout. Packed words are offset-binary
+\caption{Exact v7 wire layout. Packed words are offset-binary
 $w = \bar{z} + 16384$ for centered $\bar{z}$; valid iff
 $28 \le w \le 32740$ (one check enforces canonicality and bound).
-No reserved regions exist.}
+The digest replaces the $2304$ B $t_1$ section (v7 cutover):
+the verifier recomputes $t_1' = A\cdot z - c\star y$ and checks
+$H(t_1') = \mathit{digest}$. No reserved regions exist.}
 \end{table}
 
 $R_{\mathrm{bin}}$ uses the identical wire and algorithms under the
@@ -111,7 +113,8 @@ For $\mathit{attempt} \in \{0,\dots,7\}$: seed
 $\gets H(s\Vert j\Vert\mathit{attempt})$; sample mask $r$ uniform on
 $[-S,S]^{640}$; $t_1 \gets A\cdot r$;
 $u \gets \langle r,r\rangle$. Let $h$ be the transcript output of
-Section~5; the challenge $c \gets \texttt{Expand}(h)$
+Section~5 over $d = H(t_1)$ (the $32$ B digest, sent on the wire in
+place of $t_1$); the challenge $c \gets \texttt{Expand}(h)$
 is sparse ternary with exactly $26$ nonzero $\pm 1$ entries (distinct
 positions from XOF bytes $0..96$, signs from bytes $96..$).
 Respond $z \gets r + c\star w$; accept iff
@@ -119,8 +122,9 @@ $\lVert z\rVert_\infty \le S'$.
 \end{definition}
 
 \begin{definition}[Verify]
-Parse version ($=4$), enforce the $v_0$ zero and packed-word ranges and
-$u_0 < q$, then re-derive $c$ and check $A\cdot z = t_1 + c\star y$ and
+Parse version ($=7$), enforce the $v_0$ zero and packed-word ranges and
+$u_0 < q$, re-derive $c$ from the sent digest, recompute
+$t_1' = A\cdot z - c\star y$, and check $H(t_1') = \mathit{digest}$ and
 $\lVert z\rVert_\infty \le S'$. Reject on any failure
 (\textsf{MalformedEncoding} for encoding, \textsf{VerificationFailed} else).
 \end{definition}
@@ -144,24 +148,27 @@ $\mathit{nonce} < 64$, tag \texttt{0xA1} for inputs, \texttt{0xA2} for outputs).
 \toprule
 Object & Bytes & Layout \\
 \midrule
-\texttt{t1cv}, \texttt{t1cm} & $2304$ each & $9$ polys $\times$ LE32 \\
-\texttt{t1pk}, \texttt{t1n} & $768$ each & $3$ polys (input only) \\
+\texttt{t1cv}, \texttt{t1cm} digests & $32$ each & $H$ over flat LE32 ($9$ polys) \\
+\texttt{t1pk}, \texttt{t1n} digests & $32$ each & $H$ over flat LE32 ($3$ polys, input only) \\
 \texttt{z} small blocks & $3000$ in / $2520$ out & 15-bit words \\
 \texttt{z} amount block & $216$ & $64 \times 27$-bit words \\
 \texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ zero \\
 \texttt{chal} block & $32$ & master salt \\
-input proof & $9401$ & version ($6$) + round + pack + chal \\
-output proof & $7385$ & version ($6$) + round + pack + chal \\
+input proof & $3385$ & version ($7$) + round + pack + chal \\
+output proof & $2841$ & version ($7$) + round + pack + chal \\
 \bottomrule
 \end{tabular}
-\caption{Exact v6 mixed wire layout. No reserved regions.}
+\caption{Exact v7 mixed wire layout. Digests replace the $6144$/$4608$ B
+$t_1$ sections (v7 cutover); the verifier recomputes each $t_1'$ and
+checks its digest. No reserved regions.}
 \end{table}
 
-Verification per round: $A_v z_{rv} + z_a = t_{1,cv} + c\star c_v$;
-$A_m z_{rm} + z_a + c\star\mathit{link} = t_{1,cm} + c\star c_m$ with
-$\mathit{link} = A_{pk}\cdot(\mathit{recipient}\Vert 0)$;
-$A_p z_{sk} = t_{1,pk} + c\star\mathit{pk}$ and
-$A_n z_{sk} = t_{1,n} + c\star N$ (input only); response bounds on all
+Verification per round: recompute $t_{1,cv}' = A_v z_{rv} + z_a - c\star c_v$,
+$t_{1,cm}' = A_m z_{rm} + z_a + c\star\mathit{link} - c\star c_m$ with
+$\mathit{link} = A_{pk}\cdot(\mathit{recipient}\Vert 0)$,
+$t_{1,pk}' = A_p z_{sk} - c\star\mathit{pk}$ and
+$t_{1,n}' = A_n z_{sk} - c\star N$ (input only), and check each
+$H(t_1')$ against its sent digest; response bounds on all
 blocks. Amount range is \emph{not} established here (O-RANGE):
 verification bounds the amount element ($|a| < 2^{27}$ centered); the binary
 decomposition and bit/element consistency are prover-side plus
@@ -171,7 +178,7 @@ extractor-checked only.
 
 $R^*$ absorbs, in order: \texttt{params} ($D,q,\beta,B,S',\tau$,
 version), \texttt{A} ($H$ of the flattened matrix), \texttt{y} (2304 B),
-\texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} (2304 B),
+\texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} digest ($32$ B),
 \texttt{u}. $R_{\mathrm{bin}}$ adds \texttt{rel} = \texttt{R-bin} and
 drops \texttt{t} (ctx variants absorb \texttt{ctx} after the statement).
 $R_{\mathrm{mixed}}$ absorbs: \texttt{params}, \texttt{rel} =
@@ -179,7 +186,7 @@ $R_{\mathrm{mixed}}$ absorbs: \texttt{params}, \texttt{rel} =
 \texttt{Apk}, plus \texttt{Ap}, \texttt{An} for inputs), statement
 (\texttt{ycv}, \texttt{ycm}, plus \texttt{ypk}, \texttt{yn} for inputs
 or \texttt{yrc} recipient for outputs), optional \texttt{ctx},
-\texttt{salt}, \texttt{round}, per-equation \texttt{t1}s, \texttt{u}.
+\texttt{salt}, \texttt{round}, per-equation \texttt{t1} digests ($32$ B each), \texttt{u}.
 Absorption is $H(\mathit{state}\Vert\mathit{label}\Vert
 \mathit{len}_{16}\Vert\mathit{data})$ (data over 1024 B is digested first);
 labels $\le 64$ B, data $\le 4096$ B ($\mathit{ctx} \le 2048$ B).
@@ -212,8 +219,9 @@ $\Vert$ amount ($4$ B) $\Vert$ path ($1028$ B: $32$ siblings plus
 \textsf{is\_left} bits packed LE32) — $1832$ B each; note bodies
 ($c_v, c_m, \mathit{pk}$) live in validator state and every input
 equation runs on the looked-up values bound to the proven leaf.
-Envelope cap 80 KB; reference 2-in-2-out $\approx 33.6$ KB proofs ($\approx 51$ KB
-wire). Input proofs
+Envelope cap 80 KB; reference 2-in-2-out $\approx 12.5$ KB proofs ($\approx 29.5$ KB
+wire with leaf-ref inputs, statements, paths and $\Delta r_v$; up to $12$
+notes per tx under the cap). Input proofs
 take the public owner address ($pk_{in}$) as statement input.
 
 \section{Test vectors}
@@ -224,8 +232,8 @@ Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[2;32]$
 \item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots} (unchanged by
   the cutover — commitments are TAU-independent).
 \item $t = $ \texttt{97010000} (LE32 of $407$, the witness support weight).
-\item $R^*$ proof ($3545$ B, version byte \texttt{04}), begins
-  \texttt{044f1488\ldots} (full bytes: run the example; byte-identical in
+\item $R^*$ proof ($1273$ B, version byte \texttt{07}), begins
+  \texttt{07b71a8e\ldots} (full bytes: run the example; byte-identical in
   \texttt{tools/model.py} via \texttt{tools/diff\_vectors.py}).
 \item Mixed vectors: run \texttt{examples/vectors\_mixed} (byte-identical
   via \texttt{tools/diff\_mixed.py}); $R_{\mathrm{bin}}$ via

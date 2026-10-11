@@ -21,7 +21,7 @@ mod common;
 use common::{full_salt, prove_ok};
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
-use sq_pq::params::{COMMIT_BYTES, M_COLS, N_ROWS, PROOF_BYTES, PROOF_VERSION, Q};
+use sq_pq::params::{M_COLS, N_ROWS, PROOF_BYTES, PROOF_VERSION, Q, T1_DIGEST_BYTES};
 use sq_pq::proof::{Proof, PACK_OFF};
 use sq_pq::prover::{prove, sample_witness_for};
 use sq_pq::ring::Poly;
@@ -112,16 +112,17 @@ fn b4_cross_proof_splice() {
     assert_ne!(p1, p2);
     for (dst, src) in [(&p1, &p2), (&p2, &p1)] {
         let mut tmp: [u8; PROOF_BYTES] = *dst;
-        tmp[1..=COMMIT_BYTES].copy_from_slice(&src[1..=COMMIT_BYTES]);
-        assert!(check(&tmp, &a, &y, t).is_err(), "spliced t1 accepted");
+        tmp[1..=T1_DIGEST_BYTES].copy_from_slice(&src[1..=T1_DIGEST_BYTES]);
+        assert!(check(&tmp, &a, &y, t).is_err(), "spliced digest accepted");
     }
 }
 
 /// B5: direct-grinding game — 20,000 fully random wire proofs (valid
 /// version byte, half with zeroed `v` slot so they reach the
-/// linear equations). Expectation: 0 accepts (each trial faces
-/// `q^-576`-scale equation odds). No reserved regions exist to zero
-/// (trimmed cutover — the wire is exact).
+/// digest checks). Expectation: 0 accepts (each trial faces
+/// `2^-256`-scale digest fixed-point odds — the v7 binding barrier;
+/// knowledge soundness stays the `2^-85.1` forking argument). No reserved
+/// regions exist to zero (trimmed cutover — the wire is exact).
 #[test]
 fn b5_grinding_random_wire() {
     let (a, _w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
@@ -205,8 +206,8 @@ fn b8_mask_diversity() {
     let (p1, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let (p2, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x44);
     let (p1, p2): ([u8; PROOF_BYTES], [u8; PROOF_BYTES]) = (p1.to_bytes(), p2.to_bytes());
-    // Round-0 `z` region: body[COMMIT..COMMIT+Z_PACKED] → wire offset by 1.
-    let z0: usize = 1 + COMMIT_BYTES;
+    // Round-0 `z` region: body[digest..digest+Z_PACKED] → wire offset by 1.
+    let z0: usize = 1 + T1_DIGEST_BYTES;
     let z1: usize = z0 + sq_pq::params::Z_PACKED_BYTES;
     let diff: usize = p1[z0..z1]
         .iter()
@@ -228,14 +229,17 @@ fn b9_decode_edges() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let p: [u8; PROOF_BYTES] = p.to_bytes();
-    // `t1[0][0] = Q` (LE bytes 01 34 00 40).
-    let mut t1bad: [u8; PROOF_BYTES] = p;
-    t1bad[1..5].copy_from_slice(&Q.to_le_bytes());
+    // v7: digest bytes have no range check (any 32 B valid) — corrupting
+    // them parses fine but fails the recompute check with
+    // `VerificationFailed` (the v6 `t1 = Q` `MalformedEncoding` moved from
+    // decode to the digest comparison; pinned here).
+    let mut dbad: [u8; PROOF_BYTES] = p;
+    dbad[1..5].copy_from_slice(&Q.to_le_bytes());
     assert_eq!(
-        Proof::from_bytes(&t1bad)
+        Proof::from_bytes(&dbad)
             .map(|pp| verify(&a, &y, t, &pp))
             .and_then(|r| r),
-        Err(Error::MalformedEncoding)
+        Err(Error::VerificationFailed)
     );
     // Pack scalar `u0 = 0xFFFFFFFF ≥ Q`.
     let mut ubad: [u8; PROOF_BYTES] = p;

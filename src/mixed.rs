@@ -34,7 +34,7 @@ use crate::transcript::{Transcript, TAG_PROJ};
 /// v5: output-note challenge additionally binds the recipient (`yrc`) —
 /// recipient swaps then break challenge derivation, not just the link
 /// equation (belt and suspenders, mirroring input-side `ypk`).
-pub const MIXED_VERSION: u8 = 6;
+pub const MIXED_VERSION: u8 = 7;
 /// Mask half-width for every block.
 pub const M_MASK_BOUND: u32 = 16_384;
 /// Response acceptance bound for every block.
@@ -165,10 +165,12 @@ pub struct MixedStmtOut {
 // ---------------------------------------------------------------------------
 // Wire layout (input proof 9401 B, output proof 7385 B).
 
-/// Input round block: t1 (2304+2304+768+768) + z (3000+216).
-pub const M_ROUND_IN: usize = 6144 + 3216;
-/// Output round block: t1 (2304+2304) + z (2520+216).
-pub const M_ROUND_OUT: usize = 4608 + 2736;
+/// Input round block: digests (4×32) + z (3000+216) (v7: `t1` sections
+/// replaced by `H(t1)` digests — verifier recomputes; see
+/// `0l0_chain/v7-digests.md`).
+pub const M_ROUND_IN: usize = 128 + 3216;
+/// Output round block: digests (2×32) + z (2520+216).
+pub const M_ROUND_OUT: usize = 64 + 2736;
 /// Packing block: exactly the `2·TAU` packing scalars, no reserved tail
 /// (TAU=1 cutover removed 272 B of zeros — same rationale as R*
 /// `QUAD_OPEN_BYTES`: unenforced zeros malleate, enforced zeros bloat).
@@ -189,8 +191,8 @@ pub const M_IN_BYTES: usize = 1 + TAU * M_ROUND_IN + M_QUAD_BYTES + M_CHAL_BYTES
 /// Total output wire bytes.
 pub const M_OUT_BYTES: usize = 1 + TAU * M_ROUND_OUT + M_QUAD_BYTES + M_CHAL_BYTES;
 
-const _: () = assert!(M_IN_BYTES == 9401, "v6 input wire size");
-const _: () = assert!(M_OUT_BYTES == 7385, "v6 output wire size");
+const _: () = assert!(M_IN_BYTES == 3385, "v7 input wire size");
+const _: () = assert!(M_OUT_BYTES == 2841, "v7 output wire size");
 const _: () = assert!(
     M_IN_BYTES <= 81920 && M_OUT_BYTES <= 81920,
     "80 KB chain envelope"
@@ -629,17 +631,31 @@ pub(crate) struct MixedPubsOut {
 }
 
 /// Per-round input-note commitments for challenge derivation.
-pub(crate) struct T1SetIn<'a> {
-    cv: &'a Commitment,
-    cm: &'a Commitment,
-    pk: &'a ChainCom3,
-    n: &'a ChainCom3,
+/// Per-round input-note `t1` digests for challenge derivation (v7: the
+/// wire carries digests, not sections; the verifier recomputes each).
+pub(crate) struct T1DigestsIn {
+    cv: [u8; 32],
+    cm: [u8; 32],
+    pk: [u8; 32],
+    n: [u8; 32],
 }
 
-/// Per-round output-note commitments for challenge derivation.
-pub(crate) struct T1SetOut<'a> {
-    cv: &'a Commitment,
-    cm: &'a Commitment,
+/// Per-round output-note digests for challenge derivation.
+pub(crate) struct T1DigestsOut {
+    cv: [u8; 32],
+    cm: [u8; 32],
+}
+
+/// Digest of a 9-poly `t1` section (v7 binding commitment).
+#[must_use]
+pub(crate) fn digest9(c: &Commitment) -> [u8; 32] {
+    hash(&flat9(c))
+}
+
+/// Digest of a 3-poly `t1` section.
+#[must_use]
+pub(crate) fn digest3(c: &ChainCom3) -> [u8; 32] {
+    hash(&flat3(c))
 }
 
 /// Precompute input-note transcript material.
@@ -686,7 +702,7 @@ pub(crate) fn round_challenge_mixed_in(
     pubs: &MixedPubsIn,
     salt: &[u8; 32],
     round: usize,
-    t1: &T1SetIn<'_>,
+    t1d: &T1DigestsIn,
     u: u32,
     ctx: Option<&[u8]>,
 ) -> Result<[u8; 32]> {
@@ -710,10 +726,10 @@ pub(crate) fn round_challenge_mixed_in(
     }
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    tr.absorb(b"t1cv", &flat9(t1.cv))?;
-    tr.absorb(b"t1cm", &flat9(t1.cm))?;
-    tr.absorb(b"t1pk", &flat3(t1.pk))?;
-    tr.absorb(b"t1n", &flat3(t1.n))?;
+    tr.absorb(b"t1cv", &t1d.cv)?;
+    tr.absorb(b"t1cm", &t1d.cm)?;
+    tr.absorb(b"t1pk", &t1d.pk)?;
+    tr.absorb(b"t1n", &t1d.n)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
@@ -726,7 +742,7 @@ pub(crate) fn round_challenge_mixed_out(
     pubs: &MixedPubsOut,
     salt: &[u8; 32],
     round: usize,
-    t1: &T1SetOut<'_>,
+    t1d: &T1DigestsOut,
     u: u32,
     ctx: Option<&[u8]>,
 ) -> Result<[u8; 32]> {
@@ -747,8 +763,8 @@ pub(crate) fn round_challenge_mixed_out(
     }
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    tr.absorb(b"t1cv", &flat9(t1.cv))?;
-    tr.absorb(b"t1cm", &flat9(t1.cm))?;
+    tr.absorb(b"t1cv", &t1d.cv)?;
+    tr.absorb(b"t1cm", &t1d.cm)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
@@ -972,29 +988,17 @@ fn packing_u_out(m: &MasksOut) -> u32 {
 fn store_mixed_in(
     body: &mut [u8; M_IN_BYTES - 1],
     base: usize,
-    t1cv: &Commitment,
-    t1cm: &Commitment,
-    t1pk: &ChainCom3,
-    t1n: &ChainCom3,
+    dcv: &[u8; 32],
+    dcm: &[u8; 32],
+    dpk: &[u8; 32],
+    dn: &[u8; 32],
     z: &MixedWitnessIn,
 ) -> Result<()> {
-    use crate::proof::encode_poly;
-    for (r, poly) in t1cv.iter().enumerate() {
-        encode_poly(poly, &mut body[base + r * 256..base + (r + 1) * 256]);
-    }
-    let o1: usize = base + 2304;
-    for (r, poly) in t1cm.iter().enumerate() {
-        encode_poly(poly, &mut body[o1 + r * 256..o1 + (r + 1) * 256]);
-    }
-    let o2: usize = o1 + 2304;
-    for (r, poly) in t1pk.iter().enumerate() {
-        encode_poly(poly, &mut body[o2 + r * 256..o2 + (r + 1) * 256]);
-    }
-    let o3: usize = o2 + 768;
-    for (r, poly) in t1n.iter().enumerate() {
-        encode_poly(poly, &mut body[o3 + r * 256..o3 + (r + 1) * 256]);
-    }
-    let zb: usize = o3 + 768;
+    body[base..base + 32].copy_from_slice(dcv);
+    body[base + 32..base + 64].copy_from_slice(dcm);
+    body[base + 64..base + 96].copy_from_slice(dpk);
+    body[base + 96..base + 128].copy_from_slice(dn);
+    let zb: usize = base + 128;
     // Responses in canonical block order (b, sk, rv, rm), then amount block.
     let mut flat: [Poly; 25] = [[0; NCOEFFS]; 25];
     flat[0] = z.b;
@@ -1031,20 +1035,13 @@ fn store_mixed_in(
 fn store_mixed_out(
     body: &mut [u8; M_OUT_BYTES - 1],
     base: usize,
-    t1cv: &Commitment,
-    t1cm: &Commitment,
+    dcv: &[u8; 32],
+    dcm: &[u8; 32],
     z: &MixedWitnessOut,
 ) -> Result<()> {
-    use crate::proof::encode_poly;
-    for (r, poly) in t1cv.iter().enumerate() {
-        encode_poly(poly, &mut body[base + r * 256..base + (r + 1) * 256]);
-    }
-    let o1: usize = base + 2304;
-    for (r, poly) in t1cm.iter().enumerate() {
-        encode_poly(poly, &mut body[o1 + r * 256..o1 + (r + 1) * 256]);
-    }
-    let o2: usize = o1 + 2304;
-    let zb: usize = o2;
+    body[base..base + 32].copy_from_slice(dcv);
+    body[base + 32..base + 64].copy_from_slice(dcm);
+    let zb: usize = base + 64;
     // Canonical block order (b, rv, rm), then amount block.
     let mut flat: [Poly; 21] = [[0; NCOEFFS]; 21];
     flat[0] = z.b;
@@ -1139,19 +1136,19 @@ pub fn prove_mixed_in(
             let t1pk: ChainCom3 = matvec_small(&a.a_p, &m.rsk);
             let t1n: ChainCom3 = matvec_small(&a.a_n, &m.rsk);
             let u: u32 = packing_u_in(&m);
-            let t1set: T1SetIn<'_> = T1SetIn {
-                cv: &t1cv,
-                cm: &t1cm,
-                pk: &t1pk,
-                n: &t1n,
+            let t1d: T1DigestsIn = T1DigestsIn {
+                cv: digest9(&t1cv),
+                cm: digest9(&t1cm),
+                pk: digest3(&t1pk),
+                n: digest3(&t1n),
             };
-            let c_seed: [u8; 32] = round_challenge_mixed_in(&pubs, salt, j, &t1set, u, ctx)?;
+            let c_seed: [u8; 32] = round_challenge_mixed_in(&pubs, salt, j, &t1d, u, ctx)?;
             let c: Poly = crate::prover::expand_challenge(&c_seed);
             let z: MixedWitnessIn = respond_in(&c, w, &m);
             if responses_ok_in(&z) {
                 // Store and move on.
                 let base: usize = j * M_ROUND_IN;
-                store_mixed_in(&mut body, base, &t1cv, &t1cm, &t1pk, &t1n, &z)?;
+                store_mixed_in(&mut body, base, &t1d.cv, &t1d.cm, &t1d.pk, &t1d.n, &z)?;
                 uvs[2 * j] = u;
                 uvs[2 * j + 1] = 0;
                 break true;
@@ -1207,16 +1204,16 @@ pub fn prove_mixed_out(
                 *poly = poly_add(poly, &m.ra[0]);
             }
             let u: u32 = packing_u_out(&m);
-            let t1set: T1SetOut<'_> = T1SetOut {
-                cv: &t1cv,
-                cm: &t1cm,
+            let t1d: T1DigestsOut = T1DigestsOut {
+                cv: digest9(&t1cv),
+                cm: digest9(&t1cm),
             };
-            let c_seed: [u8; 32] = round_challenge_mixed_out(&pubs, salt, j, &t1set, u, ctx)?;
+            let c_seed: [u8; 32] = round_challenge_mixed_out(&pubs, salt, j, &t1d, u, ctx)?;
             let c: Poly = crate::prover::expand_challenge(&c_seed);
             let z: MixedWitnessOut = respond_out(&c, w, &m);
             if responses_ok_out(&z) {
                 let base: usize = j * M_ROUND_OUT;
-                store_mixed_out(&mut body, base, &t1cv, &t1cm, &z)?;
+                store_mixed_out(&mut body, base, &t1d.cv, &t1d.cm, &z)?;
                 uvs[2 * j] = u;
                 uvs[2 * j + 1] = 0;
                 break true;
@@ -1241,28 +1238,17 @@ pub fn prove_mixed_out(
 fn decode_mixed_in_round(
     body: &[u8; M_IN_BYTES - 1],
     base: usize,
-) -> Result<(Commitment, Commitment, ChainCom3, ChainCom3, MixedWitnessIn)> {
-    use crate::proof::decode_poly;
-    let mut t1cv: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
-    for (r, slot) in t1cv.iter_mut().enumerate() {
-        *slot = decode_poly(&body[base + r * 256..base + (r + 1) * 256])?;
-    }
-    let o1: usize = base + 2304;
-    let mut t1cm: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
-    for (r, slot) in t1cm.iter_mut().enumerate() {
-        *slot = decode_poly(&body[o1 + r * 256..o1 + (r + 1) * 256])?;
-    }
-    let o2: usize = o1 + 2304;
-    let mut t1pk: ChainCom3 = [[0; NCOEFFS]; 3];
-    for (r, slot) in t1pk.iter_mut().enumerate() {
-        *slot = decode_poly(&body[o2 + r * 256..o2 + (r + 1) * 256])?;
-    }
-    let o3: usize = o2 + 768;
-    let mut t1n: ChainCom3 = [[0; NCOEFFS]; 3];
-    for (r, slot) in t1n.iter_mut().enumerate() {
-        *slot = decode_poly(&body[o3 + r * 256..o3 + (r + 1) * 256])?;
-    }
-    let zb: usize = o3 + 768;
+) -> Result<(T1DigestsIn, MixedWitnessIn)> {
+    // Round digests (any bytes valid — no canonicality trap).
+    let mut dcv: [u8; 32] = [0; 32];
+    let mut dcm: [u8; 32] = [0; 32];
+    let mut dpk: [u8; 32] = [0; 32];
+    let mut dn: [u8; 32] = [0; 32];
+    dcv.copy_from_slice(&body[base..base + 32]);
+    dcm.copy_from_slice(&body[base + 32..base + 64]);
+    dpk.copy_from_slice(&body[base + 64..base + 96]);
+    dn.copy_from_slice(&body[base + 96..base + 128]);
+    let zb: usize = base + 128;
     let mut flat: [Poly; 25] = [[0; NCOEFFS]; 25];
     unpack_words(
         &body[zb..zb + 3000],
@@ -1295,25 +1281,27 @@ fn decode_mixed_in_round(
     z.rv.copy_from_slice(&flat[5..15]);
     z.rm.copy_from_slice(&flat[15..25]);
     z.a = za[0];
-    Ok((t1cv, t1cm, t1pk, t1n, z))
+    Ok((
+        T1DigestsIn {
+            cv: dcv,
+            cm: dcm,
+            pk: dpk,
+            n: dn,
+        },
+        z,
+    ))
 }
 
 /// Decode one output round (`t1cv ‖ t1cm ‖ z ‖ z_a`).
 fn decode_mixed_out_round(
     body: &[u8; M_OUT_BYTES - 1],
     base: usize,
-) -> Result<(Commitment, Commitment, MixedWitnessOut)> {
-    use crate::proof::decode_poly;
-    let mut t1cv: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
-    for (r, slot) in t1cv.iter_mut().enumerate() {
-        *slot = decode_poly(&body[base + r * 256..base + (r + 1) * 256])?;
-    }
-    let o1: usize = base + 2304;
-    let mut t1cm: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
-    for (r, slot) in t1cm.iter_mut().enumerate() {
-        *slot = decode_poly(&body[o1 + r * 256..o1 + (r + 1) * 256])?;
-    }
-    let zb: usize = o1 + 2304;
+) -> Result<(T1DigestsOut, MixedWitnessOut)> {
+    let mut dcv: [u8; 32] = [0; 32];
+    let mut dcm: [u8; 32] = [0; 32];
+    dcv.copy_from_slice(&body[base..base + 32]);
+    dcm.copy_from_slice(&body[base + 32..base + 64]);
+    let zb: usize = base + 64;
     let mut flat: [Poly; 21] = [[0; NCOEFFS]; 21];
     unpack_words(
         &body[zb..zb + 2520],
@@ -1344,7 +1332,7 @@ fn decode_mixed_out_round(
     z.rv.copy_from_slice(&flat[1..11]);
     z.rm.copy_from_slice(&flat[11..21]);
     z.a = za[0];
-    Ok((t1cv, t1cm, z))
+    Ok((T1DigestsOut { cv: dcv, cm: dcm }, z))
 }
 
 /// Shared structural checks (version, `v` slot, packing scalars).
@@ -1403,68 +1391,65 @@ pub fn verify_mixed_in(
     let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
     for j in 0..TAU {
         let base: usize = j * M_ROUND_IN;
-        let (t1cv, t1cm, t1pk, t1n, z): (
-            Commitment,
-            Commitment,
-            ChainCom3,
-            ChainCom3,
-            MixedWitnessIn,
-        ) = decode_mixed_in_round(&proof.body, base)?;
+        let (t1d, z): (T1DigestsIn, MixedWitnessIn) = decode_mixed_in_round(&proof.body, base)?;
         let u: u32 = crate::proof::decode_u32(
             &proof.body[M_PACK_IN + (2 * j) * 4..M_PACK_IN + (2 * j + 1) * 4],
         )?;
-        let t1set: T1SetIn<'_> = T1SetIn {
-            cv: &t1cv,
-            cm: &t1cm,
-            pk: &t1pk,
-            n: &t1n,
-        };
-        let c_seed: [u8; 32] = round_challenge_mixed_in(&pubs, &salt, j, &t1set, u, ctx)
+        let c_seed: [u8; 32] = round_challenge_mixed_in(&pubs, &salt, j, &t1d, u, ctx)
             .map_err(|_| Error::VerificationFailed)?;
         let c: Poly = crate::prover::expand_challenge(&c_seed);
-        // Linear equations: A·z + z_a (+ c⋆link for cm) = t1 + c⋆y.
-        // (Amount↔bits consistency is extraction-closed, like R* packing —
-        // the extractor checks A* == const(Σb*) directly.)
+        // Recompute each `t1'` and check its digest (v7: replaces the
+        // v6 equation checks, tautological under recompute).
+        // cv: A_v·z_rv + z_a = t1cv + c⋆cv.
         let az_cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &z.rv);
+        let mut t1cvp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cv[r]);
             for k in 0..NCOEFFS {
                 let lhs: u32 = crate::ring::add_mod(az_cv[r][k], z.a[k]);
-                if lhs != crate::ring::add_mod(t1cv[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1cvp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
             }
         }
+        if digest9(&t1cvp) != t1d.cv {
+            return Err(Error::VerificationFailed);
+        }
+        // cm: A_m·z_rm + z_a + c⋆link = t1cm + c⋆cm.
         let az_cm: Commitment = crate::commit::commit_precomputed(&pubs.antt_m, &z.rm);
+        let mut t1cmp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cm[r]);
             let cyl: Poly = crate::ring::poly_mul_nwc(&c, &link_pub[r]);
             for k in 0..NCOEFFS {
                 let mut lhs: u32 = crate::ring::add_mod(az_cm[r][k], z.a[k]);
                 lhs = crate::ring::add_mod(lhs, cyl[k]);
-                if lhs != crate::ring::add_mod(t1cm[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1cmp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
             }
+        }
+        if digest9(&t1cmp) != t1d.cm {
+            return Err(Error::VerificationFailed);
         }
         // Small equations via schoolbook products (3×4 — tiny either way).
         let pk_left: ChainCom3 = matvec_small(&a.a_p, &z.sk);
+        let mut t1pkp: ChainCom3 = [[0; NCOEFFS]; 3];
         for r in 0..3 {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.pk[r]);
             for k in 0..NCOEFFS {
-                if pk_left[r][k] != crate::ring::add_mod(t1pk[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1pkp[r][k] = crate::ring::sub_mod(pk_left[r][k], cy[k]);
             }
         }
+        if digest3(&t1pkp) != t1d.pk {
+            return Err(Error::VerificationFailed);
+        }
         let n_left: ChainCom3 = matvec_small(&a.a_n, &z.sk);
+        let mut t1np: ChainCom3 = [[0; NCOEFFS]; 3];
         for r in 0..3 {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.n[r]);
             for k in 0..NCOEFFS {
-                if n_left[r][k] != crate::ring::add_mod(t1n[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1np[r][k] = crate::ring::sub_mod(n_left[r][k], cy[k]);
             }
+        }
+        if digest3(&t1np) != t1d.n {
+            return Err(Error::VerificationFailed);
         }
         // Response bounds (centered; decode already range-checks — defense).
         if !responses_ok_in(&z) {
@@ -1503,39 +1488,39 @@ pub fn verify_mixed_out(
     let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
     for j in 0..TAU {
         let base: usize = j * M_ROUND_OUT;
-        let (t1cv, t1cm, z): (Commitment, Commitment, MixedWitnessOut) =
-            decode_mixed_out_round(&proof.body, base)?;
+        let (t1d, z): (T1DigestsOut, MixedWitnessOut) = decode_mixed_out_round(&proof.body, base)?;
         let u: u32 = crate::proof::decode_u32(
             &proof.body[M_PACK_OUT + (2 * j) * 4..M_PACK_OUT + (2 * j + 1) * 4],
         )?;
-        let t1set: T1SetOut<'_> = T1SetOut {
-            cv: &t1cv,
-            cm: &t1cm,
-        };
-        let c_seed: [u8; 32] = round_challenge_mixed_out(&pubs, &salt, j, &t1set, u, ctx)
+        let c_seed: [u8; 32] = round_challenge_mixed_out(&pubs, &salt, j, &t1d, u, ctx)
             .map_err(|_| Error::VerificationFailed)?;
         let c: Poly = crate::prover::expand_challenge(&c_seed);
+        // Recompute + digest-check per equation (v7, as in `verify_mixed_in`).
         let az_cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &z.rv);
+        let mut t1cvp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cv[r]);
             for k in 0..NCOEFFS {
                 let lhs: u32 = crate::ring::add_mod(az_cv[r][k], z.a[k]);
-                if lhs != crate::ring::add_mod(t1cv[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1cvp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
             }
         }
+        if digest9(&t1cvp) != t1d.cv {
+            return Err(Error::VerificationFailed);
+        }
         let az_cm: Commitment = crate::commit::commit_precomputed(&pubs.antt_m, &z.rm);
+        let mut t1cmp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
             let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cm[r]);
             let cyl: Poly = crate::ring::poly_mul_nwc(&c, &link_pub[r]);
             for k in 0..NCOEFFS {
                 let mut lhs: u32 = crate::ring::add_mod(az_cm[r][k], z.a[k]);
                 lhs = crate::ring::add_mod(lhs, cyl[k]);
-                if lhs != crate::ring::add_mod(t1cm[r][k], cy[k]) {
-                    return Err(Error::VerificationFailed);
-                }
+                t1cmp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
             }
+        }
+        if digest9(&t1cmp) != t1d.cm {
+            return Err(Error::VerificationFailed);
         }
         if !responses_ok_out(&z) {
             return Err(Error::VerificationFailed);

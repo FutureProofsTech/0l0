@@ -79,23 +79,24 @@ optional `ctx` + `salt` + `round` + per-equation `t1`s + `u`. No `t`
   level; differential `tools/diff_mixed.py` moved in lockstep,
   byte-identical under v5.)
 
-## Wire (version 6 — TAU=1 + reserved trim, 2026-10-10)
+## Wire (version 7 — digest cutover, 2026-10-11)
 
-- Input: round `t1 (2304+2304+768+768 = 6144 B) ‖ z (3000+216 B)` =
-  9360 B; proof `1 + 9360 + 8 + 32 = 9401 B` (one round; packing block
-  is `u0 v0` only, challenge block salt only — 304 B of reserved zeros
-  removed, same cutover).
-- Output: round `4608 + 2736 = 7344 B`; proof `1 + 7344 + 8 + 32
-  = 7385 B`.
-- Reference 2-in-2-out proofs ≈ 33.6 KB (≈ 50.6 KB wire with
+- Input: round `digests (32×4 = 128 B) ‖ z (3000+216 B)` =
+  3344 B; proof `1 + 3344 + 8 + 32 = 3385 B` (one round; packing block
+  is `u0 v0` only, challenge block salt only; v7 deleted the 6144 B
+  `t1` sections — verifier recomputes, see `v7-digests.md`).
+- Output: round `64 + 2736 = 2800 B`; proof `1 + 2800 + 8 + 32
+  = 2841 B`.
+- Reference 2-in-2-out proofs ≈ 12.5 KB (≈ 29.5 KB wire with
   leaf-ref inputs, statements, paths, Δrv), inside the 80 KB chain envelope
-  with margin (was ≈ 68.2 KB proofs at TAU=2).
-- Version byte 6 (cutover signal; R* went 3→4 in the same cutover).
-  The version also rides the params block, so v5 proofs fail v6
-  verification twice over (version byte + challenge).
-- Measured release (i5-14400F, single salt): input prove ≈ 2.8 ms /
-  verify ≈ 532 µs; output prove ≈ 0.57 ms / verify ≈ 418 µs
-  (was 6.1 ms / 748 µs and 2.2 ms / 523 µs at TAU=2).
+  with margin (was ≈ 33.6 KB proofs at v6, ≈ 68.2 KB at TAU=2).
+- Version byte 7 (cutover signal; all relations share one wire revision —
+  5/6 were mixed-internal). The version also rides the params block,
+  so v6 proofs fail v7 verification twice over (version byte + challenge).
+- Measured release (i5-14400F, frozen-vector single-salt draws): input
+  prove ≈ 2.7 ms / verify ≈ 512 µs; output prove ≈ 1.2 ms / verify ≈
+  365 µs (was 2.8 ms / 532 µs and 0.57 ms / 418 µs at v6; out-prove
+  delta is frozen-salt draw luck — per-attempt work is unchanged).
 
 ## Security legs (locked config, `tools/lattice.py` legs)
 
@@ -186,7 +187,7 @@ include negatives: 8 inputs totaling −8,396,806 (e.g. seven at
 labels cosmetic) with fee 5 gives
 `Σout − Σin − fee = q` EXACTLY, so balance holds mod `q` and validates
 while net-minting ≈ 2^30 of true output value. The consensus overflow
-theorem is not merely unwitnessed — it is constructively violated. Output-wire sweep: 58,120/58,120
+theorem is not merely unwitnessed — it is constructively violated. Output-wire sweep: 21,768/21,768
 constrained mutants reject (`mixed_out_wire_exhaustive_bitflip_constrained`).
 This section, both tripwire tests, the forge gate, and
 `docs/extraction.md` §7 are the fence: if range ever closes, all must

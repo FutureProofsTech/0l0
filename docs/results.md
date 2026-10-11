@@ -7,13 +7,13 @@
 - H2 soundness: forgery / norm smuggling / grinding / bitflips rejected.
 - H3 ZK: responses statistically hide `w` (conditional uniformity +
   variance review of all wire values).
-- H4 perf/size: `3545 B` fixed (v4 cutover; was `7361 B` at v3); prover/verifier budgets from bench below.
+- H4 perf/size: `1273 B` fixed (v7 digest cutover; was `3545 B` at v4/v6, `7361 B` at v3); prover/verifier budgets from bench below.
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
 - `cargo test`: 130/130 green (dev) + full release suite green (all 19 binaries incl. sweeps; v4/v6 cutover 2026-10-10 — was
-  111/111 at v3/v5) incl. exhaustive packer sweep, 30,856-bitflip sweep,
-  74,248-mixed-constrained sweep + O-RANGE tripwire —
+  111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11) incl. exhaustive packer sweep, 10,184-bitflip sweep,
+  26,120-mixed-in + 21,768-mixed-out-constrained sweeps + O-RANGE tripwire —
   lib 42 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
@@ -26,7 +26,7 @@
   shift bound, joint-TV arithmetic pin, χ² conditional-uniformity exhibit,
   biased-packing gap demo,
   XOF seek-mode KATs),
-  `brutal` 13 (exhaustive 30,856-bitflip sweep, 5k pairs, round-swap retired,
+  `brutal` 13 (exhaustive 10,184-bitflip sweep, 5k pairs, round-swap retired,
   cross-splice, 20k grinding game at 0 accepts, 200-salt census,
   sparsity classes, mask diversity, decode edges, framing, limits,
   seed edges, transcript framing, zero witness),
@@ -45,7 +45,7 @@
   `tiny_extract` 2 (488/488 extraction, 0/2400 direct grinds; mixed
   488/488 consistency, 0/2000 grinds),
   `rmixed` 9 (roundtrips, refusals, domain separation, ctx binding, framing exactness, output sweep,
-  NUMS e2e, 74,248-constrained sweep, O-RANGE tripwire),
+  NUMS e2e, 26,120-in + 21,768-out-constrained sweeps, O-RANGE tripwire),
   `mixed_diff` 1 (byte-identical Python differential + mutants),
   `forge_range` 3 (1.1M + q-100 + non-monomial-ab forgeries accepted by the real verifier),
   `rbin` 7 (+2048-boundary), `bin_diff` 1,
@@ -59,7 +59,7 @@
 - `cargo audit`: exit 0, 0 vulnerabilities (1 crate — zero dependencies).
 - Miri full lib suite: 37/37 green on v3 code (3158 s), targeted streaming-hash unit green (431 s, no UB/overflow/OOB in new recursion), plus 35/35 on
   v0.3.0 final, 33/33 (1789 s) and 29/29 (1401 s) on earlier snapshots.
-  `mixed_in_roundtrip` (real `R_mixed` prove→verify under Miri): PASS, 2540 s, 2026-10-11.
+  `mixed_in_roundtrip` (real `R_mixed` prove→verify under Miri): PASS, 2540 s, 2026-10-11 (v6) and PASS, 2541 s (v7 re-run).
   No UB in the 100% safe codebase under Miri's checks (expected —
   `forbid(unsafe_code)` — exhibited, not assumed).
 - Miri incident note (published as found): an earlier v0.3.0 attempt
@@ -71,6 +71,7 @@
   policy recorded: exhaustive sweeps get Miri-sampled paths with
   exhaustive boundaries; full sweeps stay in normal CI.
 - `cargo-fuzz` on v4/v6 code, 0 crashes: `verify_parse` 9.3 M, `mixed_parse` 91 M shallow + 86 k deep verifies, `tx_deserialize` 79 M + 236 M extended, `prove_roundtrip` 25.8 k (seeded corpus kept);
+  v7 codec re-run, 0 crashes: `verify_parse` 12.4 M, `mixed_parse` 132 M (corpora kept at `fuzz/corpus/`);
   cumulative 49 M+ across runs incl. 14.9 M on v0.3.0, 1 harness-side bug
   found+fixed; corpus kept at `fuzz/corpus/verify_parse/`).
 - `cargo clippy --all-targets`: exit 0 under `deny(warnings)` (audited
@@ -103,9 +104,9 @@
   unconditional joint union bound vacuous by construction (0.64) — hiding
   rests on conditional-exact + abort locality + computational mask leg at
   unique-SVP gap `2^11.3` (no longer marginal).
-- H4: PASS (`3545 B` v4 wire; R* verify ~143 µs release; mixed-in
-  9401 B prove ~2.8 ms / verify 532 µs, mixed-out 7385 B prove ~0.57 ms /
-  verify 418 µs — see `0l0_chain/rmixed.md`).
+- H4: PASS (`1273 B` v7 wire; R* verify 121 µs release; mixed-in
+  3385 B prove ~2.7 ms / verify 512 µs, mixed-out 2841 B prove ~1.2 ms /
+  verify 365 µs, frozen-vector single-salt draws — see `0l0_chain/rmixed.md`).
 
 ## Per-phase gates (status, Build B)
 

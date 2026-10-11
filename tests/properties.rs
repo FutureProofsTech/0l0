@@ -92,13 +92,13 @@ fn prop_mutation_rejects() {
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     for i in 0..200 {
         let mut tmp: [u8; PROOF_BYTES] = raw;
-        // Mutate exactly one of: version, t1 byte, z byte, pack word, salt.
-        // Offsets symbolic (trimmed wire: quads are 2·TAU scalars, no tails).
+        // Mutate exactly one of: version, digest byte, z byte, pack word, salt.
+        // Offsets symbolic (v7 wire: 32 B digest, no t1 section, no tails).
         let region: u64 = splitmix(&mut s) % 5;
         let pos: usize = match region {
             0 => 0,
-            1 => 1 + (splitmix(&mut s) % 2304) as usize,
-            2 => 1 + 2304 + (splitmix(&mut s) % 1200) as usize,
+            1 => 1 + (splitmix(&mut s) % 32) as usize,
+            2 => 1 + 32 + (splitmix(&mut s) % 1200) as usize,
             3 => 1 + PACK_OFF + (splitmix(&mut s) % 8) as usize,
             _ => 1 + CHAL_OFF + (splitmix(&mut s) % 32) as usize,
         };

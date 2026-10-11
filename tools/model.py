@@ -24,12 +24,13 @@ CHAL_W = 26
 TAU = 1
 RETRIES = 8
 COMMIT_N, Z_N = 2304, 1200
-ROUND_N = COMMIT_N + Z_N
+DIGEST_N = 32
+ROUND_N = DIGEST_N + Z_N
 PACK_BASE = TAU * ROUND_N
 CHAL_BASE = PACK_BASE + 8
-PROOF_BYTES = 1 + TAU * (COMMIT_N + Z_N) + 8 + 32
-assert PROOF_BYTES == 3545, PROOF_BYTES
-PROOF_VERSION = 4
+PROOF_BYTES = 1 + TAU * (DIGEST_N + Z_N) + 8 + 32
+assert PROOF_BYTES == 1273, PROOF_BYTES
+PROOF_VERSION = 7
 PACK_BITS, PACK_OFF_V = 15, 16384
 Z_MIN, Z_MAX = PACK_OFF_V - RESP, PACK_OFF_V + RESP
 
@@ -335,7 +336,7 @@ def check_relation_bin(A, b, y) -> bool:
     return sum(centered(c) ** 2 for p in b for c in p) <= B_NORM * B_NORM
 
 
-def bin_challenge(A, y, salt: bytes, j: int, t1, u, ctx=None) -> bytes:
+def bin_challenge(A, y, salt: bytes, j: int, t1d: bytes, u, ctx=None) -> bytes:
     tr = T(b"sq-pq/v0.3/R*-bin-ctx" if ctx is not None else b"sq-pq/v0.3/R*-bin")
     pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
         + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
@@ -348,7 +349,7 @@ def bin_challenge(A, y, salt: bytes, j: int, t1, u, ctx=None) -> bytes:
         tr.absorb(b"ctx", ctx)
     tr.absorb(b"salt", salt)
     tr.absorb(b"round", bytes([j]))
-    tr.absorb(b"t1", flat_polys(t1))
+    tr.absorb(b"t1", t1d)
     tr.absorb(b"u", struct.pack("<I", u))
     return tr.chal(0x50)
 
@@ -364,7 +365,8 @@ def prove_bin(A, b, y, salt: bytes, ctx=None) -> bytes:
             r = sample_mask(seed)
             t1 = matvec(A, r)
             u = inner(r, r)
-            c = expand_chal(bin_challenge(A, y, salt, j, t1, u, ctx))
+            t1d = blake3(flat_polys(t1))
+            c = expand_chal(bin_challenge(A, y, salt, j, t1d, u, ctx))
             cw = [pmul_nwc(c, p) for p in b]
             z = [padd(rp, cp) for rp, cp in zip(r, cw)]
             v = 0
@@ -373,8 +375,8 @@ def prove_bin(A, b, y, salt: bytes, ctx=None) -> bytes:
         else:
             raise RuntimeError("sampling exhausted")
         off = j * ROUND_N
-        body[off:off + COMMIT_N] = flat_polys(t1)
-        body[off + COMMIT_N:off + ROUND_N] = pack_z(z)
+        body[off:off + DIGEST_N] = t1d
+        body[off + DIGEST_N:off + ROUND_N] = pack_z(z)
         uvs += [u, v]
     for i, v in enumerate(uvs):
         body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
@@ -394,21 +396,20 @@ def verify_bin(A, y, proof: bytes, ctx=None) -> bool:
             return False
     for j in range(TAU):
         base = j * ROUND_N
-        t1 = [list(struct.unpack("<64I", body[base + r * 256:base + (r + 1) * 256]))
-              for r in range(NROWS)]
-        if any(c >= Q for p in t1 for c in p):
-            return False
-        zb = base + COMMIT_N
+        t1d = bytes(body[base:base + DIGEST_N])
+        zb = base + DIGEST_N
         z = unpack_z(bytes(body[zb:zb + Z_N]))
         u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
-        c = expand_chal(bin_challenge(A, y, salt, j, t1, u, ctx))
+        c = expand_chal(bin_challenge(A, y, salt, j, t1d, u, ctx))
+        t1rows = []
         for r in range(NROWS):
             lhs = [0] * D
             for arow, zp in zip(A[r], z):
                 lhs = padd(lhs, pmul_nwc(arow, zp))
-            rhs = padd(t1[r], pmul_nwc(c, y[r]))
-            if lhs != rhs:
-                return False
+            cy = pmul_nwc(c, y[r])
+            t1rows.append([(a - b) % Q for a, b in zip(lhs, cy)])
+        if blake3(flat_polys(t1rows)) != t1d:
+            return False
         if any(abs(centered(x)) > RESP for p in z for x in p):
             return False
     return True
@@ -486,7 +487,7 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
             tr.absorb(b"t", struct.pack("<I", t))
             tr.absorb(b"salt", salt)
             tr.absorb(b"round", bytes([j]))
-            tr.absorb(b"t1", flat_polys(t1))
+            tr.absorb(b"t1", blake3(flat_polys(t1)))
             tr.absorb(b"u", struct.pack("<I", u))
             c = expand_chal(tr.chal(0x50))
             cw = [pmul_nwc(c, p) for p in w]
@@ -500,8 +501,8 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
         else:
             raise RuntimeError("sampling exhausted")
         off = j * ROUND_N
-        body[off:off + COMMIT_N] = flat_polys(t1)
-        body[off + COMMIT_N:off + ROUND_N] = pack_z(z)
+        body[off:off + DIGEST_N] = blake3(flat_polys(t1))
+        body[off + DIGEST_N:off + ROUND_N] = pack_z(z)
         uvs += [u, v]
     for i, v in enumerate(uvs):
         body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
@@ -572,11 +573,8 @@ def verify(A, y, t, proof: bytes) -> bool:
             return False
     for j in range(TAU):
         base = j * ROUND_N
-        t1 = [list(struct.unpack("<64I", body[base + r * 256:base + (r + 1) * 256]))
-              for r in range(NROWS)]
-        if any(c >= Q for p in t1 for c in p):
-            return False
-        zb = base + COMMIT_N
+        t1d = bytes(body[base:base + DIGEST_N])
+        zb = base + DIGEST_N
         z = unpack_z(bytes(body[zb:zb + Z_N]))
         u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
         tr = T(b"sq-pq/v0.3/R*")
@@ -589,16 +587,18 @@ def verify(A, y, t, proof: bytes) -> bool:
         tr.absorb(b"t", struct.pack("<I", t))
         tr.absorb(b"salt", salt)
         tr.absorb(b"round", bytes([j]))
-        tr.absorb(b"t1", flat_polys(t1))
+        tr.absorb(b"t1", t1d)
         tr.absorb(b"u", struct.pack("<I", u))
         c = expand_chal(tr.chal(0x50))
+        t1rows = []
         for r in range(NROWS):
             lhs = [0] * D
             for arow, zp in zip(A[r], z):
                 lhs = padd(lhs, pmul_nwc(arow, zp))
-            rhs = padd(t1[r], pmul_nwc(c, y[r]))
-            if lhs != rhs:
-                return False
+            cy = pmul_nwc(c, y[r])
+            t1rows.append([(a - b) % Q for a, b in zip(lhs, cy)])
+        if blake3(flat_polys(t1rows)) != t1d:
+            return False
         if any(abs(centered(x)) > RESP for p in z for x in p):
             return False
     return True
@@ -618,15 +618,15 @@ M_MASK, M_RESP = 16384, 16356
 M_MASK_A, M_RESP_A = 1 << 26, (1 << 26) - (1 << 20)
 M_OFF, M_MIN, M_MAX, M_BITS = 16384, 28, 32740, 15
 M_OFF_A, M_MIN_A, M_MAX_A, M_BITS_A = 1 << 26, 28, (1 << 26) + ((1 << 26) - (1 << 20)), 27
-M_VER = 6
-M_ROUND_IN, M_ROUND_OUT = 9360, 7344
+M_VER = 7
+M_ROUND_IN, M_ROUND_OUT = 128 + 3216, 64 + 2736
 M_PACK_IN = TAU * M_ROUND_IN
 M_CHAL_IN = M_PACK_IN + 8
 M_PACK_OUT = TAU * M_ROUND_OUT
 M_CHAL_OUT = M_PACK_OUT + 8
 M_IN_BYTES = 1 + TAU * M_ROUND_IN + 8 + 32
 M_OUT_BYTES = 1 + TAU * M_ROUND_OUT + 8 + 32
-assert M_IN_BYTES == 9401 and M_OUT_BYTES == 7385
+assert M_IN_BYTES == 3385 and M_OUT_BYTES == 2841
 M_RETRIES = 16
 
 
@@ -895,9 +895,11 @@ def prove_mixed(Amats, w, stmt, salt: bytes, ctx, is_in: bool) -> bytes:
                 t1["n"] = matvec_small(An, masks["sk"])
             keys = ("b", "a", "sk", "rv", "rm") if is_in else ("b", "a", "rv", "rm")
             u = sum(inner([r], [r]) for k in keys for r in masks[k]) % Q
-            t1list = [(b"t1cv", flat_polys(t1["cv"])), (b"t1cm", flat_polys(t1["cm"]))]
+            t1list = [(b"t1cv", blake3(flat_polys(t1["cv"]))),
+                        (b"t1cm", blake3(flat_polys(t1["cm"])))]
             if is_in:
-                t1list += [(b"t1pk", flat_polys(t1["pk"])), (b"t1n", flat_polys(t1["n"]))]
+                t1list += [(b"t1pk", blake3(flat_polys(t1["pk"]))),
+                           (b"t1n", blake3(flat_polys(t1["n"])))]
             c = expand_chal(mixed_challenge(pubs, salt, j, t1list, u, ctx, is_in))
             # responses per block
             z = {}
@@ -915,22 +917,18 @@ def prove_mixed(Amats, w, stmt, salt: bytes, ctx, is_in: bool) -> bytes:
                     break
             if not ok:
                 continue
-            # store round
+            # store round: digests then responses
             base = j * zlen
-            body[base:base + len(flat_polys(t1["cv"]))] = bytes(flat_polys(t1["cv"]))
-            o = base + len(flat_polys(t1["cv"]))
-            body[o:o + len(flat_polys(t1["cm"]))] = bytes(flat_polys(t1["cm"]))
-            o += len(flat_polys(t1["cm"]))
-            if is_in:
-                body[o:o + 768] = bytes(flat_polys(t1["pk"]))
-                o += 768
-                body[o:o + 768] = bytes(flat_polys(t1["n"]))
-                o += 768
+            o = base
+            for key in (["cv", "cm", "pk", "n"] if is_in else ["cv", "cm"]):
+                d = blake3(flat_polys(t1[key]))
+                body[o:o + 32] = d
+                o += 32
+            zb0 = base + (128 if is_in else 64)
             if is_in:
                 order = [z["b"], z["sk"], z["rv"], z["rm"]]
             else:
                 order = [z["b"], z["rv"], z["rm"]]
-            zb0 = base + (6144 if is_in else 4608)
             packed = pack_mixed(order, M_RESP, M_OFF, M_MIN, M_MAX, M_BITS,
                                 3000 if is_in else 2520)
             body[zb0:zb0 + len(packed)] = packed
@@ -992,28 +990,13 @@ def verify_mixed(Amats, stmt, proof: bytes, ctx, is_in: bool) -> bool:
         link = matvec(Apk, pkpad)
     for j in range(TAU):
         base = j * zlen
-        t1cv = [list(struct.unpack("<64I", body[base + r * 256:base + (r + 1) * 256]))
-                for r in range(NROWS)]
-        if any(c >= Q for p in t1cv for c in p):
-            return False
-        o = base + len(flat_polys(t1cv))
-        t1cm = [list(struct.unpack("<64I", body[o + r * 256:o + (r + 1) * 256]))
-                for r in range(NROWS)]
-        if any(c >= Q for p in t1cm for c in p):
-            return False
-        o += len(flat_polys(t1cm))
-        t1 = {"cv": t1cv, "cm": t1cm}
+        dcv = bytes(body[base:base + 32])
+        dcm = bytes(body[base + 32:base + 64])
+        o = base + 64
         if is_in:
-            t1["pk"] = [list(struct.unpack("<64I", body[o + r * 256:o + (r + 1) * 256]))
-                        for r in range(3)]
-            if any(c >= Q for p in t1["pk"] for c in p):
-                return False
-            o += 768
-            t1["n"] = [list(struct.unpack("<64I", body[o + r * 256:o + (r + 1) * 256]))
-                       for r in range(3)]
-            if any(c >= Q for p in t1["n"] for c in p):
-                return False
-            o += 768
+            dpk = bytes(body[base + 64:base + 96])
+            dn = bytes(body[base + 96:base + 128])
+            o = base + 128
             zb = o
             zmain = unpack_mixed(bytes(body[zb:zb + 3000]), 25, M_OFF, M_MIN, M_MAX, M_BITS)
             zam = unpack_mixed(bytes(body[zb + 3000:zb + 3216]), 1, M_OFF_A, M_MIN_A,
@@ -1027,30 +1010,37 @@ def verify_mixed(Amats, stmt, proof: bytes, ctx, is_in: bool) -> bool:
                                M_MAX_A, M_BITS_A)
             z = {"b": zmain[0:1], "a": zam, "rv": zmain[1:11], "rm": zmain[11:21]}
         u = struct.unpack("<I", body[off + 2 * j * 4:off + (2 * j + 1) * 4])[0]
-        t1list = [(b"t1cv", flat_polys(t1["cv"])), (b"t1cm", flat_polys(t1["cm"]))]
+        t1list = [(b"t1cv", dcv), (b"t1cm", dcm)]
         if is_in:
-            t1list += [(b"t1pk", flat_polys(t1["pk"])), (b"t1n", flat_polys(t1["n"]))]
+            t1list += [(b"t1pk", dpk), (b"t1n", dn)]
         c = expand_chal(mixed_challenge(pubs, salt, j, t1list, u, ctx, is_in))
-        # cv equation: A*rv + za == t1cv + c*cv
+        # cv equation, recomputed: A*rv + za - c*cv hashes to dcv
         az = matvec(Av, z["rv"])
+        t1rows = []
         for r in range(NROWS):
             lhs = padd(az[r], z["a"][0])
-            rhs = padd(t1["cv"][r], pmul_nwc(c, cv[r]))
-            if lhs != rhs:
-                return False
+            cy = pmul_nwc(c, cv[r])
+            t1rows.append([(a - b) % Q for a, b in zip(lhs, cy)])
+        if blake3(flat_polys(t1rows)) != dcv:
+            return False
         # cm equation: + c*link on the left
         azm = matvec(Am, z["rm"])
+        t1rows = []
         for r in range(NROWS):
             lhs = padd(padd(azm[r], z["a"][0]), pmul_nwc(c, link[r]))
-            rhs = padd(t1["cm"][r], pmul_nwc(c, cm[r]))
-            if lhs != rhs:
-                return False
+            cy = pmul_nwc(c, cm[r])
+            t1rows.append([(a - b) % Q for a, b in zip(lhs, cy)])
+        if blake3(flat_polys(t1rows)) != dcm:
+            return False
         if is_in:
-            for tkey, mat, y in (("pk", Ap, pk), ("n", An, n)):
+            for mat, y, d in ((Ap, pk, dpk), (An, n, dn)):
                 azs = matvec_small(mat, z["sk"])
+                t1rows = []
                 for r in range(3):
-                    if azs[r] != padd(t1[tkey][r], pmul_nwc(c, y[r])):
-                        return False
+                    cy = pmul_nwc(c, y[r])
+                    t1rows.append([(a - b) % Q for a, b in zip(azs[r], cy)])
+                if blake3(flat_polys(t1rows)) != d:
+                    return False
         Bm, Ba = M_RESP, M_RESP_A
         for key in z:
             B = Ba if key == "a" else Bm

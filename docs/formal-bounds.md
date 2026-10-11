@@ -25,6 +25,12 @@ the library zero-dependency — no `kani` crate in `[dependencies]`).
 
 Notes:
 
+- v7 digest cutover (2026-10-11) touches no harnessed arithmetic:
+  `inner_prod`, `response_ok`, ring ops, and the balance predicate are
+  byte-identical code; the new `sub_mod` recompute path is covered by the
+  pre-existing `h_sub_mod_bounded` harness plus the 10,184-mutant
+  exhaustive sweep and the V2b re-mutation kill (operand swap caught by
+  roundtrip). Fast suite (9/9) re-run green post-v7.
 - Kani caught one HARNESS bug during development (`h_centered_range`
   asserted the range over unreduced inputs; `centered` is only specified
   for `c < Q`, matching all call sites — precondition added, then green).

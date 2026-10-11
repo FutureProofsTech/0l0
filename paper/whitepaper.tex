@@ -22,12 +22,12 @@ We describe a post-quantum zero-knowledge proof engine and the
 confidential-transfer protocol it serves, implemented from scratch in
 safe, dependency-free Rust. Three relations share one Lyubashevsky
 engine over $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$: $R^*$ (short preimage,
-3545-byte proofs), $R_{\mathrm{bin}}$ (binary witness, same wire), and
+1273-byte proofs), $R_{\mathrm{bin}}$ (binary witness, same wire), and
 $R_{\mathrm{mixed}}$ (full transfer notes: value and note commitments,
-address linkage, nullifiers, amount elements — 9401/7385-byte proofs).
+address linkage, nullifiers, amount elements — 3385/2841-byte proofs).
 The chain layer validates transfers fail-closed with genuine proofs
-($\approx 33.6$ KB proofs per 2-in-2-out transaction, $\approx 51$ KB on the
-wire, $\approx 2$ ms to verify).
+($\approx 12.5$ KB proofs per 2-in-2-out transaction, $\approx 29.5$ KB on the
+wire, $\approx 1.8$ ms to verify).
 No trusted setup; nothing in the design is vulnerable to Shor's
 algorithm. This paper states the protocols, exact parameters, three
 theorems with their measured evidence, and the explicitly open items —
@@ -84,7 +84,7 @@ $S_a$ & $2^{26}$ & amount-element mask half-width \\
 $w_c$ & $26$ & challenge weight (nonzero $\pm 1$ coefficients) \\
 $\tau$ & $1$ & rounds (v4 cutover; was $2$) \\
 retries & $8$ ($R^*$), $16$ (mixed) & rejection attempts per round/salt \\
-proofs & $3545$ / $9401$ / $7385$ & $R^*$, mixed-in, mixed-out (bytes) \\
+proofs & $1273$ / $3385$ / $2841$ & $R^*$, mixed-in, mixed-out (bytes, v7) \\
 \bottomrule
 \end{tabular}
 \caption{Frozen parameters (v4/v6 cutover, 2026-10-10).}
@@ -114,10 +114,15 @@ $R^*$ per proof with caller salt $s$ (one round at v4):
   else retry (at most $8$ attempts, else \textsf{SamplingExhausted}).
 \end{enumerate}
 The proof is
-$\mathit{version}\Vert t_1\Vert z\Vert u_0\,v_0\Vert s$ ($3545$ bytes,
-version $4$; $v_0$ canonically zero). The verifier re-derives the
-challenge and checks $A\cdot z = t_1 + c\star y$, the response bound,
-decoding canonicality, and the $v_0$ zero. The challenge space is
+$\mathit{version}\Vert d\Vert z\Vert u_0\,v_0\Vert s$ ($1273$ bytes,
+version $7$; $d = H(t_1)$ is the $32$ B mask-commitment digest, $v_0$
+canonically zero). The verifier re-derives the
+challenge from the digest, recomputes $t_1' = A\cdot z - c\star y$,
+and checks $H(t_1') = d$ plus the response bound,
+decoding canonicality, and the $v_0$ zero (v7 cutover: the $2304$ B
+$t_1$ section is not sent — the digest check replaces the
+$A\cdot z = t_1 + c\star y$ equation, tautological under recompute;
+see \texttt{0l0\_chain/v7-digests.md}). The challenge space is
 $\binom{64}{26}\cdot 2^{26} = 2^{85.06}$: forking error $\approx 2^{-85.1}$
 (owner decision, 2026-10-10; was $2^{-170.1}$ over two rounds).
 
@@ -125,7 +130,7 @@ $R_{\mathrm{mixed}}$ follows the same shape per block (independent mask
 streams with domain tags \texttt{0xB0}--\texttt{0xB4}), one sparse
 challenge for all blocks, per-block responses $z = r + c\star\mathit{secret}$,
 a packing scalar $u = \sum\langle r,r\rangle$ over the round's blocks, and
-per-equation $t_1$ sections. The output-note challenge additionally binds
+per-equation $H(t_1)$ digests ($32$ B each — v7, as in $R^*$). The output-note challenge additionally binds
 the flat recipient (\texttt{yrc}, v5 change); the input challenge binds
 address and nullifier (\texttt{ypk}, \texttt{yn}). Caller salt search
 ($64$ transcript-bound salts
@@ -135,13 +140,14 @@ $\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output).
 
 The chain layer (\texttt{sq-chain}) assembles transfers
 ($1$--$8$ inputs, $1$--$8$ outputs, transparent fee) and validates
-shape $\to$ membership $\to$ freshness $\to$ balance $\to$ proofs,
-fail-closed with the first violation (balance first: microsecond
+shape $\to$ membership $\to$ lookup $\to$ freshness $\to$ balance $\to$ proofs,
+fail-closed with the first violation (inputs travel as leaf references;
+note bodies load from validator state; balance first: microsecond
 rejection of imbalanced spam before millisecond proofs run). Proof contexts bind
 $\mathit{cid}\Vert\mathit{proto}\Vert h_{tx}$ (no cross-chain/cross-tx
-replay, exhibited). A reference 2-in-2-out transaction is $\approx 33.6$ KB
-proofs ($\approx 51$ KB on the wire with leaf-ref inputs, statements, paths and $\Delta r$)
-and verifies in $\approx 2$ ms ($\approx 500$/s per core, bandwidth-bound
+replay, exhibited). A reference 2-in-2-out transaction is $\approx 12.5$ KB
+proofs ($\approx 29.5$ KB on the wire with leaf-ref inputs, statements, paths and $\Delta r$)
+and verifies in $\approx 1.8$ ms ($\approx 550$/s per core, bandwidth-bound
 network-wide; see \texttt{0l0\_chain/tps-estimate.md}).
 
 \section{Theorems}
@@ -171,7 +177,11 @@ facing a $q^{-576}$ direct-equation barrier (20,000-trial game, 0 accepts).
 \noindent\textit{Sketch.} Same masks at the fork give
 $\Delta z = \Delta c\star w$; invertible $\Delta c$ yields
 $w^* = \Delta c^{-1}\star\Delta z$ exactly, and the linear claims are checked
-on $w^*$ directly — no slack bound is needed. No verifier equation can pin
+on $w^*$ directly — no slack bound is needed. v7 sends $H(t_1)$ instead
+of $t_1$ (verifier recomputes): the forking argument is identical
+($c$ is still unpredictable at commit time), and grinding now faces a
+$256$-bit digest fixed point per attempt on top of the $2^{-85.1}$
+forking term. No verifier equation can pin
 exact-equality quadratics on its own (kernel-ambiguity argument); packing,
 binarity, and amount consistency close through extraction \emph{as
 completeness} — see the scope remark below. \hfill $\square$
@@ -209,27 +219,33 @@ zero and enforced. \hfill $\square$
 
 \section{Measured evidence (release, x86-64, i5-14400F)}
 
-130/130 engine tests plus 29/29 chain tests green; 11/11 official BLAKE3
+130/130 engine tests plus 33/33 chain tests green; 11/11 official BLAKE3
 KATs plus official XOF vectors plus a 17-size reference-binary cross-check
 (KAT-insufficiency exhibited: the official vectors alone miss a
 split/counter mutation, caught only by the extended-size cross-check);
 Kani 11/11 harnesses \textsc{verified} (\texttt{docs/formal-bounds.md}),
 incl.\ two compositional $i128$-accumulator proofs and three mixed
-amount-bound harnesses, re-verified post-cutover with a 2026-10-11
-\texttt{response\_ok} re-confirmation; targeted re-mutation rounds 1--3,
-16/16 killed (plus the 190-mutant baseline campaign); dudect timing suites
+amount-bound harnesses, re-run post-v7 (fast suite green; math harnesses
+untouched by the cutover) with a 2026-10-11
+\texttt{response\_ok} re-confirmation; targeted re-mutation rounds 1--4,
+25/25 killed, incl.\ a v7 round executing digest-removal, recompute-swap,
+and shared-schedule mutants live (plus the 190-mutant baseline campaign);
+dudect timing suites
 (quarantined under load); an independent Python model produces
 byte-identical proofs (6/6 $R^*$, 1/1 $R_{\mathrm{bin}}$, 2/2 $R_{\mathrm{mixed}}$
-full vectors plus 13/13, 6/6, 7/7 mutant agreement); tiny-model extractors
+full vectors plus 13/13, 8/8, 10/10 mutant agreement); tiny-model extractors
 recover witnesses on all 488 usable challenge pairs per relation with zero
-direct grinds;
-exhaustive single-bitflip sweeps (30,856 $R^*$, 74,248 constrained mixed)
-all reject; libFuzzer 9.3M $+$ 91M/86k mixed $+$ 79M/236M tx $+$ 25.8k
-roundtrip runs clean (0 crashes, corpus kept); Miri full-lib run green plus
-\texttt{mixed\_in\_roundtrip} \textsc{pass} (2540 s);
-$R^*$ prove p50 $282\,\mu\mathrm{s}$, verify $143\,\mu\mathrm{s}$;
-mixed-in prove $\approx 2.8$ ms / verify $532\,\mu\mathrm{s}$, mixed-out
-prove $\approx 0.57$ ms / verify $418\,\mu\mathrm{s}$.
+direct grinds (re-run post-v7);
+exhaustive single-bitflip sweeps (10,184 $R^*$, 26,120 constrained mixed-in,
+21,768 constrained mixed-out)
+all reject; libFuzzer 12.4M parse $+$ 132M mixed-parse runs clean on the
+v7 codec plus 75M tx-deserialize runs clean (0 crashes, corpora kept);
+Miri full-lib run green plus
+\texttt{mixed\_in\_roundtrip} \textsc{pass} (2541 s, re-run post-v7);
+$R^*$ prove p50 $282\,\mu\mathrm{s}$, verify $121\,\mu\mathrm{s}$;
+mixed-in prove $\approx 2.7$ ms / verify $512\,\mu\mathrm{s}$, mixed-out
+prove $\approx 1.2$ ms / verify $365\,\mu\mathrm{s}$ (frozen-vector
+single-salt draws).
 
 \section{Open items (exact statements)}
 

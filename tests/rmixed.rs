@@ -126,8 +126,8 @@ fn mixed_three_way_separation() {
     let (ps, _): (sq_pq::proof::Proof, [u8; 32]) = prove_ok(&am, &w, &ys, t, 0x33);
     let (wm, sm): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     let (pm, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &wm, &sm, 0xE1, None);
-    // R* proof bytes are the wrong length for mixed parse (v4 3545 vs v6
-    // 9401) — framing rejects before any crypto runs.
+    // R* proof bytes are the wrong length for mixed parse (v7 1273 vs v7
+    // 3385) — framing rejects before any crypto runs.
     assert!(MixedProofIn::from_slice(&ps.to_bytes()).is_err());
     // Mixed proof under R* verify: version differs → parse rejects.
     assert!(sq_pq::proof::Proof::from_slice(&pm.to_bytes()).is_err());
@@ -139,20 +139,20 @@ fn mixed_three_way_separation() {
 /// Covers every proof byte EXCEPT the `z_b` (amount-bit response) regions —
 /// `z_b` participates in NO verifier equation (bound-checked only), so its
 /// flips survive by architecture, not by accident (see
-/// `mixed_zb_unconstrained_range_gap`). Everything else — `t1` sections,
+/// `mixed_zb_unconstrained_range_gap`). Everything else — digest sections,
 /// `z_sk`/`z_rv`/`z_rm`/`z_a` responses, packing scalars, reserved words,
-/// salt, version — must reject: 150,664 mutants, all must fail.
-/// Runtime ~4 min release (verify ~1.5 ms); the output-note wire shares
+/// salt, version — must reject: 26,120 mutants, all must fail.
+/// Runtime ~1 min release; the output-note wire shares
 /// all code paths (differential-tested identical logic).
 #[test]
 fn mixed_wire_exhaustive_bitflip_constrained() {
-    // `z_b` regions (wire indices): round `j` body starts at `1 + j*9360`
-    // (byte 0 is the version); `t1` fills the first 6144 B
-    // (`2304+2304+768+768`); `z_b` is the next 120 B (64 coeffs × 15-bit
+    // `z_b` regions (wire indices): round `j` body starts at `1 + j*3344`
+    // (byte 0 is the version); digests fill the first 128 B
+    // (`32×4`); `z_b` is the next 120 B (64 coeffs × 15-bit
     // offset-binary words). Skipped here (all TAU rounds), pinned open in
     // the tripwire below.
-    const ROUND: usize = 9360;
-    const ZB_OFF: usize = 2304 + 2304 + 768 + 768;
+    const ROUND: usize = 3344;
+    const ZB_OFF: usize = 128;
     const ZB_LEN: usize = 120;
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
@@ -192,7 +192,7 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
 /// it — the statement commits solely to the amount ELEMENT (`z_a`), and
 /// the binary equation + bit↔element consistency live only in the
 /// prover-side relation and the extractor's checklist. Consequences,
-/// all verified by this test's existence (byte 6145 = round-0 `z_b`
+/// all verified by this test's existence (byte 129 = round-0 `z_b`
 /// start; these exact flips verify OK):
 /// - the proof does NOT establish `0 ≤ a < 2^20`, only `|a| < 2^27` centered;
 /// - a custom prover (reimplementing the documented deterministic
@@ -225,13 +225,13 @@ fn mixed_zb_unconstrained_range_gap() {
     // low-bit flips inside round-0 `z_b` verify OK.
     for b in 0..5u32 {
         let mut tmp: [u8; M_IN_BYTES] = raw;
-        tmp[6145] ^= 1 << b;
+        tmp[129] ^= 1 << b;
         let res: Result<(), Error> = MixedProofIn::from_bytes(&tmp)
             .map(|pp| verify_mixed_in(&a, &s, &pp, None))
             .and_then(|r| r);
         assert!(
             res.is_ok(),
-            "O-RANGE tripwire tripped at 6145:{b} — if range now closes, \
+            "O-RANGE tripwire tripped at 129:{b} — if range now closes, \
              delete this test and restore the full-wire sweep"
         );
     }
@@ -265,20 +265,21 @@ fn mixed_framing_reads_exactly_two_tau_slots() {
 /// Exhaustive single-bitflip sweep over the CONSTRAINED output-note wire.
 ///
 /// Closes the input-only gap in the sweep coverage: every output proof
-/// byte EXCEPT the `z_b` region (round: `t1` 4608 B, then `z_b` 120 B at
-/// `[4609, 4729)`) must reject — 58,120 mutants. `z_b` is skipped for the
+/// byte EXCEPT the `z_b` region (round: digests 64 B, then `z_b` 120 B at
+/// `[65, 185)`) must reject — 21,768 mutants. `z_b` is skipped for the
 /// same O-RANGE reason as the input sweep (bound-checked only); the input
 /// tripwire plus the forge exhibit carry the positive evidence for both
 /// sides (identical bound-only mechanism via `responses_ok_out`).
 #[test]
 fn mixed_out_wire_exhaustive_bitflip_constrained() {
-    use sq_pq::mixed::{MixedProofOut, MixedWitnessOut};
-    const ZB_OFF_OUT: usize = 4608;
+    use sq_pq::mixed::MixedProofOut;
+    const ZB_OFF_OUT: usize = 64;
     const ZB_LEN: usize = 120;
     let a: MixedMatsIn = mats_in();
     let ao: MixedMatsOut = mats_out(&a);
     let (_, s0): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
-    let (wo, so): (MixedWitnessOut, MixedStmtOut) = sample_mixed_out_for(&ao, &s0.pk, &[0xD2; 32]);
+    let (wo, so): (sq_pq::mixed::MixedWitnessOut, MixedStmtOut) =
+        sample_mixed_out_for(&ao, &s0.pk, &[0xD2; 32]);
     let (p, _): (MixedProofOut, [u8; 32]) = prove_mixed_out_ok(&ao, &wo, &so, 0xE2, None);
     let raw: [u8; M_OUT_BYTES] = p.to_bytes();
     let in_zb: fn(usize) -> bool = |i| (1 + ZB_OFF_OUT..1 + ZB_OFF_OUT + ZB_LEN).contains(&i);

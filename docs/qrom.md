@@ -9,7 +9,10 @@ missing and the concrete loss formula the audit must evaluate.
 Per-round challenge space: sparse ternary weight-26 over 64 slots,
 `|C| = C(64,26)·2^26 ≈ 2^85.1`. One round (TAU=1, v4 cutover):
 grinding bound `≈ 2^-85.1` (pinned by `grinding_space_floor`, exhibited by
-the 20k-trial grinding game at 0 accepts and the 30,856-bitflip sweep).
+the 20k-trial grinding game at 0 accepts and the 10,184-bitflip sweep).
+v7 additionally binds `H(t1)` (recomputed): per-attempt forgery faces a
+256-bit digest fixed point on top of the forking term (see
+`0l0_chain/v7-digests.md`).
 Fiat-Shamir is applied to a 2-round public-coin protocol with
 commit-then-challenge structure and transcript-bound commitments.
 

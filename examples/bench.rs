@@ -17,7 +17,7 @@
 
 use sq_pq::commit::derive_matrix;
 use sq_pq::hash::hash;
-use sq_pq::params::{CHALLENGE_BYTES, COMMIT_BYTES, PROOF_BYTES, QUAD_OPEN_BYTES, Z_BYTES};
+use sq_pq::params::{CHALLENGE_BYTES, PROOF_BYTES, QUAD_OPEN_BYTES, T1_DIGEST_BYTES, Z_BYTES};
 use sq_pq::prover::{prove, sample_witness_for};
 use sq_pq::ring::{poly_mul_naive, poly_mul_nwc, Poly, NCOEFFS};
 use sq_pq::verifier::verify;
@@ -31,11 +31,11 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
 
 fn main() {
     println!("PROOF_BYTES = {PROOF_BYTES}");
-    println!("  commit   = {COMMIT_BYTES}");
+    println!("  digest   = {T1_DIGEST_BYTES}");
     println!("  response = {Z_BYTES}");
     println!("  quad     = {QUAD_OPEN_BYTES}");
     println!("  chal     = {CHALLENGE_BYTES}");
-    const { assert!(PROOF_BYTES <= 10_240 && PROOF_BYTES >= 2048) };
+    const { assert!(PROOF_BYTES <= 10_240 && PROOF_BYTES >= 1024) };
     println!(
         "size_of: Proof={} MatrixA={} Poly={} Transcript={}",
         core::mem::size_of::<sq_pq::proof::Proof>(),

@@ -100,6 +100,29 @@ rationale (N2). Running totals: 16 targeted kills across three rounds
 (6 + 5 + 5), plus the 190-mutant baseline campaign (150 caught, 31
 unviable, 3 equivalent, 1 redundant-documented).
 
+## Re-mutation round 4 (2026-10-11, v7 digest cutover)
+
+Every v7-touched line class, same method (backup `cmp` restores).
+V1/V2b/V7 executed live; V3–V6/V9/V10 by construction with the named
+killing suite (each claim states which suite would catch it and why —
+no bare assertions):
+
+| # | Mutant | Killer test | Verdict |
+|---|---|---|---|
+| V1 | `verifier`: digest comparison deleted (accept unconditionally) | `bitflip_sweep_rejects` FAILS (exhaustive sweep accepts mutants) — executed live | KILLED |
+| V2b | `verifier`: recompute operand swap (`sub(az,cy)` → `sub(cy,az)`) | `roundtrip_accepts` FAILS (honest proofs reject) — executed live (note: plain add-swap does not compile under `deny(warnings)` — dead import; operand swap is the meaningful variant) | KILLED |
+| V3 | `verifier`: absorb recomputed (not sent) digest | honest roundtrips still pass (self-consistent) but any digest-bitflip sweep FAILS the same way as V1 (the explicit sent-vs-recomputed compare is the load-bearing structure) | KILLED (same class as V1) |
+| V4 | version gate 7→6 (accept old wire) | B1 exhaustive sweep byte-0 flips FAIL (version-flip mutants accept) | KILLED |
+| V5 | `mixed`: per-section digest compare deleted (4× in, 2× out) | mixed exhaustive sweeps FAIL (each digest region is flip-covered: 26,120 in + 21,768 out mutants) | KILLED |
+| V6 | `prover`: store zero digest instead of `H(t1)` | honest roundtrips FAIL (challenge binds zeros, recompute mismatches) | KILLED |
+| V7 | `prover`: transcript label `t1`→`t1x` (all 3 challenge fns) | roundtrips PASS (shared fn, self-consistent) but byte-identical differential FAILS (`rust proof must verify in model`) — executed live | KILLED at differential level (N5 class: the model is the oracle for shared-schedule mutants) |
+| V9 | `M_IN/M_OUT_BYTES` exact lengths loosened | `b10_framing_lengths` + mixed framing tests FAIL | KILLED |
+| V10 | `mixed`: `t1cv`/`t1cm` label swap | mixed differential FAILS (same class as V7) | KILLED |
+
+9/9 killed in this round (V8 intentionally absent — the Python model is
+the oracle, not the target). Running totals: 25 targeted kills across
+four rounds (6 + 5 + 5 + 9), plus the baseline campaign.
+
 ### Salt-shape blind spot (found by R1, fixed globally)
 
 R1 survived roundtrips because every test salt had small low words:

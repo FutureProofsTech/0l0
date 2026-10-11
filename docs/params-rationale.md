@@ -36,12 +36,12 @@
   soundness is the owner-accepted level, below the former `2^-128`
   target; QROM stays heuristic — `docs/qrom.md`).
 
-## Budget (`3545 B`, was `7361 B`)
+## Budget (`1273 B`, was `3545 B` at v4/v6, `7361 B` at v3)
 
-- One round `t1 (2304 B) ‖ z (1200 B)` + packing block 8 (`u0 v0`) +
-  challenge block 32 (salt) + 1 version byte = `3545 B`
-  (compile-time asserted; TAU=1 cutover halved the rounds and removed
-  312 B of reserved zeros — the wire is exact).
+- One round `H(t1)` digest (32 B) `‖ z (1200 B)` + packing block 8
+  (`u0 v0`) + challenge block 32 (salt) + 1 version byte = `1273 B`
+  (compile-time asserted; v7 deleted the 2304 B `t1` sections —
+  verifier recomputes, see `0l0_chain/v7-digests.md`; the wire is exact).
 - Cost of the trade: none on rate (per-round acceptance unchanged);
   soundness `2^-170 → 2^-85` ROM (owner decision, recorded in
   `docs/extraction.md` section 4). v3 timings kept below for history:

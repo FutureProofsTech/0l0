@@ -68,7 +68,7 @@ fn decode_z_packed_length_rule() {
     // A valid block is embedded in a real proof (round-0 z region).
     let (_, _, _, _, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    let zb: usize = 1 + sq_pq::params::COMMIT_BYTES;
+    let zb: usize = 1 + sq_pq::params::T1_DIGEST_BYTES;
     let good: &[u8] = &raw[zb..zb + sq_pq::params::Z_PACKED_BYTES];
     assert!(decode_z_packed(good).is_ok());
     for len in [0, 1, 1199, 1201, 2400] {
@@ -141,22 +141,23 @@ fn salt_is_bound_not_canonicalized() {
     );
 }
 
-/// Rule C9: round-block offsets are exact — `t1`/`z` region confusion fails.
-/// Flipping the last byte of round-0 `t1` (wire `COMMIT_BYTES`) must reject.
+/// Rule C9: round-block offsets are exact — digest/`z` region confusion fails.
+/// Flipping the last byte of the round-0 digest (wire `T1_DIGEST_BYTES`)
+/// must reject.
 #[test]
 fn round_block_boundary() {
     let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     let mut tmp: [u8; PROOF_BYTES] = raw;
-    tmp[1 + sq_pq::params::COMMIT_BYTES - 1] ^= 0x01;
+    tmp[1 + sq_pq::params::T1_DIGEST_BYTES - 1] ^= 0x01;
     assert!(Proof::from_bytes(&tmp)
         .map(|pp| verify(&a, &y, t, &pp))
         .and_then(|r| r)
         .is_err());
-    // Sanity: ROUND_BYTES really is the round stride (t1 ++ z).
+    // Sanity: ROUND_BYTES really is the round stride (digest ++ z).
     assert_eq!(
         ROUND_BYTES,
-        sq_pq::params::COMMIT_BYTES + sq_pq::params::Z_PACKED_BYTES
+        sq_pq::params::T1_DIGEST_BYTES + sq_pq::params::Z_PACKED_BYTES
     );
 }
 

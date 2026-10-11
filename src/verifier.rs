@@ -1,32 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Verifier: linear equations + response bounds + transcript binding.
+//! Verifier: digest-bound linear equations + response bounds + transcript.
 //!
 //! Per round `j`, with challenge `c_j` re-derived from the transcript over
-//! the proof's own `(t1_j, u_j)` plus all public inputs (including the
+//! the proof's own digest `d_j` plus all public inputs (including the
 //! packing scalar `t`), checks:
-//! 1. `A·z_j = t1_j + c_j⋆y` (NWC products, exact `u64` arithmetic).
+//! 1. `H(A·z_j − c_j⋆y) = d_j` (v7: recompute-`t1`, don't send — the
+//!    digest check REPLACES the `A·z = t1 + c⋆y` equation, which holds by
+//!    construction under recompute; see `0l0_chain/v7-digests.md`).
 //! 2. `‖z_j‖_∞ ≤ RESP_BOUND` (centered).
-//! 3. Decoding canonicality (`< Q` coefficients, reserved zeros zero).
+//! 3. Decoding canonicality (packed-word ranges; digests need none).
 //!
 //! Packing scalars `(u_j, v_j)` are transcript-bound (they feed the
 //! challenge) and range-checked; the packing-sufficiency aggregation (an
 //! equation checkable without `w`) is the labeled P5-follow-up — see
-//! `docs/results.md`. Forgery without a satisfying witness must grind the
-//! transcript challenge (`≈2^-170` over two rounds, ROM).
+//! `docs/results.md`. Forgery without a satisfying witness must produce a
+//! 256-bit digest fixed point per attempt (ROM); knowledge soundness is
+//! the unchanged `2^-85.1` forking argument.
 
 use crate::commit::{commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA};
 use crate::error::{Error, Result};
 use crate::params::{M_COLS, N_ROWS, PROOF_VERSION, Q, RESP_BOUND, TAU};
-use crate::proof::{
-    decode_poly, decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF,
-};
+use crate::proof::{decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF};
 use crate::prover::{
     centered, digest_publics, expand_challenge, round_challenge, round_challenge_bin,
     round_challenge_ctx, Publics,
 };
-use crate::ring::{add_mod, poly_mul_nwc, Poly, NCOEFFS};
+use crate::ring::{poly_mul_nwc, sub_mod, Poly, NCOEFFS};
 
 /// Verify `proof` against `(a, y, t)`.
 ///
@@ -165,45 +166,48 @@ struct VerifyRound<'a> {
     bin: bool,
 }
 
-/// One round: decode → challenge → linear equation → bounds.
+/// One round: decode → challenge → digest-bound equation → bounds.
 fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>) -> Result<()> {
     let base: usize = round_off(inp.round);
-    // Decode `t1` (range-checked).
-    let mut t1: [Poly; N_ROWS] = [[0; NCOEFFS]; N_ROWS];
-    for (r, slot) in t1.iter_mut().enumerate() {
-        *slot = decode_poly(&inp.proof.body[base + r * NCOEFFS * 4..base + (r + 1) * NCOEFFS * 4])?;
-    }
+    // Round digest (any 32 B valid — no canonicality trap).
+    let mut digest: [u8; 32] = [0; 32];
+    digest.copy_from_slice(&inp.proof.body[base..base + crate::params::T1_DIGEST_BYTES]);
     // Decode `z` (packed, range-checked: canonicality + bound together).
-    let zb: usize = base + crate::params::COMMIT_BYTES;
+    let zb: usize = base + crate::params::T1_DIGEST_BYTES;
     let z: [Poly; M_COLS] =
         decode_z_packed(&inp.proof.body[zb..zb + crate::params::Z_PACKED_BYTES])?;
-    // Re-derive the challenge from the proof's own commitments (plus `t`,
+    // Re-derive the challenge from the proof's own digest (plus `t`,
     // plus `ctx` on the context-bound path).
     let u: u32 = decode_u32(
         &inp.proof.body[PACK_OFF + (2 * inp.round) * 4..PACK_OFF + (2 * inp.round + 1) * 4],
     )?;
     let c_seed: [u8; 32] = if inp.bin {
-        round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1, u, inp.ctx)
+        round_challenge_bin(inp.pubs, inp.salt, inp.round, &digest, u, inp.ctx)
             .map_err(|_| Error::VerificationFailed)?
     } else {
         match inp.ctx {
-            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)
+            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &digest, u, c)
                 .map_err(|_| Error::VerificationFailed)?,
-            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)
+            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &digest, u)
                 .map_err(|_| Error::VerificationFailed)?,
         }
     };
     let c: Poly = expand_challenge(&c_seed);
-    // Linear equation: `A·z = t1 + c⋆y` per row (fast NTT path with
-    // hoisted matrix; equivalence proven by `commit_fast_matches_naive`).
+    // Recompute `t1' = A·z − c⋆y` per row (fast NTT path with hoisted
+    // matrix; equivalence proven by `commit_fast_matches_naive`) and
+    // check its digest against the proof's. This REPLACES the v6 equation
+    // check (tautological under recompute) — the binding is the 256-bit
+    // fixed point, not the linear equation (see `0l0_chain/v7-digests.md`).
     let az: Commitment = commit_precomputed(antt, &z);
+    let mut t1p: Commitment = [[0; NCOEFFS]; N_ROWS];
     for r in 0..N_ROWS {
         let cy: Poly = poly_mul_nwc(&c, &inp.y[r]);
         for k in 0..NCOEFFS {
-            if az[r][k] != add_mod(t1[r][k], cy[k]) {
-                return Err(Error::VerificationFailed);
-            }
+            t1p[r][k] = sub_mod(az[r][k], cy[k]);
         }
+    }
+    if crate::prover::t1_digest(&t1p) != digest {
+        return Err(Error::VerificationFailed);
     }
     // Response bound (centered).
     let bound: i64 = i64::from(RESP_BOUND);

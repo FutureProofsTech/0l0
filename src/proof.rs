@@ -1,32 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Versioned proof wire format (v3: hardened params, 15-bit responses).
+//! Versioned proof wire format (v7: digests replace `t1`, 1273 B).
 //!
-//! Body layout (round blocks: `t1` LE32 coeff-major; `z` 15-bit packed
+//! Body layout (round blocks: `H(t1)` digest; `z` 15-bit packed
 //! LSB-first coeff-major):
 //! ```text
-//! round j (3504 B each, j = 0..TAU):
-//!   t1_j : mask commitment, 9 polys  (2304 B)
+//! round j (1232 B each, j = 0..TAU):
+//!   d_j  : mask-commitment digest H(t1_j), 32 B (any bytes valid —
+//!          the verifier recomputes t1'_j = A·z_j − c_j⋆y and checks
+//!          the digest; see 0l0_chain/v7-digests.md)
 //!   z_j  : response, 640 coeffs × 15 bits (1200 B, no pad bits)
-//! pack (288 B): u0[4] 0[4] u1[4] 0[4] ‖ reserved (272 B zero)
+//! pack (8 B): u0[4] v0[4], v0 canonically zero
 //! (the `v = ⟨r,c⋆w⟩` slots stay zero: its variance leaks `‖cw‖₂`)
-//! chal (64 B):  master salt (32 B) ‖ reserved (32 B zero)
+//! chal (32 B): master salt (no reserved tail)
 //! ```
-//! Total body `7360 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
+//! Total body `1272 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
 //! outside `[Z_PACK_MIN, Z_PACK_MAX]` are non-canonical
-//! ([`Error::MalformedEncoding`]); `t1` coefficients `< Q` as before.
-//! v2 (4577 B) and v1 (6497 B, unpacked) stopped verifying at the v3 cutover.
+//! ([`Error::MalformedEncoding`]). v4 (3545 B, full `t1`) and earlier
+//! stopped verifying at the v7 cutover (version gate).
 
 use crate::error::{Error, Result};
 use crate::params::{
-    CHALLENGE_BYTES, COMMIT_BYTES, M_COLS, PROOF_BYTES, PROOF_VERSION, QUAD_OPEN_BYTES, TAU,
+    CHALLENGE_BYTES, M_COLS, PROOF_BYTES, PROOF_VERSION, QUAD_OPEN_BYTES, T1_DIGEST_BYTES, TAU,
     Z_PACKED_BYTES,
 };
 use crate::ring::{Poly, NCOEFFS};
 
-/// One round block: `t1 ‖ z_packed`.
-pub const ROUND_BYTES: usize = COMMIT_BYTES + Z_PACKED_BYTES;
+/// One round block: `digest ‖ z_packed`.
+pub const ROUND_BYTES: usize = T1_DIGEST_BYTES + Z_PACKED_BYTES;
 /// Offset of round `j` inside the body.
 #[must_use]
 pub const fn round_off(j: usize) -> usize {
@@ -41,8 +43,8 @@ const _: () = assert!(
     CHAL_OFF + CHALLENGE_BYTES == PROOF_BYTES - 1,
     "layout fills body"
 );
-const _: () = assert!(ROUND_BYTES == 3504, "round layout");
-const _: () = assert!(PROOF_BYTES == 3545, "v4 wire size");
+const _: () = assert!(ROUND_BYTES == 1232, "round layout");
+const _: () = assert!(PROOF_BYTES == 1273, "v7 wire size");
 
 /// Versioned proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -333,7 +335,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_size() {
-        assert!(PROOF_BYTES <= 10_240 && PROOF_BYTES >= 2048);
+        assert!(PROOF_BYTES <= 10_240 && PROOF_BYTES >= 1024);
         let p: Proof = Proof {
             version: PROOF_VERSION,
             body: [7; PROOF_BYTES - 1],

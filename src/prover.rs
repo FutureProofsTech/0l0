@@ -19,10 +19,10 @@ use crate::commit::{commit, commit_precomputed, twisted_ntt_matrix, Commitment, 
 use crate::error::{Error, Result};
 use crate::hash::{hash, xof_into};
 use crate::params::{
-    BETA, B_NORM, CHAL_WEIGHT, COMMIT_BYTES, MASK_BOUND, M_COLS, N_ROWS, PROOF_VERSION, Q,
-    RESP_BOUND, SAMPLING_RETRIES, TAU,
+    BETA, B_NORM, CHAL_WEIGHT, MASK_BOUND, M_COLS, N_ROWS, PROOF_VERSION, Q, RESP_BOUND,
+    SAMPLING_RETRIES, TAU,
 };
-use crate::proof::{encode_poly, encode_u32, round_off, Proof, CHAL_OFF, PACK_OFF};
+use crate::proof::{encode_u32, round_off, Proof, CHAL_OFF, PACK_OFF};
 use crate::ring::{add_mod, poly_mul_nwc_pre, twist_ntt, Poly, NCOEFFS};
 use crate::transcript::{Transcript, TAG_PROJ};
 
@@ -168,7 +168,7 @@ pub fn prove(
             bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1, &z)?;
+        store_round(&mut body, j, &t1_digest(&t1), &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
@@ -185,21 +185,39 @@ pub fn prove(
 /// # Errors
 /// * Propagates [`encode_z_packed`] range errors (unreachable: responses
 ///   pass [`response_ok`] before storage).
+///
+/// Mask-commitment digest: `H` over the flat LE32 `t1` bytes (v7).
+///
+/// This is exactly the byte string v6 absorbed into the transcript (which
+/// digests inputs over 1024 B internally), so the digest is the binding
+/// commitment — the verifier recomputes it from `t1' = A·z − c⋆y`.
+#[must_use]
+pub(crate) fn t1_digest(t1: &Commitment) -> [u8; 32] {
+    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
+    for (r, poly) in t1.iter().enumerate() {
+        for (k, coeff) in poly.iter().enumerate() {
+            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
+                .copy_from_slice(&coeff.to_le_bytes());
+        }
+    }
+    hash(&t1bytes)
+}
+
+/// Write one round block (digest + packed response) into the body.
+///
+/// # Errors
+/// * Propagates [`encode_z_packed`] range errors (unreachable: responses
+///   pass [`response_ok`] before storage).
 fn store_round(
     body: &mut [u8; crate::params::PROOF_BYTES - 1],
     j: usize,
-    t1: &Commitment,
+    t1d: &[u8; 32],
     z: &[Poly; M_COLS],
 ) -> Result<()> {
     use crate::proof::encode_z_packed;
     let base: usize = round_off(j);
-    for (r, poly) in t1.iter().enumerate() {
-        encode_poly(
-            poly,
-            &mut body[base + r * NCOEFFS * 4..base + (r + 1) * NCOEFFS * 4],
-        );
-    }
-    let zb: usize = base + COMMIT_BYTES;
+    body[base..base + crate::params::T1_DIGEST_BYTES].copy_from_slice(t1d);
+    let zb: usize = base + crate::params::T1_DIGEST_BYTES;
     encode_z_packed(z, &mut body[zb..zb + crate::params::Z_PACKED_BYTES])
 }
 
@@ -257,12 +275,13 @@ fn prove_round(
         let r: [Poly; M_COLS] = sample_mask(&seed)?;
         let t1: Commitment = commit_precomputed(antt, &r);
         let u: u32 = inner_prod(&r, &r).wrapping_add(inp.u_bias);
+        let t1d: [u8; 32] = t1_digest(&t1);
         let c_seed: [u8; 32] = if inp.bin {
-            round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1, u, inp.ctx)?
+            round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1d, u, inp.ctx)?
         } else {
             match inp.ctx {
-                Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1, u, c)?,
-                None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1, u)?,
+                Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1d, u, c)?,
+                None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1d, u)?,
             }
         };
         let c: Poly = expand_challenge(&c_seed);
@@ -330,7 +349,7 @@ pub(crate) fn prove_with_u_bias(
             bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1, &z)?;
+        store_round(&mut body, j, &t1_digest(&t1), &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
@@ -540,7 +559,7 @@ pub(crate) fn round_challenge(
     t: u32,
     salt: &[u8; 32],
     round: usize,
-    t1: &Commitment,
+    t1d: &[u8; 32],
     u: u32,
 ) -> Result<[u8; 32]> {
     let mut tr: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
@@ -560,14 +579,7 @@ pub(crate) fn round_challenge(
     tr.absorb(b"t", &t.to_le_bytes())?;
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
-    for (r, poly) in t1.iter().enumerate() {
-        for (k, coeff) in poly.iter().enumerate() {
-            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
-                .copy_from_slice(&coeff.to_le_bytes());
-        }
-    }
-    tr.absorb(b"t1", &t1bytes)?;
+    tr.absorb(b"t1", t1d)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
@@ -591,7 +603,7 @@ pub(crate) fn round_challenge_ctx(
     t: u32,
     salt: &[u8; 32],
     round: usize,
-    t1: &Commitment,
+    t1d: &[u8; 32],
     u: u32,
     ctx: &[u8],
 ) -> Result<[u8; 32]> {
@@ -611,14 +623,7 @@ pub(crate) fn round_challenge_ctx(
     tr.absorb(b"ctx", ctx)?;
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
-    for (r, poly) in t1.iter().enumerate() {
-        for (k, coeff) in poly.iter().enumerate() {
-            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
-                .copy_from_slice(&coeff.to_le_bytes());
-        }
-    }
-    tr.absorb(b"t1", &t1bytes)?;
+    tr.absorb(b"t1", t1d)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
@@ -637,7 +642,7 @@ pub(crate) fn round_challenge_bin(
     pubs: &Publics,
     salt: &[u8; 32],
     round: usize,
-    t1: &Commitment,
+    t1d: &[u8; 32],
     u: u32,
     ctx: Option<&[u8]>,
 ) -> Result<[u8; 32]> {
@@ -662,14 +667,7 @@ pub(crate) fn round_challenge_bin(
     }
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
-    let mut t1bytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
-    for (r, poly) in t1.iter().enumerate() {
-        for (k, coeff) in poly.iter().enumerate() {
-            t1bytes[r * NCOEFFS * 4 + k * 4..r * NCOEFFS * 4 + k * 4 + 4]
-                .copy_from_slice(&coeff.to_le_bytes());
-        }
-    }
-    tr.absorb(b"t1", &t1bytes)?;
+    tr.absorb(b"t1", t1d)?;
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
@@ -734,7 +732,7 @@ fn prove_path(
             bin: false,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1, &z)?;
+        store_round(&mut body, j, &t1_digest(&t1), &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }
@@ -851,7 +849,7 @@ fn prove_bin_path(
             bin: true,
         };
         let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1, &z)?;
+        store_round(&mut body, j, &t1_digest(&t1), &z)?;
         uvs[2 * j] = u;
         uvs[2 * j + 1] = v;
     }

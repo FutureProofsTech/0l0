@@ -55,7 +55,7 @@ pub const TAU: usize = 1;
 /// scalars `u = ⟨r,r⟩`, `v = ⟨r,c⋆w⟩` + reserved) and one challenge block
 /// ([`CHALLENGE_BYTES`]: master salt + reserved; challenge seeds re-derive
 /// from the transcript).
-pub const PROOF_VERSION: u8 = 4;
+pub const PROOF_VERSION: u8 = 7;
 /// Ajtai commitment opening (`N_ROWS` ring elements).
 pub const COMMIT_BYTES: usize = N_ROWS * D * 4;
 /// Response block per repetition, v1 unpacked (`M_COLS` ring elements).
@@ -86,10 +86,14 @@ pub const QUAD_OPEN_BYTES: usize = 2 * TAU * 4;
 /// Challenge block: master salt only (32 B reserved tail removed, same
 /// cutover — challenge seeds re-derive from the transcript).
 pub const CHALLENGE_BYTES: usize = 32;
+/// Mask-commitment digest per round (v7: proofs send `H(t1)`, not `t1` —
+/// the verifier recomputes `t1' = A·z − c⋆y` and checks the digest;
+/// see `0l0_chain/v7-digests.md`). Any 32 B valid (no canonicality trap).
+pub const T1_DIGEST_BYTES: usize = 32;
 /// Total wire bytes: 1 version byte + `TAU` rounds + packing + challenge.
 /// Must stay `≤ 10240` (10 KB envelope) with margin.
 pub const PROOF_BYTES: usize =
-    1 + TAU * (COMMIT_BYTES + Z_PACKED_BYTES) + QUAD_OPEN_BYTES + CHALLENGE_BYTES;
+    1 + TAU * (T1_DIGEST_BYTES + Z_PACKED_BYTES) + QUAD_OPEN_BYTES + CHALLENGE_BYTES;
 
 const _: () = assert!(D == 64, "NTT size assumption");
 const _: () = assert!(Q == 1_073_750_017, "modulus assumption");
@@ -109,8 +113,8 @@ const _: () = assert!(
 );
 const _: () = assert!(PROOF_BYTES <= 10_240, "proof must fit 10 KB envelope");
 const _: () = assert!(
-    PROOF_BYTES >= 2048,
-    "budget sanity: proofs are concise, not tiny"
+    PROOF_BYTES >= 1024,
+    "budget sanity: proofs are concise, not empty (floor lowered at v7: digests replaced 2304 B t1 sections)"
 );
 
 #[cfg(test)]
@@ -120,7 +124,7 @@ mod tests {
     #[test]
     fn budget_in_envelope() {
         assert!(PROOF_BYTES <= 10_240);
-        assert!(PROOF_BYTES >= 2048);
+        assert!(PROOF_BYTES >= 1024);
         assert_eq!(COMMIT_BYTES, 9 * 64 * 4);
         assert!(B_NORM >= 26, "must cover ternary witnesses");
     }

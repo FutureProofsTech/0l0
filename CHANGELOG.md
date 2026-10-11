@@ -1,5 +1,15 @@
 # Changelog (`0l0`)
 
+## Unreleased — v7 digest cutover: recompute-`t1`, don't send (wire 50.6 KB → 29.5 KB)
+
+- Proofs send `H(t1)` (32 B per section) instead of full `t1` sections; the verifier recomputes `t1' = A·z − c⋆y` and checks the digest (replaces the equation check, tautological under recompute). Versions unify at 7 (`PROOF_VERSION`, `MIXED_VERSION`); sizes 1273 / 3385 / 2841 B (were 3545 / 9401 / 7385). Binding re-anchors from inclusion to a 256-bit digest fixed point (strictly stronger per-attempt grinding barrier); forking/extraction argument unchanged (`0l0_chain/v7-digests.md` carries the analysis).
+- Full cutover cycle re-run: byte-identical differentials (6/6+13/13, 1/1+8/8, 2/2+10/10), exhaustive sweeps (10,184 + 26,120 + 21,768), 20k grinding game (0 accepts), 3 forge exhibits re-verified, Kani 9/9 fast re-run, 144M fuzz on the v7 codec (0 crashes), re-mutation round 4 (9/9: digest-removal, recompute-swap, shared-schedule mutants executed live).
+
+## Unreleased — leaf-referenced inputs (wire 61.4 KB → 50.6 KB, no protocol change)
+
+- `TxInput` carries `leaf ‖ nullifier ‖ amount ‖ path` (1832 B); `cv`/`cm`/`pk` load from ledger state by proven leaf (`UnknownNote` gate, fail-closed); nullifiers stay on the wire (spent-set keys); `is_left` path bits packed (28 B/input saved). `FileLedger` gains a `notes.dat` body index (5408 B records, fsync, torn-fail-closed, length-pinned).
+- Tamper tests reworked to ledger-poisoning (same asserted errors, purer isolation: identical body bytes, poisoned lookup); exact codec pins (9858 B 1+1 body, 60332 B max-shape body).
+
 ## Unreleased — codec memory-DoS closed (exact proof lengths)
 
 - `deserialize_proofs` capped proofs at 1 MB each: ~16 MB allocations per

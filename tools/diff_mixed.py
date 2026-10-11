@@ -54,12 +54,13 @@ def main():
     print("mixed-out differential: 1/1 byte-identical")
     base = bytes.fromhex(vals["PROOFMI"][0])
     muts = 0
-    # TAU=1 v6 layout: ver 0, t1cv 1, t1cm 2500, t1pk 5000, zrv 7500, za 9200, salt 9660.
-    # (zb region ~6145-6265 deliberately excluded: O-RANGE, flips survive —
-    # see rmixed::mixed_zb_unconstrained_range_gap.)
-    # TAU=1 trim layout (in 9401 B): ver 0, t1cv 1, t1cm 2500, t1pk 5000,
+    # v7 layout (in 3385 B): ver 0, digests 1/33/65/97, z 129/500/3128,
+    # za 3129/3344, pack 3345, salt 3353/3384.
+    # (zb amount-BIT region 129-248 deliberately excluded: O-RANGE, in-bound
+    # flips survive — see rmixed::mixed_zb_unconstrained_range_gap.)
+    # v6 trim layout (in 9401 B): ver 0, t1cv 1, t1cm 2500, t1pk 5000,
     # zrv 7500, za 9200, salt 9390.
-    for pos in (0, 1, 2500, 5000, 7500, 9200, 9390):
+    for pos in (0, 1, 33, 65, 500, 1500, 3128, 3345, 3353, 3384):
         bad = bytearray(base)
         bad[pos] ^= 0x01
         assert not model.verify_mixed(Amats, stmt, bytes(bad), None, True), f"mutant at {pos}"

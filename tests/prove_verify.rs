@@ -12,7 +12,7 @@ mod common;
 use common::prove_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
-use sq_pq::params::{COMMIT_BYTES, M_COLS, PROOF_BYTES};
+use sq_pq::params::{M_COLS, PROOF_BYTES, T1_DIGEST_BYTES};
 use sq_pq::proof::Proof;
 use sq_pq::prover::{prove, sample_witness_for};
 use sq_pq::ring::Poly;
@@ -70,8 +70,8 @@ fn wrong_t_rejects() {
 fn tampered_response_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (mut p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
-    // Flip a byte inside round-0 `z` (offset 1 + COMMIT_BYTES + 100).
-    p.body[1 + COMMIT_BYTES + 100] ^= 1;
+    // Flip a byte inside round-0 `z` (offset 1 + T1_DIGEST_BYTES + 100).
+    p.body[1 + T1_DIGEST_BYTES + 100] ^= 1;
     assert!(verify(&a, &y, t, &p).is_err());
 }
 
@@ -88,19 +88,20 @@ fn bitflip_sweep_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    // ~61 sampled positions across all regions (full sweep is a nightly job).
-    let mut checked: u32 = 0;
-    let mut i: usize = 0;
-    while i < PROOF_BYTES {
-        let mut tmp: [u8; PROOF_BYTES] = raw;
-        tmp[i] ^= 1;
-        // Position 0 is the version byte: any flip must fail at parse.
-        let res: Result<(), Error> = Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
-            .and_then(|r| r);
-        assert!(res.is_err(), "bitflip at {i} must reject");
-        checked += 1;
-        i += 59;
+    // Exhaustive: every byte × all 8 bits (v7 proofs are 1273 B — the full
+    // 10,184-mutant sweep runs in seconds; no sampling needed).
+    let mut checked: usize = 0;
+    for i in 0..PROOF_BYTES {
+        for b in 0..8u32 {
+            let mut tmp: [u8; PROOF_BYTES] = raw;
+            tmp[i] ^= 1 << b;
+            // Position 0 is the version byte: any flip must fail at parse.
+            let res: Result<(), Error> = Proof::from_bytes(&tmp)
+                .map(|pp| verify(&a, &y, t, &pp))
+                .and_then(|r| r);
+            assert!(res.is_err(), "bitflip at {i}:{b} must reject");
+            checked += 1;
+        }
     }
-    assert!(checked >= 60);
+    assert_eq!(checked, PROOF_BYTES * 8);
 }
