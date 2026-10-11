@@ -76,6 +76,16 @@ A transfer is VALID iff ALL of:
 9. **Binding:** the ZK proofs bind `(cid, htx, Rt, all of the above)`
    via the ctx path (no cross-chain / cross-tx replay).
 
+Transport note (normative for `sq-chain`): inputs travel as 32 B leaf
+references (`leaf ‖ N ‖ amount ‖ path`, 1832 B each — note bodies live
+in validator state), not full notes. Validators load `(cv, cm, pk)` by
+leaf in a lookup gate between conditions 7 and 8 (`UnknownNote` if the
+body was never indexed — fail-closed, never substituted) and check the
+nine conditions above on the loaded values. The relation is unchanged;
+only transport moved — substitution is impossible because every
+equation runs on values bound to the membership-proven leaf. Nullifiers
+stay on the wire (the spent set is keyed by them).
+
 ## 6. What is deliberately NOT in the relation
 
 - Sender/recipient privacy beyond (amounts, keys): `nin/nout` counts,
@@ -107,6 +117,10 @@ shapes (design locked in `rmixed.md`; estimator legs rerun for each):
   polys). Input proofs bind `pk` through the link equation + `ypk`
   transcript; output proofs bind the recipient through the link
   equation + `yrc` transcript (v5).
+- Input transport is leaf-referenced, not full-note (§5): inputs send
+  `leaf ‖ N ‖ amount ‖ path` (1832 B) and validators load `(cv, cm, pk)`
+  by leaf. Saves ~10.7 KB per 2-in-2-out input pair (~61.4 KB → ~50.6 KB
+  wire); proof statements and the nine conditions are unchanged.
 - Range is OPEN as a property (O-RANGE, see `rmixed.md`): proofs establish
   an amount element bounded `|a| < 2^27` centered, NOT `0 ≤ a < MAX_AMOUNT`.
   Consensus does NOT need it: norm-checked balance (`‖Δrcv‖∞ ≤ nin+nout`)

@@ -26,7 +26,7 @@ use sq_chain::proof::{
 use sq_chain::real::{MixedProver, MixedVerifier, RealError};
 use sq_chain::tx::{
     build_ctx, deserialize_body, deserialize_proofs, serialize_body, serialize_proofs,
-    tx_body_bytes, tx_body_hash, validate, LedgerView, TransferTx, TxInput, TxOutput,
+    tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord, TransferTx, TxInput, TxOutput,
     ValidationError,
 };
 use sq_chain::wallet::Wallet;
@@ -46,6 +46,7 @@ fn flat_cm(cm: &Commitment) -> Vec<u8> {
 #[derive(Default)]
 struct TestLedger {
     tree: MerkleTree,
+    notes: std::collections::HashMap<[u8; 32], NoteRecord>,
     spent: std::collections::HashSet<SerialId>,
 }
 
@@ -55,6 +56,9 @@ impl LedgerView for TestLedger {
     }
     fn contains_serial(&self, id: &SerialId) -> bool {
         self.spent.contains(id)
+    }
+    fn get_note(&self, leaf: &[u8; 32]) -> Option<NoteRecord> {
+        self.notes.get(leaf).copied()
     }
 }
 
@@ -118,10 +122,16 @@ fn build_scenario() -> Scenario {
     let alice_addr: Address = address_of(&alice_key).expect("alice addr");
     let fund: Note = make_note(100, &alice_addr, 11);
     let mut ledger: TestLedger = TestLedger::default();
-    let fund_idx: u64 = ledger
-        .tree
-        .insert(note_leaf(&flat_cm(&fund.cm)))
-        .expect("insert");
+    let fund_leaf: [u8; 32] = note_leaf(&flat_cm(&fund.cm));
+    let fund_idx: u64 = ledger.tree.insert(fund_leaf).expect("insert");
+    ledger.notes.insert(
+        fund_leaf,
+        NoteRecord {
+            cv: fund.cv,
+            cm: fund.cm,
+            pk: alice_addr,
+        },
+    );
     let fund_path = ledger.tree.path(fund_idx).expect("path");
     let out1: Note = make_note(70, &bob_addr, 21);
     let out2: Note = make_note(25, &alice_addr, 22);
@@ -176,9 +186,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger) {
         cid,
         root: ledger.root(),
         inputs: vec![TxInput {
-            cv: fund.cv,
-            cm: fund.cm,
-            pk: alice_addr,
+            leaf: note_leaf(&flat_cm(&fund.cm)),
             nullifier: in_stmt.nullifier,
             amount: fund.amount,
             path: fund_path,
@@ -280,11 +288,18 @@ fn real_negatives_reject_with_right_errors() {
         validate(&t1, &ledger, &MixedVerifier),
         Err(ValidationError::BadInputProof)
     );
-    // Tampered owner address breaks the input proof (linkage).
-    let mut t2: TransferTx = tx.clone();
-    t2.inputs[0].pk = tx.outputs[0].recipient;
+    // Tampered owner address breaks the input proof (linkage). Bodies
+    // live in ledger state now, so the tamper poisons the index: same
+    // body bytes (same htx/ctx), wrong looked-up `pk` — the proof was
+    // made for the real owner, so the statement mismatches.
+    let leaf: [u8; 32] = tx.inputs[0].leaf;
+    let mut t2rec = ledger.get_note(&leaf).expect("fund indexed");
+    t2rec.pk.0[0][0] ^= 1;
+    let mut ledger2: TestLedger = TestLedger::default();
+    ledger2.tree.insert(leaf).expect("leaf");
+    ledger2.notes.insert(leaf, t2rec);
     assert_eq!(
-        validate(&t2, &ledger, &MixedVerifier),
+        validate(&tx, &ledger2, &MixedVerifier),
         Err(ValidationError::BadInputProof)
     );
     // Tampered recipient breaks the tx — surfacing as BadInputProof, NOT
@@ -292,7 +307,7 @@ fn real_negatives_reject_with_right_errors() {
     // changes htx/ctx, breaking input ctx-binding before outputs are even
     // checked (fail-closed ordering, pinned here).
     let mut t3: TransferTx = tx.clone();
-    t3.outputs[0].recipient = tx.inputs[0].pk;
+    t3.outputs[0].recipient.0[0][0] ^= 1;
     assert_eq!(
         validate(&t3, &ledger, &MixedVerifier),
         Err(ValidationError::BadInputProof)
@@ -303,10 +318,12 @@ fn real_negatives_reject_with_right_errors() {
     let htx0: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
     let ctx0: Vec<u8> = build_ctx(&tx.cid, &htx0);
     let o0 = &tx.outputs[0];
+    let mut wrong_rcpt = o0.recipient;
+    wrong_rcpt.0[0][0] ^= 1;
     let bad_recipient: OutputStatement = OutputStatement {
         cv: o0.cv,
         cm: o0.cm,
-        recipient: tx.inputs[0].pk,
+        recipient: wrong_rcpt,
         amount: o0.amount,
     };
     assert_eq!(
@@ -340,13 +357,17 @@ fn real_negatives_reject_with_right_errors() {
     MixedVerifier
         .verify_output(&good_o, &o0.proof, &ctx0)
         .expect("good output verifies");
-    // Tampered value commitment fails at balance (cheap, before proofs):
-    // flipping cv bytes breaks the balance equation while the (now
-    // ctx-mismatched) proofs would fail later — order pinned here.
-    let mut tcv: TransferTx = tx.clone();
-    tcv.inputs[0].cv[0][0] ^= 1;
+    // Tampered value commitment fails at balance (cheap, before proofs).
+    // Same isolation as above: identical body bytes, poisoned looked-up
+    // `cv` — the balance equation breaks while proofs (ctx-matched)
+    // would fail later. Order pinned here.
+    let mut tcvrec = ledger.get_note(&leaf).expect("fund indexed");
+    tcvrec.cv[0][0] ^= 1;
+    let mut ledger3: TestLedger = TestLedger::default();
+    ledger3.tree.insert(leaf).expect("leaf");
+    ledger3.notes.insert(leaf, tcvrec);
     assert_eq!(
-        validate(&tcv, &ledger, &MixedVerifier),
+        validate(&tx, &ledger3, &MixedVerifier),
         Err(ValidationError::Imbalance)
     );
     // Truncated proof bytes fail closed.
@@ -418,15 +439,20 @@ fn label_commitment_mismatch_refused() {
 #[test]
 fn validate_accepts_over_file_ledger() {
     use sq_chain::ledger::FileLedger;
-    let (tx, _) = build_valid_tx();
+    let (tx, scenario) = build_valid_tx();
     let dir: std::path::PathBuf =
         std::env::temp_dir().join(format!("sq-chain-validate-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut ledger: FileLedger = FileLedger::open(&dir).expect("open");
-    // Single funded note ⇒ index 0 in both trees; roots match.
+    // Single funded note ⇒ index 0 in both trees; roots match. Bodies
+    // come from the scenario ledger's index (same data a block
+    // application would have stored at output time).
+    let leaf: [u8; 32] = tx.inputs[0].leaf;
+    let rec = scenario.get_note(&leaf).expect("fund indexed");
+    ledger.insert_leaf(leaf).expect("fund leaf");
     ledger
-        .insert_leaf(note_leaf(&flat_cm(&tx.inputs[0].cm)))
-        .expect("fund leaf");
+        .insert_note(leaf, rec.cv, rec.cm, rec.pk)
+        .expect("fund note");
     validate(&tx, &ledger, &MixedVerifier).expect("validates over file ledger");
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }

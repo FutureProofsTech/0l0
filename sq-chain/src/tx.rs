@@ -3,13 +3,16 @@
 
 //! Transfer transactions and the validator pipeline.
 //!
-//! [`TransferTx`] carries everything validators need: public notes,
-//! nullifiers, Merkle paths, the fee, `Δrcv`, opaque proofs, and the chain
-//! context. [`validate`] runs the nine validity conditions of
-//! `0l0_chain/relation.md` §5 in cheap-first order: shape, membership,
-//! freshness, balance, then proofs (every check before proofs costs
-//! microseconds, proofs cost milliseconds), failing closed on the first
-//! violation.
+//! [`TransferTx`] carries everything validators need: input leaf
+//! references (+ nullifiers, paths), full output notes, the fee, `Δrcv`,
+//! opaque proofs, and the chain context. Input note bodies (`cv`, `cm`,
+//! `pk`) are NOT on the wire — validators look them up by leaf (they
+//! already hold every note) and run every equation on the looked-up
+//! values, so substitution is impossible. [`validate`] runs the nine
+//! validity conditions of `0l0_chain/relation.md` §5 in cheap-first
+//! order: shape, membership, lookup, freshness, balance, then proofs
+//! (every check before proofs costs microseconds, proofs cost
+//! milliseconds), failing closed on the first violation.
 //! Proof semantics come from [`crate::proof::TransferVerifier`]; all other
 //! checks are implemented HERE and fully tested.
 
@@ -42,24 +45,42 @@ pub fn tx_body_hash(body: &[u8]) -> [u8; 32] {
     hash(body)
 }
 
-/// One spent note (public half + path + proof).
+/// One spent note: a leaf reference, not the note itself.
+///
+/// Inputs carry the 32 B membership leaf plus the path; validators look
+/// up the full note (`cv`, `cm`, `pk`) from ledger state by leaf. The
+/// leaf is already consensus-visible (it is the spent note's identity in
+/// the tree), so sending it reveals nothing new, and substitution is
+/// impossible: every equation runs on the looked-up values bound to the
+/// proven leaf, never on attacker bytes. The nullifier stays on the wire
+/// (the spent set is keyed by it, and the ledger only learns a note's
+/// nullifier when it is spent).
 #[derive(Debug, Clone)]
 pub struct TxInput {
-    /// Value commitment.
-    pub cv: Commitment,
-    /// Note commitment (membership leaf preimage).
-    pub cm: Commitment,
-    /// Claimed owner address (public — the input proof binds it to the
-    /// spending key; `relation.md` §5 `pk_in`).
-    pub pk: Address,
-    /// Nullifier.
+    /// Membership leaf (`note_leaf(cm)` — the spent note's identity).
+    pub leaf: [u8; 32],
+    /// Nullifier (public by design — double-spend key).
     pub nullifier: Serial,
     /// Claimed amount (proof-checked, not trusted).
     pub amount: u32,
-    /// Merkle path for `cm` against the tx root.
+    /// Merkle path for `leaf` against the tx root.
     pub path: MerklePath,
     /// Opaque input proof bytes.
     pub proof: Vec<u8>,
+}
+
+/// Full note body as stored by validators, keyed by leaf.
+///
+/// [`LedgerView::get_note`] returns this for membership-proven leaves;
+/// [`validate`] runs every input equation on these values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteRecord {
+    /// Value commitment.
+    pub cv: Commitment,
+    /// Note commitment (leaf preimage).
+    pub cm: Commitment,
+    /// Owner address.
+    pub pk: Address,
 }
 
 /// One created note (public half + proof).
@@ -100,6 +121,10 @@ pub trait LedgerView {
     fn root(&self) -> [u8; 32];
     /// Nullifier membership (spent set).
     fn contains_serial(&self, id: &SerialId) -> bool;
+    /// Full note body by membership leaf (`None` = unknown note — the
+    /// ledger never saw this note's body, e.g. pre-index history;
+    /// fail-closed, never substituted).
+    fn get_note(&self, leaf: &[u8; 32]) -> Option<NoteRecord>;
 }
 
 /// Validation failures (fail-closed, first violation wins).
@@ -111,6 +136,9 @@ pub enum ValidationError {
     AmountOutOfRange,
     /// Merkle path fails against the tx root.
     BadMembership,
+    /// Membership-proven leaf with no known note body (ledger never
+    /// indexed this note — fail-closed, never substituted).
+    UnknownNote,
     /// Nullifier already spent.
     DoubleSpend,
     /// Tx root differs from ledger root.
@@ -149,23 +177,14 @@ pub fn tx_body_bytes(tx: &TransferTx) -> Vec<u8> {
     b.extend_from_slice(&len_u32(tx.outputs.len()).to_le_bytes());
     b.extend_from_slice(&tx.fee.to_le_bytes());
     for inp in &tx.inputs {
-        b.extend_from_slice(&flat_commitment(&inp.cv));
-        b.extend_from_slice(&flat_commitment(&inp.cm));
-        for poly in &inp.pk.0 {
-            for c in poly {
-                b.extend_from_slice(&c.to_le_bytes());
-            }
-        }
+        b.extend_from_slice(&inp.leaf);
         for poly in &inp.nullifier.0 {
             for c in poly {
                 b.extend_from_slice(&c.to_le_bytes());
             }
         }
         b.extend_from_slice(&inp.amount.to_le_bytes());
-        for level in 0..TREE_DEPTH {
-            b.extend_from_slice(&inp.path.siblings[level]);
-            b.push(u8::from(inp.path.is_left[level]));
-        }
+        put_path(&mut b, &inp.path);
     }
     for out in &tx.outputs {
         b.extend_from_slice(&flat_commitment(&out.cv));
@@ -222,34 +241,44 @@ where
     if tx.root != ledger.root() {
         return Err(ValidationError::StaleRoot);
     }
-    // 3. Membership (validator-computed leaves, public paths).
+    // 3. Membership (wire leaves against the tx root — no note bodies
+    // needed; the leaf IS the spent note's identity).
     for inp in &tx.inputs {
-        let leaf: [u8; 32] = crate::merkle::note_leaf(&flat_commitment(&inp.cm));
-        if !verify_path(&leaf, &inp.path, &tx.root) {
+        if !verify_path(&inp.leaf, &inp.path, &tx.root) {
             return Err(ValidationError::BadMembership);
         }
     }
-    // 4. Freshness (double-spend set).
+    // 4. Lookup (full note bodies by proven leaf — every equation below
+    // runs on these looked-up values, never on attacker bytes; a miss
+    // fails closed).
+    let mut notes_in: Vec<NoteRecord> = Vec::with_capacity(tx.inputs.len());
+    for inp in &tx.inputs {
+        match ledger.get_note(&inp.leaf) {
+            Some(rec) => notes_in.push(rec),
+            None => return Err(ValidationError::UnknownNote),
+        }
+    }
+    // 5. Freshness (double-spend set, wire nullifiers).
     for inp in &tx.inputs {
         if ledger.contains_serial(&serial_id(&inp.nullifier)) {
             return Err(ValidationError::DoubleSpend);
         }
     }
-    // 5. Balance (cheap: rejects imbalanced spam in microseconds
+    // 6. Balance (cheap: rejects imbalanced spam in microseconds
     // before any millisecond proof runs). A_v·Δrcv + fee·1 == Σcv_in − Σcv_out.
-    let cvs_in: Vec<Commitment> = tx.inputs.iter().map(|i| i.cv).collect();
+    let cvs_in: Vec<Commitment> = notes_in.iter().map(|n| n.cv).collect();
     let cvs_out: Vec<Commitment> = tx.outputs.iter().map(|o| o.cv).collect();
     if !balance_check(&cvs_in, &cvs_out, tx.fee, &tx.delta_rcv) {
         return Err(ValidationError::Imbalance);
     }
-    // 6. Proofs under ctx = cid ‖ proto ‖ htx(public inputs).
+    // 7. Proofs under ctx = cid ‖ proto ‖ htx(public inputs).
     let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(tx));
     let ctx: Vec<u8> = build_ctx(&tx.cid, &htx);
-    for inp in &tx.inputs {
+    for (inp, rec) in tx.inputs.iter().zip(notes_in.iter()) {
         let stmt: InputStatement = InputStatement {
-            cv: inp.cv,
-            cm: inp.cm,
-            pk: inp.pk,
+            cv: rec.cv,
+            cm: rec.cm,
+            pk: rec.pk,
             nullifier: inp.nullifier,
             amount: inp.amount,
         };
@@ -301,6 +330,47 @@ fn put_poly_vec(v: &mut Vec<u8>, polys: &[Poly]) {
     }
 }
 
+/// Canonical Merkle path: 32 siblings then `is_left` bits packed LE32
+/// (bit `i` = level `i`). Every `u32` decodes to a valid path — no
+/// canonicality trap, no attacker-forced branch.
+fn put_path(v: &mut Vec<u8>, path: &MerklePath) {
+    for level in 0..TREE_DEPTH {
+        v.extend_from_slice(&path.siblings[level]);
+    }
+    let mut bits: u32 = 0;
+    for level in 0..TREE_DEPTH {
+        bits |= u32::from(path.is_left[level]) << level;
+    }
+    v.extend_from_slice(&bits.to_le_bytes());
+}
+
+/// Parse [`put_path`] output (fail-closed on truncation).
+///
+/// # Errors
+/// * [`SqError::MalformedEncoding`] on truncation.
+fn get_path(raw: &[u8], pos: &mut usize) -> SqResult<MerklePath> {
+    let mut siblings: [[u8; 32]; TREE_DEPTH] = [[0; 32]; TREE_DEPTH];
+    for level in 0..TREE_DEPTH {
+        if *pos + 32 > raw.len() {
+            return Err(SqError::MalformedEncoding);
+        }
+        siblings[level].copy_from_slice(&raw[*pos..*pos + 32]);
+        *pos += 32;
+    }
+    if *pos + 4 > raw.len() {
+        return Err(SqError::MalformedEncoding);
+    }
+    let mut bits: [u8; 4] = [0; 4];
+    bits.copy_from_slice(&raw[*pos..*pos + 4]);
+    *pos += 4;
+    let word: u32 = u32::from_le_bytes(bits);
+    let mut is_left: [bool; TREE_DEPTH] = [false; TREE_DEPTH];
+    for level in 0..TREE_DEPTH {
+        is_left[level] = (word >> level) & 1 == 1;
+    }
+    Ok(MerklePath { siblings, is_left })
+}
+
 fn get_polys<const N: usize>(raw: &[u8], pos: &mut usize) -> SqResult<[Poly; N]> {
     let mut out: [Poly; N] = [[0; NCOEFFS]; N];
     for poly in &mut out {
@@ -324,6 +394,11 @@ fn get_polys<const N: usize>(raw: &[u8], pos: &mut usize) -> SqResult<[Poly; N]>
 /// inputs… ‖ outputs… ‖ Δrcv`. Proofs ride alongside (see
 /// [`serialize_proofs`] — body and proofs hash-separate by design).
 ///
+/// Inputs are leaf references (`leaf ‖ nullifier ‖ amount ‖ path`,
+/// 1832 B each — note bodies live in ledger state, looked up by leaf);
+/// outputs carry full notes. Layout mirrors [`tx_body_bytes`] exactly
+/// (minus the magic), so `htx` commits to precisely the parsed bytes.
+///
 /// # Panics
 /// Panics if note counts exceed `u32` (unreachable: bounded by memory).
 #[must_use]
@@ -335,15 +410,10 @@ pub fn serialize_body(tx: &TransferTx) -> Vec<u8> {
     put_u32(&mut v, len_u32(tx.inputs.len()));
     put_u32(&mut v, len_u32(tx.outputs.len()));
     for inp in &tx.inputs {
-        put_poly_vec(&mut v, &inp.cv);
-        put_poly_vec(&mut v, &inp.cm);
-        put_poly_vec(&mut v, &inp.pk.0);
+        v.extend_from_slice(&inp.leaf);
         put_poly_vec(&mut v, &inp.nullifier.0);
         put_u32(&mut v, inp.amount);
-        for level in 0..TREE_DEPTH {
-            v.extend_from_slice(&inp.path.siblings[level]);
-            v.push(u8::from(inp.path.is_left[level]));
-        }
+        put_path(&mut v, &inp.path);
     }
     for out in &tx.outputs {
         put_poly_vec(&mut v, &out.cv);
@@ -386,33 +456,20 @@ pub fn deserialize_body(raw: &[u8]) -> SqResult<TransferTx> {
     }
     let mut inputs: Vec<TxInput> = Vec::with_capacity(nin as usize);
     for _ in 0..nin {
-        let cv: Commitment = get_polys(raw, &mut pos)?;
-        let cm: Commitment = get_polys(raw, &mut pos)?;
-        let pkin: [Poly; 3] = get_polys(raw, &mut pos)?;
+        if pos + 32 > raw.len() {
+            return Err(SqError::MalformedEncoding);
+        }
+        let mut leaf: [u8; 32] = [0; 32];
+        leaf.copy_from_slice(&raw[pos..pos + 32]);
+        pos += 32;
         let sn: [Poly; 3] = get_polys(raw, &mut pos)?;
         let amount: u32 = get_u32(raw, &mut pos)?;
-        let mut siblings: [[u8; 32]; TREE_DEPTH] = [[0; 32]; TREE_DEPTH];
-        let mut is_left: [bool; TREE_DEPTH] = [false; TREE_DEPTH];
-        for level in 0..TREE_DEPTH {
-            if pos + 33 > raw.len() {
-                return Err(SqError::MalformedEncoding);
-            }
-            siblings[level].copy_from_slice(&raw[pos..pos + 32]);
-            pos += 32;
-            match raw[pos] {
-                0 => is_left[level] = false,
-                1 => is_left[level] = true,
-                _ => return Err(SqError::MalformedEncoding),
-            }
-            pos += 1;
-        }
+        let path: MerklePath = get_path(raw, &mut pos)?;
         inputs.push(TxInput {
-            cv,
-            cm,
-            pk: Address(pkin),
+            leaf,
             nullifier: Serial(sn),
             amount,
-            path: MerklePath { siblings, is_left },
+            path,
             proof: Vec::new(),
         });
     }
@@ -546,9 +603,7 @@ mod tests {
         use crate::merkle::MerklePath;
         use crate::nullifier::Serial;
         let inp: TxInput = TxInput {
-            cv: [[1; 64]; 9],
-            cm: [[2; 64]; 9],
-            pk: crate::keys::Address([[9; 64]; 3]),
+            leaf: [11; 32],
             nullifier: Serial([[3; 64]; 3]),
             amount: 5,
             path: MerklePath {
@@ -575,6 +630,10 @@ mod tests {
         let body: Vec<u8> = serialize_body(&tx);
         let back: TransferTx = deserialize_body(&body).expect("roundtrip");
         assert_eq!(serialize_body(&back), body);
+        // Exact 1-in-1-out body pins the leaf-ref codec: 86 header +
+        // 1832 input (32 leaf + 768 nullifier + 4 amount + 1028 path) +
+        // 5380 output + 2560 Δrcv = 9858.
+        assert_eq!(body.len(), 9858);
         assert!(deserialize_body(&body[..body.len() - 1]).is_err());
         assert!(deserialize_body(&[]).is_err());
         // Garbage counts fail closed (nin LE32 starts at byte 78).

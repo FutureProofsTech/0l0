@@ -45,7 +45,7 @@ Recommended total ≤ 128 B (transcript ctx policy caps at 2048 B).
 ## ★ Owner decisions — DECIDED 2026-10-10 (owner delegated)
 
 1. `MAX_AMOUNT = 2^20` base units CONFIRMED (overflow margin 256×).
-2. Chain-proof envelope ACCEPTED (~61 KB/tx typical at v6 — 33.6 KB proofs + statements/paths, 80 KB cap); aggregation
+2. Chain-proof envelope ACCEPTED (~51 KB/tx typical at v6 — 33.6 KB proofs + leaf-ref inputs/outputs, 80 KB cap); aggregation
    research stays a separate project.
 3. Implementation crate: **`sq-chain`** (Cargo forbids the leading digit
    of `0l0_chain`; matches the `sq-pq` convention; lives at `sq-chain/`

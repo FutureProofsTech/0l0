@@ -23,8 +23,8 @@ use sq_chain::proof::{
     TransferVerifier,
 };
 use sq_chain::tx::{
-    build_ctx, tx_body_bytes, tx_body_hash, validate, LedgerView, TransferTx, TxInput, TxOutput,
-    ValidationError,
+    build_ctx, tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord, TransferTx, TxInput,
+    TxOutput, ValidationError,
 };
 use sq_chain::wallet::Wallet;
 use sq_chain::{MAX_AMOUNT, MAX_IN};
@@ -244,6 +244,7 @@ impl TransferVerifier for Oracle {
 #[derive(Default)]
 struct TestLedger {
     tree: MerkleTree,
+    notes: std::collections::HashMap<[u8; 32], NoteRecord>,
     spent: std::collections::HashSet<SerialId>,
 }
 
@@ -253,6 +254,15 @@ impl LedgerView for TestLedger {
     }
     fn contains_serial(&self, id: &SerialId) -> bool {
         self.spent.contains(id)
+    }
+    fn get_note(&self, leaf: &[u8; 32]) -> Option<NoteRecord> {
+        self.notes.get(leaf).copied()
+    }
+}
+
+impl TestLedger {
+    fn add_note(&mut self, leaf: [u8; 32], cv: Commitment, cm: Commitment, pk: Address) {
+        self.notes.insert(leaf, NoteRecord { cv, cm, pk });
     }
 }
 
@@ -304,10 +314,9 @@ fn setup_funded() -> Funded {
     // Fund Alice with a 100-note (genesis-style: tree starts with it).
     let fund: Note = make_note(100, &alice_addr, 11);
     let mut ledger: TestLedger = TestLedger::default();
-    let fund_idx: u64 = ledger
-        .tree
-        .insert(note_leaf(&flat_cm(&fund.cm)))
-        .expect("insert");
+    let fund_leaf: [u8; 32] = note_leaf(&flat_cm(&fund.cm));
+    let fund_idx: u64 = ledger.tree.insert(fund_leaf).expect("insert");
+    ledger.add_note(fund_leaf, fund.cv, fund.cm, alice_addr);
     let fund_path = ledger.tree.path(fund_idx).expect("path");
     assert!(verify_path(
         &note_leaf(&flat_cm(&fund.cm)),
@@ -389,9 +398,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger, Wallet) {
         cid,
         root: ledger.root(),
         inputs: vec![TxInput {
-            cv: fund.cv,
-            cm: fund.cm,
-            pk: alice_addr,
+            leaf: note_leaf(&flat_cm(&fund.cm)),
             nullifier: in_stmt.nullifier,
             amount: fund.amount,
             path: fund_path,
@@ -454,6 +461,20 @@ fn valid_transfer_accepts() {
 }
 
 #[test]
+fn unknown_note_body_fails_closed() {
+    // Membership-valid leaf whose body the ledger never indexed: the
+    // lookup gate fires AFTER membership, BEFORE any proof runs.
+    let (tx, _, _): (TransferTx, TestLedger, Wallet) = build_valid_tx();
+    let mut bare: TestLedger = TestLedger::default();
+    bare.tree.insert(tx.inputs[0].leaf).expect("leaf");
+    assert_eq!(bare.root(), tx.root, "single-leaf trees share the root");
+    assert_eq!(
+        validate(&tx, &bare, &Oracle),
+        Err(ValidationError::UnknownNote)
+    );
+}
+
+#[test]
 fn negatives_reject_with_right_errors() {
     let (mut tx, ledger, _): (TransferTx, TestLedger, Wallet) = build_valid_tx();
     // Tampered amount (statement/proof mismatch).
@@ -463,9 +484,12 @@ fn negatives_reject_with_right_errors() {
         validate(&t1, &ledger, &Oracle),
         Err(ValidationError::BadInputProof)
     );
-    // Double spend.
+    // Double spend (body indexed so the tx reaches the freshness gate —
+    // lookup fires first by construction, pinned in
+    // `unknown_note_body_fails_closed`).
     let mut spent_ledger: TestLedger = TestLedger {
         tree: ledger.tree.clone(),
+        notes: ledger.notes.clone(),
         ..TestLedger::default()
     };
     spent_ledger
@@ -539,10 +563,9 @@ fn build_max_shape() -> MaxShape {
     let mut funds: Vec<Note> = Vec::with_capacity(MAX_IN);
     for (k, pk) in in_addrs.iter().enumerate() {
         let note: Note = make_note(100, pk, 30 + u8::try_from(k).expect("8 notes"));
-        let _idx: u64 = ledger
-            .tree
-            .insert(note_leaf(&flat_cm(&note.cm)))
-            .expect("insert");
+        let leaf: [u8; 32] = note_leaf(&flat_cm(&note.cm));
+        let _idx: u64 = ledger.tree.insert(leaf).expect("insert");
+        ledger.add_note(leaf, note.cv, note.cm, *pk);
         funds.push(note);
     }
     // Paths only after ALL inserts (each insert re-roots the tree).
@@ -621,9 +644,7 @@ fn max_shape_transfer_validates() {
     };
     for (k, fund) in funds.iter().enumerate() {
         tx.inputs.push(TxInput {
-            cv: fund.cv,
-            cm: fund.cm,
-            pk: in_addrs[k],
+            leaf: note_leaf(&flat_cm(&fund.cm)),
             nullifier: nullifier(&in_keys[k]).expect("serial"),
             amount: fund.amount,
             path: paths[k].clone(),
@@ -639,8 +660,10 @@ fn max_shape_transfer_validates() {
             proof: Vec::new(),
         });
     }
-    // Body must exceed the old 32 KiB panic threshold (pins the regression).
-    assert!(tx_body_bytes(&tx).len() > 32768);
+    // Body size pins the leaf-ref codec exactly (8+8 max shape, no magic
+    // in `tx_body_bytes`): 76 header + 8×1832 inputs + 8×5380 outputs +
+    // 2560 Δrcv = 60332.
+    assert_eq!(tx_body_bytes(&tx).len(), 60332);
     let htx: [u8; 32] = tx_body_hash(&tx_body_bytes(&tx));
     let ctx: Vec<u8> = build_ctx(&cid, &htx);
     for (k, fund) in funds.iter().enumerate() {
@@ -723,10 +746,9 @@ fn solved_delta_inflation_rejects() {
     let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
     let alice_addr: Address = address_of(&alice_key).expect("alice addr");
     let fund: Note = make_note(100, &alice_addr, 61);
-    let fund_idx: u64 = ledger
-        .tree
-        .insert(note_leaf(&flat_cm(&fund.cm)))
-        .expect("insert");
+    let fund_leaf: [u8; 32] = note_leaf(&flat_cm(&fund.cm));
+    let fund_idx: u64 = ledger.tree.insert(fund_leaf).expect("insert");
+    ledger.add_note(fund_leaf, fund.cv, fund.cm, alice_addr);
     let fund_path = ledger.tree.path(fund_idx).expect("path");
     // Inflation: 100 in, 70 + 60 = 130 out, fee 0 (mints 30).
     let out1: Note = make_note(70, &bob_addr, 62);
@@ -756,9 +778,7 @@ fn solved_delta_inflation_rejects() {
         cid,
         root: ledger.root(),
         inputs: vec![TxInput {
-            cv: fund.cv,
-            cm: fund.cm,
-            pk: alice_addr,
+            leaf: fund_leaf,
             nullifier: nullifier(&alice_key).expect("serial"),
             amount: fund.amount,
             path: fund_path,

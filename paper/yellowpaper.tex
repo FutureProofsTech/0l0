@@ -197,7 +197,9 @@ serial (\texttt{0l0-chain/serial/v0}, $3\times 4$ submatrix).
 Notes: $c_v = A_v r_v + a$, $c_m = A_m r_m + a + A_{pk}(pk\Vert 0)$,
 $a < 2^{20}$, ternary randomness; $\mathit{pk} = A_p sk$,
 $N = A_n sk$. Transactions ($1$--$8$ inputs/outputs, fee $\le 2^{24}$)
-validate shape $\to$ membership (depth-32 Merkle paths) $\to$ freshness
+validate shape $\to$ membership (depth-32 Merkle paths over wire
+leaves) $\to$ lookup (note bodies by proven leaf, \textsf{UnknownNote}
+if never indexed) $\to$ freshness
 $\to$ balance $\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
 \Vert h_{tx}$ (68 B), fail-closed with the first violation. Balance first:
 microsecond rejection of imbalanced spam before millisecond proofs run.
@@ -205,8 +207,13 @@ Balance is $A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$
 \emph{with} $\lVert\Delta r_v\rVert_\infty \le n_{in}+n_{out}$ (unbounded
 $\Delta r_v$ would make the equation vacuous; the norm bound is the exact
 predicate the SIS reduction rests on).
-Envelope cap 80 KB; reference 2-in-2-out $\approx 33.6$ KB proofs ($\approx 61$ KB
-wire with statements, paths and $\Delta r_v$). Input proofs
+Inputs travel as \textsf{leaf} ($32$ B) $\Vert$ nullifier ($768$ B)
+$\Vert$ amount ($4$ B) $\Vert$ path ($1028$ B: $32$ siblings plus
+\textsf{is\_left} bits packed LE32) — $1832$ B each; note bodies
+($c_v, c_m, \mathit{pk}$) live in validator state and every input
+equation runs on the looked-up values bound to the proven leaf.
+Envelope cap 80 KB; reference 2-in-2-out $\approx 33.6$ KB proofs ($\approx 51$ KB
+wire). Input proofs
 take the public owner address ($pk_{in}$) as statement input.
 
 \section{Test vectors}

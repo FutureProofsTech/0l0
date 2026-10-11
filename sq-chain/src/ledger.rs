@@ -3,13 +3,14 @@
 
 //! Persistent ledger backend: the production [`crate::tx::LedgerView`].
 //!
-//! [`FileLedger`] keeps the two pieces of consensus state every validator
-//! needs — the note Merkle tree and the spent-nullifier set — in an
-//! append-only directory (`leaves.dat`, 32 B per note leaf; `spent.dat`,
+//! [`FileLedger`] keeps the three pieces of consensus state every validator
+//! needs — the note Merkle tree, the note bodies by leaf, and the
+//! spent-nullifier set — in an append-only directory (`leaves.dat`, 32 B
+//! per note leaf; `notes.dat`, 5408 B per note body; `spent.dat`,
 //! 32 B per serial id). Mutations append + `fsync` before returning, so a
 //! crash loses at most un-`fsync`ed tail bytes, and [`FileLedger::open`]
 //! refuses to open torn files (fail-closed: lengths must be multiples of
-//! 32 — operator intervention, never silent truncation).
+//! the record size — operator intervention, never silent truncation).
 //!
 //! Crash model: each record is one small `write` + `sync_all`; a torn
 //! tail can only come from a crash mid-flush, and open rejects it. No
@@ -21,18 +22,27 @@
 //! recomputed from zero on open and checked by [`crate::tx::validate`]);
 //! a corrupt ledger can halt a node but can never forge validity.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::keys::{Address, ADDR_POLYS};
 use crate::merkle::{MerklePath, MerkleTree};
 use crate::nullifier::SerialId;
-use crate::tx::LedgerView;
+use crate::tx::{LedgerView, NoteRecord};
+use sq_pq::commit::Commitment;
+use sq_pq::params::N_ROWS;
+use sq_pq::ring::{Poly, NCOEFFS};
 
 const LEAVES_FILE: &str = "leaves.dat";
+const NOTES_FILE: &str = "notes.dat";
 const SPENT_FILE: &str = "spent.dat";
 const RECORD_LEN: usize = 32;
+/// `leaf (32) ‖ cv ‖ cm ‖ pk` (flat LE32; lengths from consensus params,
+/// currently 5408 — pinned by `note_record_len_pins_params`).
+const NOTE_RECORD_LEN: usize =
+    32 + N_ROWS * NCOEFFS * 4 + N_ROWS * NCOEFFS * 4 + ADDR_POLYS * NCOEFFS * 4;
 
 /// Ledger failures (all fail-closed; no panics on any input or I/O state).
 #[derive(Debug)]
@@ -75,6 +85,7 @@ pub struct FileLedger {
     dir: PathBuf,
     tree: MerkleTree,
     leaves: u64,
+    notes: HashMap<[u8; 32], NoteRecord>,
     spent: HashSet<SerialId>,
 }
 
@@ -110,8 +121,81 @@ fn append_record(dir: &Path, file: &'static str, rec: &[u8; 32]) -> Result<(), L
     Ok(())
 }
 
+/// Read + decode the note journal (fail-closed on torn tails).
+fn read_note_records(dir: &Path) -> Result<Vec<([u8; 32], NoteRecord)>, LedgerError> {
+    let path: PathBuf = dir.join(NOTES_FILE);
+    let bytes: Vec<u8> = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(LedgerError::Io(e)),
+    };
+    if !bytes.len().is_multiple_of(NOTE_RECORD_LEN) {
+        return Err(LedgerError::TornFile {
+            file: NOTES_FILE,
+            len: bytes.len(),
+        });
+    }
+    let mut out: Vec<([u8; 32], NoteRecord)> =
+        Vec::with_capacity(bytes.len() / NOTE_RECORD_LEN);
+    for chunk in bytes.chunks_exact(NOTE_RECORD_LEN) {
+        out.push(decode_note(chunk)?);
+    }
+    Ok(out)
+}
+
+/// Flat-encode a note record (`leaf ‖ cv ‖ cm ‖ pk`, LE32 polys).
+fn encode_note(leaf: &[u8; 32], rec: &NoteRecord) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(NOTE_RECORD_LEN);
+    v.extend_from_slice(leaf);
+    for poly in rec.cv.iter().chain(rec.cm.iter()).chain(rec.pk.0.iter()) {
+        for c in poly {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    v
+}
+
+/// Decode [`encode_note`] output (length-checked by the caller via the
+/// torn-tail gate; malformed lengths fail closed here too).
+fn decode_note(raw: &[u8]) -> Result<([u8; 32], NoteRecord), LedgerError> {
+    fn get_polys<const N: usize>(
+        raw: &[u8],
+        pos: &mut usize,
+    ) -> Result<[Poly; N], LedgerError> {
+        let mut out: [Poly; N] = [[0; NCOEFFS]; N];
+        for poly in &mut out {
+            for c in poly.iter_mut() {
+                if *pos + 4 > raw.len() {
+                    return Err(LedgerError::TornFile {
+                        file: NOTES_FILE,
+                        len: raw.len(),
+                    });
+                }
+                let mut b: [u8; 4] = [0; 4];
+                b.copy_from_slice(&raw[*pos..*pos + 4]);
+                *pos += 4;
+                *c = u32::from_le_bytes(b);
+            }
+        }
+        Ok(out)
+    }
+    if raw.len() != NOTE_RECORD_LEN {
+        return Err(LedgerError::TornFile {
+            file: NOTES_FILE,
+            len: raw.len(),
+        });
+    }
+    let mut leaf: [u8; 32] = [0; 32];
+    leaf.copy_from_slice(&raw[..32]);
+    let mut pos: usize = 32;
+    let cv: Commitment = get_polys(raw, &mut pos)?;
+    let cm: Commitment = get_polys(raw, &mut pos)?;
+    let pk: [Poly; ADDR_POLYS] = get_polys(raw, &mut pos)?;
+    Ok((leaf, NoteRecord { cv, cm, pk: Address(pk) }))
+}
+
 impl FileLedger {
-    /// Open (or create) the ledger directory, replaying both journals.
+    /// Open (or create) the ledger directory, replaying all journals.
     ///
     /// # Errors
     /// * [`LedgerError::Io`] if the directory/files are unreadable.
@@ -125,6 +209,12 @@ impl FileLedger {
             tree.insert(leaf).map_err(LedgerError::Tree)?;
             leaves += 1;
         }
+        let mut notes: HashMap<[u8; 32], NoteRecord> = HashMap::new();
+        for (leaf, rec) in read_note_records(dir)? {
+            // First body wins (same leaf = same note — a conflicting
+            // body needs a hash break; replay keeps the earliest).
+            notes.entry(leaf).or_insert(rec);
+        }
         let mut spent: HashSet<SerialId> = HashSet::new();
         for rec in read_records(dir, SPENT_FILE)? {
             spent.insert(SerialId(rec));
@@ -133,6 +223,7 @@ impl FileLedger {
             dir: dir.to_path_buf(),
             tree,
             leaves,
+            notes,
             spent,
         })
     }
@@ -148,6 +239,35 @@ impl FileLedger {
         let idx: u64 = self.tree.insert(leaf).map_err(LedgerError::Tree)?;
         self.leaves = idx + 1;
         Ok(idx)
+    }
+
+    /// Index a note body by leaf (called as outputs land — validators
+    /// need every live note's body for future input lookups). Durable on
+    /// return (`fsync`). Returns `false` (no write) if the leaf is already
+    /// indexed — first body wins (same leaf = same note).
+    ///
+    /// # Errors
+    /// * [`LedgerError::Io`] on write/sync failure (state unchanged).
+    pub fn insert_note(
+        &mut self,
+        leaf: [u8; 32],
+        cv: Commitment,
+        cm: Commitment,
+        pk: Address,
+    ) -> Result<bool, LedgerError> {
+        if self.notes.contains_key(&leaf) {
+            return Ok(false);
+        }
+        let rec: NoteRecord = NoteRecord { cv, cm, pk };
+        let bytes: Vec<u8> = encode_note(&leaf, &rec);
+        let mut f: fs::File = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(NOTES_FILE))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        self.notes.insert(leaf, rec);
+        Ok(true)
     }
 
     /// Membership path for a leaf index.
@@ -185,6 +305,9 @@ impl LedgerView for FileLedger {
     }
     fn contains_serial(&self, id: &SerialId) -> bool {
         self.spent.contains(id)
+    }
+    fn get_note(&self, leaf: &[u8; 32]) -> Option<NoteRecord> {
+        self.notes.get(leaf).copied()
     }
 }
 
@@ -264,6 +387,62 @@ mod tests {
             Err(LedgerError::TornFile { file, len }) => {
                 assert_eq!(file, "leaves.dat");
                 assert_eq!(len, 33);
+            }
+            other => panic!("must fail closed, got {other:?}"),
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn note_record_len_pins_params() {
+        // 32 + 9·64·4 + 9·64·4 + 3·64·4 = 5408. If params change, the
+        // journal format version must change with them (not silently).
+        assert_eq!(super::NOTE_RECORD_LEN, 5408);
+    }
+
+    #[test]
+    fn note_index_roundtrip_and_persist() {
+        use crate::tx::NoteRecord;
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let cv = [[7u32; 64]; 9];
+        let cm = [[9u32; 64]; 9];
+        let pk = crate::keys::Address([[3u32; 64]; 3]);
+        assert!(led.insert_note([0xAA; 32], cv, cm, pk).expect("insert"));
+        // Idempotent re-insert (first wins, no duplicate write).
+        assert!(!led.insert_note([0xAA; 32], cv, cm, pk).expect("re-insert"));
+        assert_eq!(
+            led.get_note(&[0xAA; 32]),
+            Some(NoteRecord { cv, cm, pk })
+        );
+        assert_eq!(led.get_note(&[0xBB; 32]), None);
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(
+            led2.get_note(&[0xAA; 32]),
+            Some(NoteRecord { cv, cm, pk })
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn torn_notes_tail_fails_closed() {
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let pk = crate::keys::Address([[3u32; 64]; 3]);
+        led.insert_note([0xAA; 32], [[7u32; 64]; 9], [[9u32; 64]; 9], pk)
+            .expect("insert");
+        drop(led);
+        let mut f: fs::File = fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join("notes.dat"))
+            .expect("open journal");
+        f.write_all(&[0xFF]).expect("write");
+        drop(f);
+        match FileLedger::open(&dir) {
+            Err(LedgerError::TornFile { file, len }) => {
+                assert_eq!(file, "notes.dat");
+                assert_eq!(len, super::NOTE_RECORD_LEN + 1);
             }
             other => panic!("must fail closed, got {other:?}"),
         }
