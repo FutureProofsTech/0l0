@@ -29,12 +29,14 @@ jobs:
       - run: cargo test --release --locked
       - run: cargo clippy --all-targets --locked
       - run: cargo fmt --check
+      - run: cargo doc --no-deps --locked # intra-doc links rotted silently before
       - run: cargo install --locked cargo-audit # not preinstalled on runners
       - run: cargo audit # no --locked flag exists; reads Cargo.lock by default
       - run: python3 tools/sbom.py && git diff --exit-code sbom.json
       - run: cargo build --no-default-features --locked
       - run: python3 tools/diff_vectors.py
       - run: python3 tools/diff_bin.py
+      - run: python3 tools/diff_mixed.py
       - run: python3 tools/renyi.py
       - name: bench budgets
         run: |
@@ -48,4 +50,4 @@ jobs:
           assert vp <= 201000, f'verifier p50 {vp}ns over budget'
           print(f'budgets hold: prove p50={pp}ns verifier p50={vp}ns')"
       - name: sq-chain
-        run: cd sq-chain && cargo test --locked && cargo clippy --all-targets --locked && cargo fmt --check
+        run: cd sq-chain && cargo test --locked && cargo clippy --all-targets --locked && cargo fmt --check && cargo doc --no-deps --locked

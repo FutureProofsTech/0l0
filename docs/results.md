@@ -11,7 +11,7 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 129/129 green (dev; v4/v6 cutover 2026-10-10 — was
+- `cargo test`: 130/130 green (dev; v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5) incl. exhaustive packer sweep, 30,856-bitflip sweep,
   74,248-mixed-constrained sweep + O-RANGE tripwire —
   lib 42 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
@@ -47,7 +47,7 @@
   `rmixed` 9 (roundtrips, refusals, domain separation, ctx binding, framing exactness, output sweep,
   NUMS e2e, 74,248-constrained sweep, O-RANGE tripwire),
   `mixed_diff` 1 (byte-identical Python differential + mutants),
-  `forge_range` 2 (1.1M + q-100 forgeries accepted by the real verifier),
+  `forge_range` 3 (1.1M + q-100 + non-monomial-ab forgeries accepted by the real verifier),
   `rbin` 7 (+2048-boundary), `bin_diff` 1,
   `p7_audit` 2 (60-salt statistical gate, salt discipline),
   `p8_redteam` 5 (bound edges, norm-smuggle refusal, grinding floor `2^85`/round (v3 log said `2^170` two-round total),

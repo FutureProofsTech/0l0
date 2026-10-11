@@ -123,7 +123,7 @@ Papers annotated as superseded snapshots.
   `real_prover::oversize_amount_refused` + label-mismatch refusal,
   output-wire sweep 58,120/58,120, measured 1.1M forgery exhibit
   (`tools/forge_range.py` accepted by the real verifier,
-  `tests/forge_range.rs` tripwire), exact ceiling `|a| < 2^27` centered,
+  `tests/forge_range.rs` tripwires (over-range + negative + non-monomial ab), exact ceiling `|a| < 2^27` centered,
   `docs/extraction.md` §7,
   `rmixed.md` O-RANGE section, `relation.md` §7.
 

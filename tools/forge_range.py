@@ -36,13 +36,22 @@ from model import (
     centered,
 )
 
-FORGE_AMOUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 1_100_000
+if len(sys.argv) > 1 and sys.argv[1] == "nonmono":
+    # Non-monomial amount element: small value but nonzero high
+    # coefficient — shape the relation never checks. Must verify like
+    # everything else (ab shape affects nothing: linearity only).
+    FORGE_AB = [100, 5] + [0] * (D - 2)
+    FORGE_AMOUNT = 100
+else:
+    FORGE_AMOUNT = int(sys.argv[1]) if len(sys.argv) > 1 else 1_100_000
+    FORGE_AB = None
 CHAIN_MAX = 1 << 20
 # Positive over-range (e.g. 1100000 > MAX) or centered-negative
 # (e.g. Q-100, i.e. -100): both bypass the honest pre-checks and both
 # verify, by the same missing equation.
 NEG = FORGE_AMOUNT >= Q // 2
-assert FORGE_AMOUNT > CHAIN_MAX or NEG, "forge must violate range either way"
+assert FORGE_AMOUNT > CHAIN_MAX or NEG or FORGE_AB is not None, \
+    "forge must violate range either way"
 FORGE_SEED = b"0l0-forge-range-v1"
 
 
@@ -64,7 +73,7 @@ def main():
         return v
 
     b = [0] * D
-    ab = [FORGE_AMOUNT % Q] + [0] * (D - 1)
+    ab = list(FORGE_AB) if FORGE_AB is not None else [FORGE_AMOUNT % Q] + [0] * (D - 1)
     sk = [[ [0, 1, Q - 1][nxt()] for _ in range(D)] for _ in range(4)]
     rv = [[ [0, 1, Q - 1][nxt()] for _ in range(D)] for _ in range(MCOLS)]
     rm = [[ [0, 1, Q - 1][nxt()] for _ in range(D)] for _ in range(MCOLS)]

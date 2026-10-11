@@ -100,10 +100,6 @@ fn forge_with(args: &[&str]) -> (u32, MixedStmtIn, MixedProofIn, MixedMatsIn) {
         }
     }
     let amount: u32 = vals["FORGEAMOUNT"].parse().expect("amount");
-    assert!(
-        amount > CHAIN_MAX,
-        "forged amount {amount} must exceed consensus max {CHAIN_MAX}"
-    );
     let a: MixedMatsIn = MixedMatsIn {
         a_v: derive_matrix(&[11; 32]).expect("matrix"),
         a_m: derive_matrix(&[12; 32]).expect("matrix"),
@@ -133,6 +129,19 @@ fn forged_over_range_proof_verifies() {
     // If this ever fails, O-RANGE may be closing — see module docs.
     verify_mixed_in(&a, &stmt, &proof, None).expect("forged over-range proof verifies");
     eprintln!("O-RANGE tripwire: forged amount={amount} verifies (gap open)");
+}
+
+/// Non-monomial amount element (`ab = [100, 5, 0, …]`) verifies: the
+/// verifier never checks `ab` shape (nor value) — only response bounds.
+/// Same missing equation as above, third shape.
+/// IF THIS TEST FAILS, see the module docs (range may be closing).
+#[test]
+fn forged_nonmonomial_amount_verifies() {
+    let (amount, stmt, proof, a): (u32, MixedStmtIn, MixedProofIn, MixedMatsIn) =
+        forge_with(&["nonmono"]);
+    assert_eq!(amount, 100, "nonmono forge labels 100");
+    verify_mixed_in(&a, &stmt, &proof, None).expect("forged nonmono proof verifies");
+    eprintln!("O-RANGE tripwire: non-monomial ab verifies (gap open)");
 }
 
 /// Negative-amount forgery: `ab = [q-100]` (centered −100) verifies.
