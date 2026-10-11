@@ -80,6 +80,32 @@ Read it as: **100 TPS runs on one 8-core box with 16 GB RAM and a
 and every doubling of TPS past ~500 is bought with NIC bandwidth, not
 CPUs (verify scales embarrassingly parallel; the wire does not).
 
+## Network dimension (validator count vs gossip slot-fit)
+
+Single-hop numbers above flatter reality: a block must cross the gossip
+network, not one link. Model: push gossip, fanout 8, per-hop time =
+block/link, hops = `ceil(log8(N))` (2 hops at 25 validators, 3 at
+100–300), slot budget 7 s of the 10 s block (rest: verify + margin).
+Verify share on the spec'd box included (`+0.23 s` at 100 TPS/8c,
+`+0.57 s` at 1000 TPS/32c).
+
+| Tier | Validators | Hops | Propagate, 1 Gb/s ports | Propagate, spec'd NIC | Slot fit |
+|---|---|---|---|---|---|
+| 100 TPS (29.5 MB blocks) | 25 | 2 | 0.47 + 0.23 = 0.70 s | same (1 Gb/s spec'd) | ✓ |
+| 100 TPS | 100 | 3 | 0.71 + 0.23 = 0.94 s | same | ✓ |
+| 100 TPS | 300 | 3 | 0.71 + 0.23 = 0.94 s | same | ✓ |
+| 1,000 TPS (295 MB blocks) | 25 | 2 | 4.72 + 0.57 = 5.29 s | 1.89 + 0.57 = 2.46 s (2.5 Gb/s) | ✓ (spec'd NIC; tight on 1 Gb/s) |
+| 1,000 TPS | 100 | 3 | 7.09 + 0.57 = 7.66 s | 2.83 + 0.57 = 3.40 s (2.5 Gb/s) | ✗ on 1 Gb/s, ✓ spec'd |
+| 1,000 TPS | 300 | 3 | 7.09 + 0.57 = 7.66 s | 2.83 + 0.57 = 3.40 s (2.5 Gb/s) | ✗ on 1 Gb/s, ✓ spec'd |
+
+Consequences: at ≤250 TPS the 1 Gb/s spec holds to 300 validators;
+1000 TPS *requires* the 2.5 Gb/s spec at 100+ validators — not for
+burst headroom but for gossip to converge inside the slot. Aggregate
+network traffic (all validators, ×2 redundancy): ~0.6 GB/s at
+100 TPS/100 validators, ~5.9 GB/s at 1000 TPS/100 validators.
+Confirmation latency ≈ one 10 s block (≈10–20 s wall clock); finality
+numbers await the BFT layer (no consensus ships yet).
+
 ## Bandwidth ceiling (BINDING constraint)
 
 Reference tx = 29,522 B wire (see table above).
