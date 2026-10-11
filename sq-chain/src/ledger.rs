@@ -380,6 +380,10 @@ fn read_records(dir: &Path, file: &'static str) -> Result<Vec<[u8; 32]>, LedgerE
     Ok(out)
 }
 
+fn notes_idx_name(part: usize) -> String {
+    format!("{NOTES_DIR}/idx_{part:02x}.dat")
+}
+
 /// Tail record: `leaf (32) ‖ body offset u64 LE` (40 B).
 const NOTE_TAIL_LEN: usize = 40;
 /// Tombstone offset: pruned bodies point nowhere. Never written to an
@@ -542,7 +546,6 @@ impl BodyCache {
 #[derive(Debug)]
 struct SpentStore {
     dir: PathBuf,
-    bases: RefCell<Vec<fs::File>>,
     blooms: RefCell<[Bloom; 256]>,
 }
 
@@ -554,23 +557,24 @@ impl SpentStore {
     fn open(dir: &Path) -> Result<Self, LedgerError> {
         let sdir: PathBuf = dir.join(SPENT_DIR);
         fs::create_dir_all(&sdir)?;
-        let mut bases: Vec<fs::File> = Vec::with_capacity(256);
         let mut blooms: [Bloom; 256] = [(); 256].map(|()| Bloom::new());
+        // Handles stay closed: partition bases open on demand per lookup
+        // or merge (fd budget — ~550 open handles EMFILEs the 1024 default
+        // under parallel tests; see the `open_file_handles_bounded` pin).
+        // Open-time validation stats every base for torn lengths instead.
         for (part, bloom) in blooms.iter_mut().enumerate() {
-            let base: fs::File = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(sdir.join(format!("base_{part:02x}.dat")))
-                .map_err(LedgerError::Io)?;
-            if file_len_usize(&base)? % 32 != 0 {
-                return Err(LedgerError::TornFile {
-                    file: spent_base_name(part),
-                    len: file_len_usize(&base)?,
-                });
+            let bpath: PathBuf = sdir.join(format!("base_{part:02x}.dat"));
+            match fs::metadata(&bpath) {
+                Ok(m) if m.len() % 32 != 0 => {
+                    return Err(LedgerError::TornFile {
+                        file: spent_base_name(part),
+                        len: len_usize(m.len())?,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(LedgerError::Io(e)),
             }
-            bases.push(base);
             // Tail replay (torn tails truncate deterministically — a
             // partial last id is unusable garbage, all complete ids intact).
             let tpath: PathBuf = sdir.join(format!("tail_{part:02x}.dat"));
@@ -591,11 +595,25 @@ impl SpentStore {
         }
         let store: Self = Self {
             dir: sdir,
-            bases: RefCell::new(bases),
             blooms: RefCell::new(blooms),
         };
         Self::migrate_legacy(dir, &store)?;
         Ok(store)
+    }
+
+    /// Open one partition base (missing = caller decides: empty for
+    /// search, created for merge).
+    fn base_file(&self, part: usize, create: bool) -> Result<Option<fs::File>, LedgerError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true);
+        if create {
+            opts.create(true);
+        }
+        match opts.open(self.dir.join(format!("base_{part:02x}.dat"))) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(LedgerError::Io(e)),
+        }
     }
 
     /// One-time migration from the v1 single-file journal (`spent.dat`).
@@ -653,7 +671,9 @@ impl SpentStore {
         if self.blooms.borrow()[part].contains(&id.0) && self.scan_tail(part, &id.0)? {
             return Ok(true);
         }
-        sorted_file_contains(&self.bases, part, &id.0, 32)
+        self.base_file(part, false)?.map_or(Ok(false), |mut f| {
+            sorted_file_contains(&mut f, &id.0, 32)
+        })
     }
 
     /// Linear scan of one bounded tail journal (Bloom-gated: only on hits).
@@ -703,8 +723,16 @@ impl SpentStore {
                 .truncate(true)
                 .open(&tmp)
                 .map_err(LedgerError::Io)?;
-            let mut bases = self.bases.borrow_mut();
-            let f: &mut fs::File = &mut bases[part];
+            // Base opened fresh per merge (no stored handles — renames
+            // never stale anything).
+            let mut base: fs::File = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.dir.join(format!("base_{part:02x}.dat")))
+                .map_err(LedgerError::Io)?;
+            let f: &mut fs::File = &mut base;
             let n: usize = file_len_usize(f)? / 32;
             let mut chunk: Vec<u8> = vec![0; MERGE_CHUNK_RECORDS * 32];
             // Streaming two-pointer join over ascending streams; equal
@@ -764,12 +792,7 @@ impl SpentStore {
             out.sync_all().map_err(LedgerError::Io)?;
         }
         fs::rename(&tmp, self.dir.join(format!("base_{part:02x}.dat"))).map_err(LedgerError::Io)?;
-        let fresh: fs::File = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.dir.join(format!("base_{part:02x}.dat")))
-            .map_err(LedgerError::Io)?;
-        self.bases.borrow_mut()[part] = fresh;
+        // No handle refresh needed (nothing stored — next lookup opens fresh).
         // Tail cleared only after the rename landed (crash before this
         // leaves duplicates across base+tail — membership unaffected).
         let tpath: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
@@ -788,14 +811,12 @@ impl SpentStore {
 
 /// Binary search for a 32 B key in a fixed-stride sorted file
 /// (`stride` 32 for id sets, 40 for leaf→offset indexes with the key first).
+/// The caller opens the file (missing = empty is handled by the caller).
 fn sorted_file_contains(
-    files: &RefCell<Vec<fs::File>>,
-    index: usize,
+    f: &mut fs::File,
     key: &[u8; 32],
     stride: usize,
 ) -> Result<bool, LedgerError> {
-    let mut files = files.borrow_mut();
-    let f: &mut fs::File = &mut files[index];
     let n: usize = file_len_usize(f)? / stride;
     let (mut lo, mut hi): (usize, usize) = (0, n);
     let mut slot: [u8; 32] = [0; 32];
@@ -845,7 +866,6 @@ fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), LedgerError> {
 struct NotesStore {
     bodies: RefCell<fs::File>,
     dir: PathBuf,
-    idx: RefCell<Vec<fs::File>>,
     blooms: RefCell<[Bloom; 256]>,
     cache: RefCell<BodyCache>,
     notes_len: u64,
@@ -928,17 +948,22 @@ impl NotesStore {
             bodies.set_len(notes_len).map_err(LedgerError::Io)?;
             bodies.sync_all().map_err(LedgerError::Io)?;
         }
-        let mut idx: Vec<fs::File> = Vec::with_capacity(256);
         let mut blooms: [Bloom; 256] = [(); 256].map(|()| Bloom::new());
+        // Index handles stay closed (opened on demand like spent bases —
+        // same fd budget; torn lengths validated here by stat instead).
         for (part, bloom) in blooms.iter_mut().enumerate() {
-            let f: fs::File = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(ndir.join(format!("idx_{part:02x}.dat")))
-                .map_err(LedgerError::Io)?;
-            idx.push(f);
+            let ipath: PathBuf = ndir.join(format!("idx_{part:02x}.dat"));
+            match fs::metadata(&ipath) {
+                Ok(m) if m.len() % NOTE_TAIL_LEN as u64 != 0 => {
+                    return Err(LedgerError::TornFile {
+                        file: notes_idx_name(part),
+                        len: len_usize(m.len())?,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(LedgerError::Io(e)),
+            }
             // Tail replay: torn tails truncate; entries dangling past EOF
             // are dropped (crash between tail and body appends).
             let tpath: PathBuf = ndir.join(format!("tail_{part:02x}.dat"));
@@ -969,7 +994,6 @@ impl NotesStore {
         let store: Self = Self {
             bodies: RefCell::new(bodies),
             dir: ndir,
-            idx: RefCell::new(idx),
             blooms: RefCell::new(blooms),
             cache: RefCell::new(BodyCache {
                 map: HashMap::new(),
@@ -994,7 +1018,7 @@ impl NotesStore {
     /// * [`LedgerError::TornFile`] on merge I/O failure (state intact).
     fn backfill_index(store: &Self) -> Result<(), LedgerError> {
         for part in 0..256 {
-            if file_len_usize(&store.idx.borrow()[part])? > 0 {
+            if store.idx_file(part, false)?.is_some() {
                 return Ok(());
             }
             let tpath: PathBuf = store.dir.join(format!("tail_{part:02x}.dat"));
@@ -1109,23 +1133,43 @@ impl NotesStore {
                 None => {}
             }
         }
-        if sorted_file_contains(&self.idx, part, leaf, NOTE_TAIL_LEN)? {
-            if let Some(offset) = self.find_offset(part, leaf)? {
-                if let Some(rec) = self.read_body(offset, leaf)? {
-                    self.cache.borrow_mut().insert(*leaf, &rec);
-                    return Ok(Some(rec));
+        if let Some(mut f) = self.idx_file(part, false)? {
+            if sorted_file_contains(&mut f, leaf, NOTE_TAIL_LEN)? {
+                drop(f);
+                if let Some(offset) = self.find_offset(part, leaf)? {
+                    if let Some(rec) = self.read_body(offset, leaf)? {
+                        self.cache.borrow_mut().insert(*leaf, &rec);
+                        return Ok(Some(rec));
+                    }
                 }
             }
         }
         Ok(None)
     }
 
-    /// Exact offset for a leaf believed indexed (`None` = raced or
-    /// corrupt index entry — caller fails closed to `None`).
+    /// Open one index partition (missing = caller decides: empty for
+    /// search, created for merge).
+    fn idx_file(&self, part: usize, create: bool) -> Result<Option<fs::File>, LedgerError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true).write(true);
+        if create {
+            opts.create(true);
+        }
+        match opts.open(self.dir.join(format!("idx_{part:02x}.dat"))) {
+            Ok(f) => Ok(Some(f)),
+            Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(LedgerError::Io(e)),
+        }
+    }
+
+    /// Exact offset for a leaf believed indexed (`None` = missing file,
+    /// raced or corrupt index entry — caller fails closed to `None`).
     fn find_offset(&self, part: usize, leaf: &[u8; 32]) -> Result<Option<u64>, LedgerError> {
-        let mut files = self.idx.borrow_mut();
-        let f: &mut fs::File = &mut files[part];
-        let n: usize = file_len_usize(f)? / NOTE_TAIL_LEN;
+        let mut f: fs::File = match self.idx_file(part, false)? {
+            Some(f) => f,
+            None => return Ok(None),
+        };
+        let n: usize = file_len_usize(&f)? / NOTE_TAIL_LEN;
         let (mut lo, mut hi): (usize, usize) = (0, n);
         let mut slot: [u8; 32] = [0; 32];
         while lo < hi {
@@ -1279,19 +1323,21 @@ impl NotesStore {
                 .truncate(true)
                 .open(&tmp)
                 .map_err(LedgerError::Io)?;
-            let mut idx = self.idx.borrow_mut();
-            let f: &mut fs::File = &mut idx[part];
-            let n: usize = file_len_usize(f)? / NOTE_TAIL_LEN;
-            Self::join_runs(f, n, &fresh, &mut out)?;
+            // Index opened fresh per merge (no stored handles — renames
+            // never stale anything); created if missing (empty base).
+            let mut base: fs::File = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.dir.join(format!("idx_{part:02x}.dat")))
+                .map_err(LedgerError::Io)?;
+            let n: usize = file_len_usize(&base)? / NOTE_TAIL_LEN;
+            Self::join_runs(&mut base, n, &fresh, &mut out)?;
             out.sync_all().map_err(LedgerError::Io)?;
         }
         fs::rename(&tmp, self.dir.join(format!("idx_{part:02x}.dat"))).map_err(LedgerError::Io)?;
-        let fresh_handle: fs::File = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.dir.join(format!("idx_{part:02x}.dat")))
-            .map_err(LedgerError::Io)?;
-        self.idx.borrow_mut()[part] = fresh_handle;
+        // No handle refresh needed (nothing stored — next lookup opens fresh).
         let tpath: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
         {
             let f: fs::File = OpenOptions::new()
@@ -2363,6 +2409,28 @@ mod tests {
         assert_eq!(folded.len(), 1);
         assert_eq!(folded[0].0[0], 0x01);
         assert_eq!(folded[0].1, 300);
+    }
+
+    /// File-descriptor budget: one open ledger must stay far below the
+    /// 1024 default (the P1b design held ~550 open handles and `EMFILE`d
+    /// under parallel tests on CI — this pin fails the build if the
+    /// footprint regresses past 40). Counts held handles via the Debug
+    /// representation (deterministic, parallel-safe — unlike `/proc`
+    /// process-wide counting). Unix-only (`File` debug format).
+    #[cfg(unix)]
+    #[test]
+    fn open_file_handles_bounded() {
+        let dir = scratch_dir();
+        let led = FileLedger::open(&dir).expect("open");
+        let dbg: String = format!("{led:?}");
+        // Each held `File` debugs as `File { fd: N, ... }`.
+        let held: usize = dbg.matches("fd:").count();
+        drop(led);
+        fs::remove_dir_all(&dir).expect("cleanup");
+        assert!(
+            held <= 40,
+            "fd footprint regressed: {held} open handles for one ledger"
+        );
     }
 
     #[test]

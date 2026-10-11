@@ -70,10 +70,12 @@ Validators use `LevelStore` (`sq-chain/src/ledger.rs`):
 ## P1b — disk-backed spent/notes indexes (shipped)
 
 - `spent/`: 256 hash-partitioned sorted base files (32 B ids) +
-  journaled per-partition tails (`tail_XX.dat`, ≤16384 ids) +
+  journaled per-partition tails (`tail_XX.dat`, ≤16384 ids each) +
   per-partition Blooms (20 KB each — RAM ~5 MB constant) + open file
-  handles (~550 fds total with levels: needs the 1024 default, raise
-  with `ulimit` on tight platforms).
+  handles (~40 per ledger: levels + journals + stdio; partition files
+  open on demand per lookup/merge — the pre-fix design held ~550 and
+  EMFILEd under parallel tests on the 1024 default; pinned by
+  `open_file_handles_bounded`).
 - `notes/`: `notes.dat` journal (offsets stable forever) +
   partitioned sorted `leaf → u64 offset` index (40 B records) +
   per-partition tail journals + Blooms + 512-body LRU (~3 MB).

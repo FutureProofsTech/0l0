@@ -1,5 +1,17 @@
 # Changelog (`0l0`)
 
+## Unreleased — CI red fixed: partition files open on demand (fd budget)
+
+- The partitioned stores held ~550 open file handles per ledger and
+  EMFILEd under parallel tests on the 1024-fd CI runners (reproduced
+  locally under `ulimit -n 1024`; masked here by a ~1M limit) — red
+  since the indexes landed. Partition bases/indexes now open on demand
+  per lookup/merge (~40 handles per ledger; levels/journals stay open);
+  merge-rename handle refresh deleted with the stored handles (a whole
+  staleness class gone). Pinned by `open_file_handles_bounded`.
+- Bench budgets recalibrated to 2× reference p50 (600/250 µs): the v3
+  +10%-over-dev-machine rule flaked on shared runners (4 red runs).
+
 ## Unreleased — confirmation pruning: spent bodies drop K blocks after spending (P2)
 
 - `mark_spent(id, leaf)` records `(leaf, tip)` in `spend_heights.dat` (`meta.dat` tip via `set_height`, default 0); `finalize()` prunes bodies with `Hs + PRUNE_DEPTH ≤ tip` (100 blocks, `saturating_add`), rewrites heights compacted iff anything pruned, returns the count. Idempotent.
