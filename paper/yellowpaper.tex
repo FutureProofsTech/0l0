@@ -9,7 +9,7 @@
 
 \title{0l0 Yellow Paper: Formal Specification of the v4/v6 System}
 \author{0l0 contributors\\ \texttt{0l0} v0.5.1 prototype}
-\date{2026-10-10}
+\date{2026-10-11}
 
 \begin{document}
 \maketitle
@@ -134,7 +134,9 @@ $H(\mathit{seed}\Vert\mathit{tag})$, $\mathit{tag} \in$
 \texttt{0xB0}--\texttt{0xB4}, at block scales ($2^{26}$ for $a$). Response
 $z = r + c\star\mathit{secret}$ per block; accept iff small blocks
 $\le 16356$ and amount block $\le 2^{26}-2^{20}$ (16 attempts per salt;
-64-salt outer search by chain callers).
+64-salt outer search by chain callers over
+$\mathit{salt} = H(H(\mathit{ctx}\Vert\texttt{0xA1}/\texttt{0xA2}\Vert c_v\Vert c_m)\Vert\mathit{nonce})$,
+$\mathit{nonce} < 64$, tag \texttt{0xA1} for inputs, \texttt{0xA2} for outputs).
 
 \begin{table}[h]
 \centering
@@ -196,10 +198,15 @@ Notes: $c_v = A_v r_v + a$, $c_m = A_m r_m + a + A_{pk}(pk\Vert 0)$,
 $a < 2^{20}$, ternary randomness; $\mathit{pk} = A_p sk$,
 $N = A_n sk$. Transactions ($1$--$8$ inputs/outputs, fee $\le 2^{24}$)
 validate shape $\to$ membership (depth-32 Merkle paths) $\to$ freshness
-$\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
-\Vert h_{tx}$ (68 B) $\to$ balance
-$A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$.
-Envelope cap 80 KB; reference 2-in-2-out $\approx 34$ KB. Input proofs
+$\to$ balance $\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
+\Vert h_{tx}$ (68 B), fail-closed with the first violation. Balance first:
+microsecond rejection of imbalanced spam before millisecond proofs run.
+Balance is $A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$
+\emph{with} $\lVert\Delta r_v\rVert_\infty \le n_{in}+n_{out}$ (unbounded
+$\Delta r_v$ would make the equation vacuous; the norm bound is the exact
+predicate the SIS reduction rests on).
+Envelope cap 80 KB; reference 2-in-2-out $\approx 34$ KB proofs ($\approx 38$ KB
+wire with paths and $\Delta r_v$). Input proofs
 take the public owner address ($pk_{in}$) as statement input.
 
 \section{Test vectors}

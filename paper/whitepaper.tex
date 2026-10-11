@@ -12,7 +12,7 @@
 
 \title{0l0: Lattice-Concise Post-Quantum Zero-Knowledge Proofs\\ for Confidential Transfers}
 \author{0l0 contributors\\ \texttt{0l0} v0.5.1 prototype}
-\date{2026-10-10}
+\date{2026-10-11}
 
 \begin{document}
 \maketitle
@@ -26,7 +26,8 @@ engine over $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$: $R^*$ (short preimage,
 $R_{\mathrm{mixed}}$ (full transfer notes: value and note commitments,
 address linkage, nullifiers, amount elements — 9401/7385-byte proofs).
 The chain layer validates transfers fail-closed with genuine proofs
-($\approx 34$ KB per 2-in-2-out transaction, $\approx 2$ ms to verify).
+($\approx 34$ KB proofs per 2-in-2-out transaction, $\approx 38$ KB on the
+wire, $\approx 2$ ms to verify).
 No trusted setup; nothing in the design is vulnerable to Shor's
 algorithm. This paper states the protocols, exact parameters, three
 theorems with their measured evidence, and the explicitly open items —
@@ -127,15 +128,19 @@ a packing scalar $u = \sum\langle r,r\rangle$ over the round's blocks, and
 per-equation $t_1$ sections. The output-note challenge additionally binds
 the flat recipient (\texttt{yrc}, v5 change); the input challenge binds
 address and nullifier (\texttt{ypk}, \texttt{yn}). Caller salt search
-($64$ transcript-bound salts) covers rejection sampling: miss
+($64$ transcript-bound salts
+$H(H(\mathit{ctx}\Vert\texttt{0xA1}/\texttt{0xA2}\Vert c_v\Vert c_m)\Vert\mathit{nonce})$)
+covers rejection sampling: miss
 $\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output).
 
 The chain layer (\texttt{sq-chain}) assembles transfers
 ($1$--$8$ inputs, $1$--$8$ outputs, transparent fee) and validates
-shape $\to$ membership $\to$ freshness $\to$ proofs $\to$ balance,
-fail-closed with the first violation. Proof contexts bind
+shape $\to$ membership $\to$ freshness $\to$ balance $\to$ proofs,
+fail-closed with the first violation (balance first: microsecond
+rejection of imbalanced spam before millisecond proofs run). Proof contexts bind
 $\mathit{cid}\Vert\mathit{proto}\Vert h_{tx}$ (no cross-chain/cross-tx
 replay, exhibited). A reference 2-in-2-out transaction is $\approx 34$ KB
+proofs ($\approx 38$ KB on the wire with paths and $\Delta r$)
 and verifies in $\approx 2$ ms ($\approx 500$/s per core, bandwidth-bound
 network-wide; see \texttt{0l0\_chain/tps-estimate.md}).
 
@@ -178,8 +183,8 @@ binary-ness, $R_{\mathrm{mixed}}$ bit/consistency/range) are
 extractor-\emph{checked}, not soundness-anchored: acceptance does not entail
 them. In particular amount \emph{range} is open (O-RANGE): proofs establish
 an amount element with $|a| < 2^{27}$ centered (negatives included), not $0 \le a < 2^{20}$ —
-exhibited by surviving $z_b$ flips (tripwire test) and two measured forgeries accepted by the
-real verifier. Honest APIs cannot mint (pre-proof refusal). Consensus does not need range:
+exhibited by surviving $z_b$ flips (tripwire test) and three measured forgeries
+($1.1$M, $q-100$, non-monomial-ab amounts, all accepted by the real verifier). Honest APIs cannot mint (pre-proof refusal). Consensus does not need range:
 norm-checked balance ($\lVert\Delta\rVert_\infty \le n_{in}+n_{out}$) forces exact integer
 conservation up to SIS (gap $2^{21}$) — inflation via over-range, negative, or overflow vectors
 is dead; residual is wallet mislabeling (receipt verification). Full analysis:
@@ -204,18 +209,25 @@ zero and enforced. \hfill $\square$
 
 \section{Measured evidence (release, x86-64, i5-14400F)}
 
-129/129 engine tests plus 29/29 chain tests green; 11/11 official BLAKE3
-KATs plus official XOF vectors plus a 17-size reference-binary cross-check;
-Kani harness suite (\texttt{docs/formal-bounds.md}, incl. three mixed
-amount-bound harnesses, re-verified post-cutover); targeted re-mutation of
-every cutover-touched line 6/6 killed (plus the 190-mutant baseline
-campaign); dudect timing suites; an independent Python model produces
+130/130 engine tests plus 29/29 chain tests green; 11/11 official BLAKE3
+KATs plus official XOF vectors plus a 17-size reference-binary cross-check
+(KAT-insufficiency exhibited: the official vectors alone miss a
+split/counter mutation, caught only by the extended-size cross-check);
+Kani 11/11 harnesses \textsc{verified} (\texttt{docs/formal-bounds.md}),
+incl.\ two compositional $i128$-accumulator proofs and three mixed
+amount-bound harnesses, re-verified post-cutover with a 2026-10-11
+\texttt{response\_ok} re-confirmation; targeted re-mutation rounds 1--3,
+16/16 killed (plus the 190-mutant baseline campaign); dudect timing suites
+(quarantined under load); an independent Python model produces
 byte-identical proofs (6/6 $R^*$, 1/1 $R_{\mathrm{bin}}$, 2/2 $R_{\mathrm{mixed}}$
-plus mutant agreement); tiny-model extractors recover witnesses on all
-488 usable challenge pairs per relation with zero direct grinds;
+full vectors plus 13/13, 6/6, 7/7 mutant agreement); tiny-model extractors
+recover witnesses on all 488 usable challenge pairs per relation with zero
+direct grinds;
 exhaustive single-bitflip sweeps (30,856 $R^*$, 74,248 constrained mixed)
-all reject; libFuzzer 9.3M + 25.8k runs clean; full Miri lib run green;
-$R^*$ prove p50 $282\,\mu\mathrm{s}$, verify p50 $123\,\mu\mathrm{s}$;
+all reject; libFuzzer 9.3M $+$ 91M/86k mixed $+$ 79M/236M tx $+$ 25.8k
+roundtrip runs clean (0 crashes, corpus kept); Miri full-lib run green plus
+\texttt{mixed\_in\_roundtrip} \textsc{pass} (2540 s);
+$R^*$ prove p50 $282\,\mu\mathrm{s}$, verify $143\,\mu\mathrm{s}$;
 mixed-in prove $\approx 2.8$ ms / verify $532\,\mu\mathrm{s}$, mixed-out
 prove $\approx 0.57$ ms / verify $418\,\mu\mathrm{s}$.
 

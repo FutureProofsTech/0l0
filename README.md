@@ -42,7 +42,7 @@ flowchart LR
         TX["transactions + wallet"]
     end
     RMIX -->|"proves"| TX
-    TX --> VALIDATE["validate: shape → membership → freshness → proofs → balance"]
+    TX --> VALIDATE["validate: shape → membership → freshness → balance → proofs"]
     VALIDATE --> LEDGER[("ledger")]
 ```
 
@@ -52,11 +52,11 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 
 | Relation | Proof size | Prove | Verify |
 |---|---|---|---|
-| `R*` (v4) | **3,545 B** | 282 µs p50 | 123 µs p50 |
+| `R*` (v4) | **3,545 B** | 282 µs p50 | 143 µs |
 | `R_bin` (v4) | **3,545 B** | same machinery | same machinery |
 | `R_mixed` input (v6) | **9,401 B** | ~2.8 ms | 532 µs |
 | `R_mixed` output (v6) | **7,385 B** | ~0.57 ms | 418 µs |
-| 2-in-2-out transfer | **≈ 34 KB** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
+| 2-in-2-out transfer | **≈ 34 KB proofs (≈ 38 KB wire)** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
 
 > [!NOTE]
 > Every figure above is measured, with the exhibit named in
@@ -87,17 +87,19 @@ validation) is worked in
 | Completeness | Roundtrips + 200-salt census bands |
 | Linear soundness (`2⁻⁸⁵` ROM) | 30,856-bitflip exhaustive sweep · 74,248-mutant mixed sweep · 20k-trial grinding game (0 accepts) |
 | Extraction | Tiny-model extractors 488/488, zero grinds |
-| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2) |
+| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2 full vectors + 13/13 · 6/6 · 7/7 mutant agreement) |
+| Formal bounds | Kani 11/11 harnesses VERIFIED, incl. 2 compositional `i128`-accumulator proofs + 3 mixed amount-bound harnesses (`docs/formal-bounds.md`) |
 | Hash correctness | Official BLAKE3 KATs + XOF vectors, cross-checked vs `b3sum` |
 | Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
-| Memory safety | Miri green · libFuzzer 9.3M + 25.8k runs, 0 crashes |
+| Memory safety | Miri full-lib 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2540 s) · libFuzzer 9.3M + 91M/86k mixed + 79M/236M tx + 25.8k roundtrip, 0 crashes (corpus kept) |
 | Side channels | Branchless core (asm-verified) · Welch + dudect harness |
-| Mutation-tested | Cutover re-triage 6/6 killed · salt-shape blind spot found & fixed |
+| Mutation-tested | Cutover re-triage rounds 1–3: 16/16 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) |
 
 > [!WARNING]
 > **O-RANGE (open property, consensus-contained):** amount *range* is not
 > proven at verify time (`|a| < 2²⁷` centered — not `0 ≤ a < 2²⁰`). Fenced by tripwire
-> tests + measured forgery exhibits; honest APIs refuse `≥ 2²⁰`. But
+> tests + three measured forgery exhibits (1.1M, q−100, non-monomial-ab — all
+> accepted by the real verifier); honest APIs refuse `≥ 2²⁰`. But
 > consensus does not need range: norm-checked balance forces exact
 > conservation (SIS gap `2²¹`), killing inflation — residual is wallet
 > mislabeling, met by receipt verification. Full analysis in
@@ -114,8 +116,8 @@ validation) is worked in
 ## Verify it yourself
 
 ```sh
-cargo test                          # 129/129
-(cd sq-chain && cargo test)         # 25/25, real proofs + file ledger included
+cargo test                          # 130/130
+(cd sq-chain && cargo test)         # 29/29, real proofs + file ledger included
 cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 ```
@@ -127,7 +129,7 @@ python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 cargo build --no-default-features                 # no_std (+ thumbv7em, wasm32)
 cargo kani --harness h_amount_block_exact ...     # formal bounds (docs/formal-bounds.md)
 cargo +nightly fuzz run verify_parse -- -max_total_time=100
-cargo +nightly miri test --lib                   # 37/37 on the v3 snapshot
+cargo +nightly miri test --lib                   # 37/37 on the v3 snapshot (+ mixed_in_roundtrip PASS)
 python3 tools/renyi.py && python3 tools/svp_estimate.py
 ```
 
@@ -147,7 +149,7 @@ src/        zero-dependency engine: ring · hash · transcript · commit ·
 sq-chain/   statement layer: keys · notes · nullifier · Merkle tree · tx ·
             wallet · real R_mixed prover/verifier — plus pipeline tests
 0l0_chain/  chain spec: relation · gadgets · consensus · R_mixed design · TPS
-tests/      125 tests: KATs · brutal red-team · audit · timing (dudect) ·
+tests/      130 engine tests: KATs · brutal red-team · audit · timing (dudect) ·
             canonical rules · properties · prover fuzz · extractor gates
 tools/      independent Python model · tiny extractors · estimator scripts
 fuzz/       libFuzzer targets (corpus kept)
