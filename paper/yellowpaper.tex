@@ -205,9 +205,9 @@ Notes: $c_v = A_v r_v + a$, $c_m = A_m r_m + a + A_{pk}(pk\Vert 0)$,
 $a < 2^{20}$, ternary randomness; $\mathit{pk} = A_p sk$,
 $N = A_n sk$. Transactions ($1$--$8$ inputs/outputs, fee $\le 2^{24}$)
 validate shape $\to$ membership (depth-32 Merkle paths over wire
-leaves) $\to$ lookup (note bodies by proven leaf, \textsf{UnknownNote}
-if never indexed) $\to$ freshness
-$\to$ balance $\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
+leaves) $\to$ freshness (spent set — pruned spends still report here)
+$\to$ lookup (note bodies by proven leaf, \textsf{UnknownNote}
+if never indexed) $\to$ balance $\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
 \Vert h_{tx}$ (68 B), fail-closed with the first violation. Balance first:
 microsecond rejection of imbalanced spam before millisecond proofs run.
 Balance is $A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$

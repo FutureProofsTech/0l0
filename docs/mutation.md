@@ -123,6 +123,19 @@ no bare assertions):
 the oracle, not the target). Running totals: 25 targeted kills across
 four rounds (6 + 5 + 5 + 9), plus the baseline campaign.
 
+## Re-mutation round 5 (2026-10-11, P2 confirmation pruning)
+
+Same method (byte-identical restores verified via backup `cmp`/`diff`):
+
+| # | Mutant | Killer test | Verdict |
+|---|---|---|---|
+| P1 | `tx::validate`: freshness/lookup swapped back | `pruned_spend_still_reports_double_spend` FAILS (`UnknownNote` instead of `DoubleSpend`) — executed live | KILLED |
+| P2 | `finalize`: prune condition never ripe (`PRUNE_DEPTH`→`u64::MAX`) | `prune_lifecycle_and_boundary` FAILS (bodies never prune) — executed live (note: deleting the call does not compile under `deny(warnings)` — dead code; the never-ripe bound is the meaningful variant) | KILLED |
+| P3 | `NotesStore::prune`: tombstone append deleted (free-push kept) | `prune_lifecycle_and_boundary` FAILS (pruned bodies still resolve) — executed live | KILLED |
+
+3/3 killed in this round. Running totals: 28 targeted kills across five
+rounds (6 + 5 + 5 + 9 + 3), plus the baseline campaign.
+
 ### Salt-shape blind spot (found by R1, fixed globally)
 
 R1 survived roundtrips because every test salt had small low words:

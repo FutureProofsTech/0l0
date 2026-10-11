@@ -78,13 +78,17 @@ A transfer is VALID iff ALL of:
 
 Transport note (normative for `sq-chain`): inputs travel as 32 B leaf
 references (`leaf ‖ N ‖ amount ‖ path`, 1832 B each — note bodies live
-in validator state), not full notes. Validators load `(cv, cm, pk)` by
-leaf in a lookup gate between conditions 7 and 8 (`UnknownNote` if the
-body was never indexed — fail-closed, never substituted) and check the
-nine conditions above on the loaded values. The relation is unchanged;
-only transport moved — substitution is impossible because every
-equation runs on values bound to the membership-proven leaf. Nullifiers
-stay on the wire (the spent set is keyed by them).
+in validator state), not full notes. Validators check freshness FIRST
+(condition 8 — the spent set persists forever, so pruned spends still
+report `DoubleSpend`), then load `(cv, cm, pk)` by leaf in a lookup gate
+(`UnknownNote` if the body was never indexed — fail-closed, never
+substituted) and check the nine conditions above on the loaded values.
+The relation is unchanged; only transport moved — substitution is
+impossible because every equation runs on values bound to the
+membership-proven leaf. Nullifiers stay on the wire (the spent set is
+keyed by them). Spent bodies prune `PRUNE_DEPTH` blocks after spending
+(see `pruning.md`); pruning is invisible to verdicts by the
+freshness-first construction.
 
 ## 6. What is deliberately NOT in the relation
 

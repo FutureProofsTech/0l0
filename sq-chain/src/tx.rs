@@ -10,7 +10,7 @@
 //! already hold every note) and run every equation on the looked-up
 //! values, so substitution is impossible. [`validate`] runs the nine
 //! validity conditions of `0l0_chain/relation.md` §5 in cheap-first
-//! order: shape, membership, lookup, freshness, balance, then proofs
+//! order: shape, membership, freshness, lookup, balance, then proofs
 //! (every check before proofs costs microseconds, proofs cost
 //! milliseconds), failing closed on the first violation.
 //! Proof semantics come from [`crate::proof::TransferVerifier`]; all other
@@ -248,20 +248,25 @@ where
             return Err(ValidationError::BadMembership);
         }
     }
-    // 4. Lookup (full note bodies by proven leaf — every equation below
+    // 4. Freshness (double-spend set, wire nullifiers) BEFORE lookup:
+    // pruned spent notes resolve here (their bodies are gone but their
+    // nullifiers persist forever), so double-spends always report
+    // `DoubleSpend` regardless of prune state — pruning is invisible to
+    // verdicts. Bonus: the spent check is cheaper than a body lookup.
+    for inp in &tx.inputs {
+        if ledger.contains_serial(&serial_id(&inp.nullifier)) {
+            return Err(ValidationError::DoubleSpend);
+        }
+    }
+    // 5. Lookup (full note bodies by proven leaf — every equation below
     // runs on these looked-up values, never on attacker bytes; a miss
-    // fails closed).
+    // fails closed with `UnknownNote`, which now means strictly
+    // never-indexed: anything ever spent is caught by step 4 first).
     let mut notes_in: Vec<NoteRecord> = Vec::with_capacity(tx.inputs.len());
     for inp in &tx.inputs {
         match ledger.get_note(&inp.leaf) {
             Some(rec) => notes_in.push(rec),
             None => return Err(ValidationError::UnknownNote),
-        }
-    }
-    // 5. Freshness (double-spend set, wire nullifiers).
-    for inp in &tx.inputs {
-        if ledger.contains_serial(&serial_id(&inp.nullifier)) {
-            return Err(ValidationError::DoubleSpend);
         }
     }
     // 6. Balance (cheap: rejects imbalanced spam in microseconds

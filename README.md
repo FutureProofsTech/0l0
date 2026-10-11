@@ -42,7 +42,7 @@ flowchart LR
         TX["transactions + wallet"]
     end
     RMIX -->|"proves"| TX
-    TX --> VALIDATE["validate: shape → membership → lookup → freshness → balance → proofs"]
+    TX --> VALIDATE["validate: shape → membership → freshness → lookup → balance → proofs"]
     VALIDATE --> LEDGER[("ledger")]
 ```
 
@@ -107,7 +107,7 @@ validation) is worked in
 | Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
 | Memory safety | Miri full-lib 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2541 s, v7 re-run) · libFuzzer 12.4M parse + 132M mixed-parse on v7 codec + 75M tx-deserialize, 0 crashes (corpora kept) |
 | Side channels | Branchless core (asm-verified) · Welch + dudect harness |
-| Mutation-tested | Cutover re-triage rounds 1–4: 25/25 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) · v7 digest/recompute/schedule mutants executed live (round 4) |
+| Mutation-tested | Cutover re-triage rounds 1–5: 28/28 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) · v7 digest/recompute/schedule mutants executed live (round 4) · prune/order mutants executed live (round 5) |
 
 > [!WARNING]
 > **O-RANGE (open property, consensus-contained):** amount *range* is not
@@ -131,7 +131,7 @@ validation) is worked in
 
 ```sh
 cargo test                          # 130/130
-(cd sq-chain && cargo test)         # 46/46, real proofs + file ledger included
+(cd sq-chain && cargo test)         # 53/53, real proofs + file ledger included
 cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
 ```

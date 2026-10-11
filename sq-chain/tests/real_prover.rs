@@ -457,6 +457,41 @@ fn validate_accepts_over_file_ledger() {
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+/// Pruned spends still report `DoubleSpend`, never `UnknownNote`: the
+/// freshness gate runs before lookup, so pruning is invisible to verdicts.
+/// (Would flip to `UnknownNote` if the gates were ever reordered back —
+/// this test pins the P2 ordering.)
+#[test]
+fn pruned_spend_still_reports_double_spend() {
+    use sq_chain::ledger::FileLedger;
+    use sq_chain::nullifier::serial_id;
+    let (tx, scenario) = build_valid_tx();
+    let dir: std::path::PathBuf =
+        std::env::temp_dir().join(format!("sq-chain-pruned-spend-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut ledger: FileLedger = FileLedger::open(&dir).expect("open");
+    let leaf: [u8; 32] = tx.inputs[0].leaf;
+    let rec = scenario.get_note(&leaf).expect("fund indexed");
+    ledger.insert_leaf(leaf).expect("fund leaf");
+    ledger
+        .insert_note(leaf, rec.cv, rec.cm, rec.pk)
+        .expect("fund note");
+    validate(&tx, &ledger, &MixedVerifier).expect("validates first");
+    ledger
+        .mark_spent(&serial_id(&tx.inputs[0].nullifier), &leaf)
+        .expect("spend");
+    ledger.set_height(sq_chain::PRUNE_DEPTH).expect("tip");
+    assert_eq!(ledger.finalize().expect("finalize"), 1);
+    assert_eq!(ledger.get_note(&leaf), None, "body pruned");
+    // Re-validating the same (now double-)spend must report DoubleSpend:
+    // the nullifier persists after its body is gone.
+    assert_eq!(
+        validate(&tx, &ledger, &MixedVerifier),
+        Err(ValidationError::DoubleSpend)
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
 /// Cross-note confusion refuses before any proof exists: `cv` opens 100
 /// while `cm` opens 70. The statement-consistency pre-check catches it
 /// (`StatementMismatch` — recomputing `cm` from the stated amount

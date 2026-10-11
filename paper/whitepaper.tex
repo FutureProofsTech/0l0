@@ -140,7 +140,7 @@ $\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output).
 
 The chain layer (\texttt{sq-chain}) assembles transfers
 ($1$--$8$ inputs, $1$--$8$ outputs, transparent fee) and validates
-shape $\to$ membership $\to$ lookup $\to$ freshness $\to$ balance $\to$ proofs,
+shape $\to$ membership $\to$ freshness $\to$ lookup $\to$ balance $\to$ proofs,
 fail-closed with the first violation (inputs travel as leaf references;
 note bodies load from validator state; balance first: microsecond
 rejection of imbalanced spam before millisecond proofs run). Proof contexts bind
@@ -229,7 +229,7 @@ zero and enforced. \hfill $\square$
 
 \section{Measured evidence (release, x86-64, i5-14400F)}
 
-130/130 engine tests plus 46/46 chain tests green; 11/11 official BLAKE3
+130/130 engine tests plus 53/53 chain tests green; 11/11 official BLAKE3
 KATs plus official XOF vectors plus a 17-size reference-binary cross-check
 (KAT-insufficiency exhibited: the official vectors alone miss a
 split/counter mutation, caught only by the extended-size cross-check);
@@ -237,9 +237,11 @@ Kani 11/11 harnesses \textsc{verified} (\texttt{docs/formal-bounds.md}),
 incl.\ two compositional $i128$-accumulator proofs and three mixed
 amount-bound harnesses, re-run post-v7 (fast suite green; math harnesses
 untouched by the cutover) with a 2026-10-11
-\texttt{response\_ok} re-confirmation; targeted re-mutation rounds 1--4,
-25/25 killed, incl.\ a v7 round executing digest-removal, recompute-swap,
-and shared-schedule mutants live (plus the 190-mutant baseline campaign);
+\texttt{response\_ok} re-confirmation; targeted re-mutation rounds 1--5,
+28/28 killed, incl.\ a v7 round executing digest-removal, recompute-swap,
+and shared-schedule mutants live, plus a pruning round executing
+order-swap, never-ripe-bound, and tombstone-drop mutants live
+(plus the 190-mutant baseline campaign);
 dudect timing suites
 (quarantined under load); an independent Python model produces
 byte-identical proofs (6/6 $R^*$, 1/1 $R_{\mathrm{bin}}$, 2/2 $R_{\mathrm{mixed}}$

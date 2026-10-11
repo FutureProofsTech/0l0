@@ -46,5 +46,12 @@ pub const MAX_OUT: usize = 8;
 pub const MAX_FEE: u32 = 1 << 24;
 /// Merkle tree depth (up to 2^32 notes).
 pub const TREE_DEPTH: usize = 32;
+/// Confirmation depth for spent-body pruning.
+///
+/// Bodies spent at height `Hs` are deleted once the tip reaches
+/// `Hs + PRUNE_DEPTH` (default 100 blocks ≈ 1000 s at 10 s blocks).
+/// Becomes finality-gated when BFT lands (same code path, finality
+/// signal replaces the depth parameter).
+pub const PRUNE_DEPTH: u64 = 100;
 /// Protocol version bound into every proof context.
 pub const CHAIN_PROTO_VER: u32 = 0;

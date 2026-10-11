@@ -104,21 +104,32 @@ Validators use `LevelStore` (`sq-chain/src/ledger.rs`):
   orphan/dangling/backfill invariant tests, legacy import/rename/torn
   tests, full suites green.
 
-## P2 — confirmation pruning (after P1b)
+## P2 — confirmation pruning (shipped)
 
-- Block-application hook records spend height per note (in-memory map,
-  pruned with the bodies). Finalizer (every block): delete spent bodies
-  with spend-height ≤ H−K (notes index tombstones + journal sweep
-  compaction or free-list — P2 design detail, file layout ready for it:
-  offsets already indirect through the index).
-- Ordering already correct: membership → lookup → freshness → balance →
-  proofs. Spent-then-pruned notes resolve through the spent set
-  (`DoubleSpend`), never reach lookup; never-indexed leaves hit
-  `UnknownNote`. Tests pin both.
-- Migration note (testnet-only): pre-index history has leaves without
-  bodies — backfill by rescanning committed block headers' note outputs
-  (bodies are in output statements); no mainnet history exists, so this
-  is a paragraph, not a project.
+- `mark_spent(id, leaf)` records `(leaf, tip)` in `spend_heights.dat`
+  (tip from `meta.dat` via `set_height`; default 0 delays pruning only).
+  `finalize()` prunes bodies with `Hs + PRUNE_DEPTH ≤ tip`
+  (`saturating_add` — no wraparound pruning), rewrites the heights
+  journal compacted iff anything pruned, returns the count. Idempotent.
+- Tombstones + free-list as designed, plus as-built refinements:
+  tail scans are latest-first everywhere (insert-after-prune resolves
+  to the new body); merges fold last-wins and drop tombstoned leaves;
+  both merges stream their bases in 4096-record chunks (never fully
+  resident — the full-load merge would OOM validators at scale);
+  prune invalidates the LRU and Bloom-inserts the tombstone (both
+  load-bearing: caught live by re-mutation).
+- Validate reordered: freshness BEFORE lookup, so pruned spends report
+  `DoubleSpend` and `UnknownNote` means strictly never-indexed —
+  pruning invisible to verdicts (pinned by `pruned_spend_still_reports_
+  double_spend`; the swapped-back mutant flips it to `UnknownNote`).
+- Evidence: prune lifecycle + boundary (H+K−1 vs H+K), free-slot reuse
+  (exact journal-length pin), re-insert latest-wins, indexed-prune
+  regression, tip persist/torn-meta, mutation round 5 (order-swap,
+  never-ripe bound, tombstone-drop — all executed live).
+- Follow-ups recorded (not this commit): `LedgerView`→`Result` with
+  explicit `LedgerFault` (contains_serial IO failure currently fails
+  closed to spent); streaming heights rewrite is already bounded
+  (window-sized); group-commit batching if profiling demands.
 
 ## P3 — headers-only chain + snapshots (after P2)
 

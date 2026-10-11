@@ -341,10 +341,22 @@ impl LevelStore {
 /// File-backed validator ledger (single writer, crash-consistent).
 #[derive(Debug)]
 pub struct FileLedger {
+    dir: PathBuf,
     tree: LevelStore,
     notes: NotesStore,
     spent: SpentStore,
+    tip: u64,
 }
+
+/// Chain tip journal (`meta.dat`): one u64 LE height. Torn (≠8 B) fails
+/// closed — an unknown tip would silently stall pruning.
+const META_FILE: &str = "meta.dat";
+/// Spend-height journal (`spend_heights.dat`): `leaf (32) ‖ spend height
+/// u64 LE` (40 B) per spend. Rewritten compacted on every finalize that
+/// prunes (steady size = the unpruned window); torn tails truncate like
+/// every journal here.
+const HEIGHTS_FILE: &str = "spend_heights.dat";
+const HEIGHT_RECORD_LEN: usize = 40;
 
 fn read_records(dir: &Path, file: &'static str) -> Result<Vec<[u8; 32]>, LedgerError> {
     let path: PathBuf = dir.join(file);
@@ -370,6 +382,17 @@ fn read_records(dir: &Path, file: &'static str) -> Result<Vec<[u8; 32]>, LedgerE
 
 /// Tail record: `leaf (32) ‖ body offset u64 LE` (40 B).
 const NOTE_TAIL_LEN: usize = 40;
+/// Tombstone offset: pruned bodies point nowhere. Never written to an
+/// index base (merges drop tombstoned leaves); only tail journals carry
+/// it, always superseded-or-equal by position (latest wins).
+const TOMBSTONE: u64 = u64::MAX;
+/// Free-slot stack (`notes_free.dat`): pruned body offsets available for
+/// reuse, LIFO, u64 LE each. Slots are uniform (5408 B) so reuse never
+/// fragments. Crash-torn tails truncate like every journal.
+const FREE_FILE: &str = "notes_free.dat";
+/// Merge I/O chunk (records per streaming read — bounds transient RAM
+/// regardless of partition size).
+const MERGE_CHUNK_RECORDS: usize = 4096;
 
 const SPENT_DIR: &str = "spent";
 const NOTES_DIR: &str = "notesidx";
@@ -566,12 +589,12 @@ impl SpentStore {
                 bloom.insert(&key);
             }
         }
-        let mut store: Self = Self {
+        let store: Self = Self {
             dir: sdir,
             bases: RefCell::new(bases),
             blooms: RefCell::new(blooms),
         };
-        Self::migrate_legacy(dir, &mut store)?;
+        Self::migrate_legacy(dir, &store)?;
         Ok(store)
     }
 
@@ -587,7 +610,7 @@ impl SpentStore {
     /// # Errors
     /// * [`LedgerError::Io`] on read/write/rename failure.
     /// * [`LedgerError::TornFile`] on a torn legacy journal.
-    fn migrate_legacy(dir: &Path, store: &mut Self) -> Result<(), LedgerError> {
+    fn migrate_legacy(dir: &Path, store: &Self) -> Result<(), LedgerError> {
         let legacy: PathBuf = dir.join(SPENT_FILE);
         if !legacy.exists() {
             return Ok(());
@@ -644,7 +667,7 @@ impl SpentStore {
     }
 
     /// Mark spent; `false` (no write) if already present.
-    fn mark(&mut self, id: &SerialId) -> Result<bool, LedgerError> {
+    fn mark(&self, id: &SerialId) -> Result<bool, LedgerError> {
         if self.contains(id) {
             return Ok(false);
         }
@@ -658,43 +681,87 @@ impl SpentStore {
     }
 
     /// Sort-merge one partition's tail into its base (crash-safe ordering —
-    /// see struct docs). Errors leave tail+base intact for retry.
+    /// see struct docs). Streams the base in chunks (never fully resident);
+    /// the tail (threshold-bounded in steady state) sorts in RAM. Errors
+    /// leave tail+base intact for retry.
     fn merge_partition(&self, part: usize) -> Result<(), LedgerError> {
         let tail: Vec<u8> =
             fs::read(self.dir.join(format!("tail_{part:02x}.dat"))).map_err(LedgerError::Io)?;
-        let base_len: usize = file_len_usize(&self.bases.borrow()[part])?;
-        let mut all: Vec<[u8; 32]> = Vec::with_capacity(base_len / 32 + tail.len() / 32);
-        {
-            let mut bases = self.bases.borrow_mut();
-            let f: &mut fs::File = &mut bases[part];
-            let mut buf: Vec<u8> = vec![0; base_len];
-            f.seek(SeekFrom::Start(0)).map_err(LedgerError::Io)?;
-            f.read_exact(&mut buf).map_err(LedgerError::Io)?;
-            for rec in buf.as_chunks::<32>().0 {
-                let mut id: [u8; 32] = [0; 32];
-                id.copy_from_slice(rec);
-                all.push(id);
-            }
-        }
+        let mut fresh: Vec<[u8; 32]> = Vec::with_capacity(tail.len() / 32);
         for rec in tail.as_chunks::<32>().0 {
             let mut id: [u8; 32] = [0; 32];
             id.copy_from_slice(rec);
-            all.push(id);
+            fresh.push(id);
         }
-        all.sort_unstable();
-        all.dedup();
+        fresh.sort_unstable();
+        fresh.dedup();
         let tmp: PathBuf = self.dir.join(format!("base_{part:02x}.tmp"));
         {
-            let mut f: fs::File = OpenOptions::new()
+            let mut out: fs::File = OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&tmp)
                 .map_err(LedgerError::Io)?;
-            for id in &all {
-                f.write_all(id).map_err(LedgerError::Io)?;
+            let mut bases = self.bases.borrow_mut();
+            let f: &mut fs::File = &mut bases[part];
+            let n: usize = file_len_usize(f)? / 32;
+            let mut chunk: Vec<u8> = vec![0; MERGE_CHUNK_RECORDS * 32];
+            // Streaming two-pointer join over ascending streams; equal
+            // keys emitted once. `(bi, cpos, clen)` tracks the base side,
+            // `ti` the tail side, `cur` the staged base record.
+            let (mut bi, mut ti): (usize, usize) = (0, 0);
+            let (mut cpos, mut clen): (usize, usize) = (0, 0);
+            let mut cur: [u8; 32] = [0; 32];
+            let mut have_cur: bool = false;
+            loop {
+                if !have_cur && cpos < clen {
+                    cur.copy_from_slice(&chunk[cpos * 32..(cpos + 1) * 32]);
+                    have_cur = true;
+                }
+                if !have_cur && bi < n {
+                    let take: usize = MERGE_CHUNK_RECORDS.min(n - bi);
+                    f.seek(SeekFrom::Start(bi as u64 * 32))
+                        .map_err(LedgerError::Io)?;
+                    f.read_exact(&mut chunk[..take * 32])
+                        .map_err(LedgerError::Io)?;
+                    bi += take;
+                    cpos = 0;
+                    clen = take;
+                    cur.copy_from_slice(&chunk[..32]);
+                    have_cur = true;
+                }
+                match (have_cur, ti < fresh.len()) {
+                    (false, false) => break,
+                    (true, false) => {
+                        out.write_all(&cur).map_err(LedgerError::Io)?;
+                        cpos += 1;
+                        have_cur = false;
+                    }
+                    (false, true) => {
+                        out.write_all(&fresh[ti]).map_err(LedgerError::Io)?;
+                        ti += 1;
+                    }
+                    (true, true) => match cur.cmp(&fresh[ti]) {
+                        std::cmp::Ordering::Less => {
+                            out.write_all(&cur).map_err(LedgerError::Io)?;
+                            cpos += 1;
+                            have_cur = false;
+                        }
+                        std::cmp::Ordering::Greater => {
+                            out.write_all(&fresh[ti]).map_err(LedgerError::Io)?;
+                            ti += 1;
+                        }
+                        std::cmp::Ordering::Equal => {
+                            out.write_all(&cur).map_err(LedgerError::Io)?;
+                            cpos += 1;
+                            have_cur = false;
+                            ti += 1;
+                        }
+                    },
+                }
             }
-            f.sync_all().map_err(LedgerError::Io)?;
+            out.sync_all().map_err(LedgerError::Io)?;
         }
         fs::rename(&tmp, self.dir.join(format!("base_{part:02x}.dat"))).map_err(LedgerError::Io)?;
         let fresh: fs::File = OpenOptions::new()
@@ -889,12 +956,17 @@ impl NotesStore {
                 leaf.copy_from_slice(&rec[..32]);
                 let mut ob: [u8; 8] = [0; 8];
                 ob.copy_from_slice(&rec[32..]);
-                if u64::from_le_bytes(ob) + NOTE_RECORD_LEN as u64 <= notes_len {
+                let offset: u64 = u64::from_le_bytes(ob);
+                // Tombstones (u64::MAX, no arithmetic) and verified live
+                // entries join the Bloom; dangling crash-window entries are
+                // dropped (bound check, no pread needed).
+                if offset == TOMBSTONE || offset.saturating_add(NOTE_RECORD_LEN as u64) <= notes_len
+                {
                     bloom.insert(&leaf);
                 }
             }
         }
-        let mut store: Self = Self {
+        let store: Self = Self {
             bodies: RefCell::new(bodies),
             dir: ndir,
             idx: RefCell::new(idx),
@@ -905,7 +977,7 @@ impl NotesStore {
             }),
             notes_len,
         };
-        Self::backfill_index(&mut store)?;
+        Self::backfill_index(&store)?;
         Ok(store)
     }
 
@@ -920,7 +992,7 @@ impl NotesStore {
     /// # Errors
     /// * [`LedgerError::Io`] on read/write failure.
     /// * [`LedgerError::TornFile`] on merge I/O failure (state intact).
-    fn backfill_index(store: &mut Self) -> Result<(), LedgerError> {
+    fn backfill_index(store: &Self) -> Result<(), LedgerError> {
         for part in 0..256 {
             if file_len_usize(&store.idx.borrow()[part])? > 0 {
                 return Ok(());
@@ -982,13 +1054,17 @@ impl NotesStore {
     }
 
     /// Scan one bounded tail journal for `leaf` (Bloom-gated).
+    /// Latest tail entry for `leaf` (reverse scan — tail appends are
+    /// chronological, so the LAST match wins: an insert after a prune
+    /// (`tombstone`, then new offset) resolves to the new body, and a
+    /// trailing tombstone resolves to pruned).
     fn scan_tail(&self, part: usize, leaf: &[u8; 32]) -> Result<Option<u64>, LedgerError> {
         let bytes: Vec<u8> = match fs::read(self.dir.join(format!("tail_{part:02x}.dat"))) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(LedgerError::Io(e)),
         };
-        for rec in bytes.as_chunks::<NOTE_TAIL_LEN>().0 {
+        for rec in bytes.as_chunks::<NOTE_TAIL_LEN>().0.iter().rev() {
             if &rec[..32] == leaf {
                 let mut ob: [u8; 8] = [0; 8];
                 ob.copy_from_slice(&rec[32..]);
@@ -1020,11 +1096,17 @@ impl NotesStore {
         }
         let part: usize = leaf[0] as usize;
         if self.blooms.borrow()[part].contains(leaf) {
-            if let Some(offset) = self.scan_tail(part, leaf)? {
-                if let Some(rec) = self.read_body(offset, leaf)? {
-                    self.cache.borrow_mut().insert(*leaf, &rec);
-                    return Ok(Some(rec));
+            match self.scan_tail(part, leaf)? {
+                // Trailing tombstone: pruned — stop here (never consult
+                // the index; the body is dead regardless of what it holds).
+                Some(offset) if offset == TOMBSTONE => return Ok(None),
+                Some(offset) => {
+                    if let Some(rec) = self.read_body(offset, leaf)? {
+                        self.cache.borrow_mut().insert(*leaf, &rec);
+                        return Ok(Some(rec));
+                    }
                 }
+                None => {}
             }
         }
         if sorted_file_contains(&self.idx, part, leaf, NOTE_TAIL_LEN)? {
@@ -1076,7 +1158,13 @@ impl NotesStore {
             return Ok(false);
         }
         let part: usize = leaf[0] as usize;
-        let offset: u64 = self.notes_len;
+        // Reuse a pruned slot when available (uniform slots: zero
+        // fragmentation, ever); otherwise append. `notes_len` advances
+        // only on append — reuse keeps the journal bounded by max-live.
+        let offset: u64 = match self.pop_free()? {
+            Some(slot) => slot,
+            None => self.notes_len,
+        };
         // Tail FIRST (orphan argument — see struct docs), then the body.
         let mut trec: [u8; NOTE_TAIL_LEN] = [0; NOTE_TAIL_LEN];
         trec[..32].copy_from_slice(&leaf);
@@ -1096,7 +1184,9 @@ impl NotesStore {
             bodies.write_all(&bytes).map_err(LedgerError::Io)?;
             bodies.sync_all().map_err(LedgerError::Io)?;
         }
-        self.notes_len += NOTE_RECORD_LEN as u64;
+        if offset == self.notes_len {
+            self.notes_len += NOTE_RECORD_LEN as u64;
+        }
         self.blooms.borrow_mut()[part].insert(&leaf);
         self.cache.borrow_mut().insert(leaf, &rec);
         if self.tail_len(part)? >= PART_TAIL_MAX as u64 {
@@ -1105,64 +1195,103 @@ impl NotesStore {
         Ok(true)
     }
 
+    /// Pop a reusable pruned slot (`None` = free-list empty → append).
+    fn pop_free(&self) -> Result<Option<u64>, LedgerError> {
+        let path: PathBuf = self.dir.join(FREE_FILE);
+        let len: u64 = match fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        if len == 0 {
+            return Ok(None);
+        }
+        if !len.is_multiple_of(8) {
+            return Err(LedgerError::TornFile {
+                file: FREE_FILE.to_owned(),
+                len: len_usize(len)?,
+            });
+        }
+        let mut f: fs::File = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(LedgerError::Io)?;
+        let mut ob: [u8; 8] = [0; 8];
+        f.seek(SeekFrom::Start(len - 8)).map_err(LedgerError::Io)?;
+        f.read_exact(&mut ob).map_err(LedgerError::Io)?;
+        f.set_len(len - 8).map_err(LedgerError::Io)?;
+        f.sync_all().map_err(LedgerError::Io)?;
+        Ok(Some(u64::from_le_bytes(ob)))
+    }
+
+    /// Prune a spent body: tombstone (tail), invalidate cache, free the
+    /// slot. Idempotent (`false` = unknown or already pruned — never
+    /// double-frees: the latest-tail check sees the existing tombstone).
+    /// Tombstone append precedes the free-list push, so a crash leaks at
+    /// most (reuse is guarded by the leaf check at read time in all cases).
+    fn prune(&self, leaf: &[u8; 32]) -> Result<bool, LedgerError> {
+        let part: usize = leaf[0] as usize;
+        // Latest-first: a trailing tombstone means already pruned.
+        let offset: u64 = match self.scan_tail(part, leaf)? {
+            Some(off) if off == TOMBSTONE => return Ok(false),
+            Some(off) => off,
+            None => match self.find_offset(part, leaf)? {
+                Some(off) => off,
+                None => return Ok(false),
+            },
+        };
+        self.cache.borrow_mut().map.remove(leaf);
+        let mut trec: [u8; NOTE_TAIL_LEN] = [0; NOTE_TAIL_LEN];
+        trec[..32].copy_from_slice(leaf);
+        trec[32..].copy_from_slice(&TOMBSTONE.to_le_bytes());
+        append_bytes(&self.dir.join(format!("tail_{part:02x}.dat")), &trec)?;
+        // Tombstone must be Bloom-visible: otherwise a Bloom miss skips
+        // the tail scan and an indexed body would still resolve.
+        self.blooms.borrow_mut()[part].insert(leaf);
+        let mut f: fs::File = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join(FREE_FILE))
+            .map_err(LedgerError::Io)?;
+        f.write_all(&offset.to_le_bytes())
+            .map_err(LedgerError::Io)?;
+        f.sync_all().map_err(LedgerError::Io)?;
+        if self.tail_len(part)? >= PART_TAIL_MAX as u64 {
+            self.merge_partition(part)?;
+        }
+        Ok(true)
+    }
+
     /// Sort-merge one partition's tail into its index (verified entries
     /// only; crash-safe ordering mirrors `SpentStore::merge_partition`).
+    /// Tail folds last-wins (chronological; `None` = tombstoned → dropped
+    /// from the index); the base streams in chunks (never fully resident).
     fn merge_partition(&self, part: usize) -> Result<(), LedgerError> {
         let tail: Vec<u8> =
             fs::read(self.dir.join(format!("tail_{part:02x}.dat"))).map_err(LedgerError::Io)?;
-        let base_len: usize = file_len_usize(&self.idx.borrow()[part])?;
-        let mut all: Vec<([u8; 32], u64)> =
-            Vec::with_capacity(base_len / NOTE_TAIL_LEN + tail.len() / NOTE_TAIL_LEN);
-        {
-            let mut idx = self.idx.borrow_mut();
-            let f: &mut fs::File = &mut idx[part];
-            let mut buf: Vec<u8> = vec![0; base_len];
-            f.seek(SeekFrom::Start(0)).map_err(LedgerError::Io)?;
-            f.read_exact(&mut buf).map_err(LedgerError::Io)?;
-            for rec in buf.as_chunks::<NOTE_TAIL_LEN>().0 {
-                let mut leaf: [u8; 32] = [0; 32];
-                leaf.copy_from_slice(&rec[..32]);
-                let mut ob: [u8; 8] = [0; 8];
-                ob.copy_from_slice(&rec[32..]);
-                all.push((leaf, u64::from_le_bytes(ob)));
-            }
-        }
-        for rec in tail.as_chunks::<NOTE_TAIL_LEN>().0 {
-            let mut leaf: [u8; 32] = [0; 32];
-            leaf.copy_from_slice(&rec[..32]);
-            let mut ob: [u8; 8] = [0; 8];
-            ob.copy_from_slice(&rec[32..]);
-            let offset: u64 = u64::from_le_bytes(ob);
-            // Verified entries only (dangling crash-window entries are
-            // re-verified, never indexed blind).
-            if offset + NOTE_RECORD_LEN as u64 <= self.notes_len {
-                all.push((leaf, offset));
-            }
-        }
-        all.sort_unstable_by_key(|entry| entry.0);
-        all.dedup_by(|a, b| a.0 == b.0);
+        let fresh: Vec<([u8; 32], u64)> = Self::fold_tail(&tail, self.notes_len);
         let tmp: PathBuf = self.dir.join(format!("idx_{part:02x}.tmp"));
         {
-            let mut f: fs::File = OpenOptions::new()
+            let mut out: fs::File = OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
                 .open(&tmp)
                 .map_err(LedgerError::Io)?;
-            for (leaf, offset) in &all {
-                f.write_all(leaf).map_err(LedgerError::Io)?;
-                f.write_all(&offset.to_le_bytes())
-                    .map_err(LedgerError::Io)?;
-            }
-            f.sync_all().map_err(LedgerError::Io)?;
+            let mut idx = self.idx.borrow_mut();
+            let f: &mut fs::File = &mut idx[part];
+            let n: usize = file_len_usize(f)? / NOTE_TAIL_LEN;
+            Self::join_runs(f, n, &fresh, &mut out)?;
+            out.sync_all().map_err(LedgerError::Io)?;
         }
         fs::rename(&tmp, self.dir.join(format!("idx_{part:02x}.dat"))).map_err(LedgerError::Io)?;
-        let fresh: fs::File = OpenOptions::new()
+        let fresh_handle: fs::File = OpenOptions::new()
             .read(true)
             .write(true)
             .open(self.dir.join(format!("idx_{part:02x}.dat")))
             .map_err(LedgerError::Io)?;
-        self.idx.borrow_mut()[part] = fresh;
+        self.idx.borrow_mut()[part] = fresh_handle;
         let tpath: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
         {
             let f: fs::File = OpenOptions::new()
@@ -1173,6 +1302,115 @@ impl NotesStore {
             f.sync_all().map_err(LedgerError::Io)?;
         }
         self.blooms.borrow_mut()[part].clear();
+        Ok(())
+    }
+
+    /// Fold a tail journal last-wins (chronological; tombstones drop the
+    /// leaf entirely), verified against `notes_len`, sorted ascending.
+    /// Pure function of bytes — unit-tested directly (tombstone +
+    /// re-insert + dangling cases).
+    fn fold_tail(tail: &[u8], notes_len: u64) -> Vec<([u8; 32], u64)> {
+        let mut folded: HashMap<[u8; 32], Option<u64>> = HashMap::new();
+        for rec in tail.as_chunks::<NOTE_TAIL_LEN>().0 {
+            let mut leaf: [u8; 32] = [0; 32];
+            leaf.copy_from_slice(&rec[..32]);
+            let mut ob: [u8; 8] = [0; 8];
+            ob.copy_from_slice(&rec[32..]);
+            let offset: u64 = u64::from_le_bytes(ob);
+            // Verified entries only (dangling crash-window entries are
+            // re-verified, never indexed blind).
+            if offset == TOMBSTONE || offset + NOTE_RECORD_LEN as u64 <= notes_len {
+                folded.insert(leaf, (offset != TOMBSTONE).then_some(offset));
+            }
+        }
+        let mut fresh: Vec<([u8; 32], u64)> = folded
+            .into_iter()
+            .filter_map(|(leaf, off)| off.map(|o| (leaf, o)))
+            .collect();
+        fresh.sort_unstable_by_key(|entry| entry.0);
+        fresh
+    }
+
+    /// Streaming two-pointer join over ascending runs: sorted base chunks
+    /// (read from `f`, `n` records) against `fresh`. Base-only leaves pass
+    /// through; folded leaves win (tail is newer by construction).
+    /// Emits ascending, deduped. RAM: one chunk + slices.
+    fn join_runs(
+        f: &mut fs::File,
+        n: usize,
+        fresh: &[([u8; 32], u64)],
+        out: &mut fs::File,
+    ) -> Result<(), LedgerError> {
+        let mut chunk: Vec<u8> = vec![0; MERGE_CHUNK_RECORDS * NOTE_TAIL_LEN];
+        let (mut bi, mut ti): (usize, usize) = (0, 0);
+        let (mut cpos, mut clen): (usize, usize) = (0, 0);
+        let mut cur_leaf: [u8; 32] = [0; 32];
+        let mut cur_off: u64 = 0;
+        let mut have_cur: bool = false;
+        let emit = |leaf: &[u8; 32], offset: u64, out: &mut fs::File| -> Result<(), LedgerError> {
+            out.write_all(leaf).map_err(LedgerError::Io)?;
+            out.write_all(&offset.to_le_bytes())
+                .map_err(LedgerError::Io)?;
+            Ok(())
+        };
+        loop {
+            if !have_cur && cpos < clen {
+                cur_leaf.copy_from_slice(&chunk[cpos * NOTE_TAIL_LEN..cpos * NOTE_TAIL_LEN + 32]);
+                let mut ob: [u8; 8] = [0; 8];
+                ob.copy_from_slice(&chunk[cpos * NOTE_TAIL_LEN + 32..(cpos + 1) * NOTE_TAIL_LEN]);
+                cur_off = u64::from_le_bytes(ob);
+                have_cur = true;
+            }
+            if !have_cur && bi < n {
+                let take: usize = MERGE_CHUNK_RECORDS.min(n - bi);
+                f.seek(SeekFrom::Start(bi as u64 * NOTE_TAIL_LEN as u64))
+                    .map_err(LedgerError::Io)?;
+                f.read_exact(&mut chunk[..take * NOTE_TAIL_LEN])
+                    .map_err(LedgerError::Io)?;
+                bi += take;
+                cpos = 0;
+                clen = take;
+                cur_leaf.copy_from_slice(&chunk[..32]);
+                let mut ob: [u8; 8] = [0; 8];
+                ob.copy_from_slice(&chunk[32..40]);
+                cur_off = u64::from_le_bytes(ob);
+                have_cur = true;
+            }
+            match (have_cur, ti < fresh.len()) {
+                (false, false) => break,
+                (true, false) => {
+                    emit(&cur_leaf, cur_off, out)?;
+                    cpos += 1;
+                    have_cur = false;
+                }
+                (false, true) => {
+                    let (leaf, off) = fresh[ti];
+                    emit(&leaf, off, out)?;
+                    ti += 1;
+                }
+                (true, true) => match cur_leaf.cmp(&fresh[ti].0) {
+                    std::cmp::Ordering::Less => {
+                        emit(&cur_leaf, cur_off, out)?;
+                        cpos += 1;
+                        have_cur = false;
+                    }
+                    std::cmp::Ordering::Greater => {
+                        let (leaf, off) = fresh[ti];
+                        emit(&leaf, off, out)?;
+                        ti += 1;
+                    }
+                    // Tail wins (newer); tombstoned leaves never
+                    // reach here (filtered from `fresh`).
+                    std::cmp::Ordering::Equal => {
+                        let (leaf, off) = fresh[ti];
+                        emit(&leaf, off, out)?;
+                        cpos += 1;
+                        have_cur = false;
+                        ti += 1;
+                    }
+                },
+            }
+        }
         Ok(())
     }
 }
@@ -1191,7 +1429,33 @@ impl FileLedger {
         let tree: LevelStore = LevelStore::open(dir)?;
         let notes: NotesStore = NotesStore::open(dir)?;
         let spent: SpentStore = SpentStore::open(dir)?;
-        Ok(Self { tree, notes, spent })
+        let tip: u64 = match fs::read(dir.join(META_FILE)) {
+            Ok(b) => {
+                if b.len() != 8 {
+                    return Err(LedgerError::TornFile {
+                        file: META_FILE.to_owned(),
+                        len: b.len(),
+                    });
+                }
+                let mut h: [u8; 8] = [0; 8];
+                h.copy_from_slice(&b);
+                u64::from_le_bytes(h)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            tree,
+            notes,
+            spent,
+            tip,
+        })
+    }
+
+    /// Ledger directory (heights journal + tip file live at the root).
+    fn dir(&self) -> PathBuf {
+        self.dir.clone()
     }
 
     /// Append a note leaf; returns its index. Durable on return (levels,
@@ -1232,16 +1496,109 @@ impl FileLedger {
         self.tree.path(index)
     }
 
-    /// Mark a serial spent. Returns `false` (no write) if already spent —
-    /// callers treat that as double-spend rejection, not an error.
-    /// Durable on return.
+    /// Mark a serial spent, linking the spent note's body for future
+    /// pruning. Returns `false` (no write) if already spent — callers
+    /// treat that as double-spend rejection, not an error. Durable on
+    /// return. The spend height recorded is the current tip (advance it
+    /// with [`Self::set_height`] as blocks land — an unset tip pins
+    /// heights at genesis, which only delays pruning, never wrongly
+    /// prunes).
+    ///
+    /// # Errors
+    /// * [`LedgerError::Io`] on write/sync failure (a spent mark without
+    ///   its height record leaks one body forever — bounded, crash-window
+    ///   only; the nullifier itself is always recorded first).
+    /// * [`LedgerError::TornFile`] on merge I/O failure (state intact).
+    pub fn mark_spent(&self, id: &SerialId, leaf: &[u8; 32]) -> Result<bool, LedgerError> {
+        if !self.spent.mark(id)? {
+            return Ok(false);
+        }
+        let mut rec: [u8; HEIGHT_RECORD_LEN] = [0; HEIGHT_RECORD_LEN];
+        rec[..32].copy_from_slice(leaf);
+        rec[32..].copy_from_slice(&self.tip.to_le_bytes());
+        append_bytes(&self.dir().join(HEIGHTS_FILE), &rec)?;
+        Ok(true)
+    }
+
+    /// Advance the chain tip (called as blocks land). Persists `meta.dat`.
     ///
     /// # Errors
     /// * [`LedgerError::Io`] on write/sync failure.
-    /// * [`LedgerError::TornFile`] on merge I/O failure (tail intact,
-    ///   retried on the next insert to a full partition).
-    pub fn mark_spent(&mut self, id: &SerialId) -> Result<bool, LedgerError> {
-        self.spent.mark(id)
+    pub fn set_height(&mut self, height: u64) -> Result<(), LedgerError> {
+        self.tip = height;
+        let mut f: fs::File = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(self.dir().join(META_FILE))
+            .map_err(LedgerError::Io)?;
+        f.write_all(&height.to_le_bytes())
+            .map_err(LedgerError::Io)?;
+        f.sync_all().map_err(LedgerError::Io)?;
+        Ok(())
+    }
+
+    /// Prune spent bodies confirmed `PRUNE_DEPTH` deep: every tracked
+    /// `(leaf, Hs)` with `Hs + PRUNE_DEPTH ≤ tip` loses its body
+    /// (tombstone + cache invalidate + slot freed) and leaves the heights
+    /// journal, which is rewritten compacted iff anything pruned.
+    /// Returns the pruned count (0 = nothing due — the common case).
+    /// Idempotent: re-running prunes nothing new (tombstones make repeat
+    /// prunes no-ops; the journal no longer lists them).
+    ///
+    /// # Errors
+    /// * [`LedgerError::Io`] on read/write/sync failure (bodies already
+    ///   tombstoned stay tombstoned — retry is safe).
+    /// * [`LedgerError::TornFile`] on merge I/O failure (state intact).
+    pub fn finalize(&self) -> Result<u64, LedgerError> {
+        let dir: PathBuf = self.dir();
+        let mut bytes: Vec<u8> = match fs::read(dir.join(HEIGHTS_FILE)) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        // Torn tails truncate deterministically (partial last height is
+        // unusable; the body it names stays unpruned — safe direction).
+        if !bytes.len().is_multiple_of(HEIGHT_RECORD_LEN) {
+            bytes.truncate(bytes.len() - bytes.len() % HEIGHT_RECORD_LEN);
+            fs::write(dir.join(HEIGHTS_FILE), &bytes).map_err(LedgerError::Io)?;
+        }
+        let mut live: Vec<([u8; 32], u64)> = Vec::new();
+        let mut pruned: u64 = 0;
+        for rec in bytes.as_chunks::<HEIGHT_RECORD_LEN>().0 {
+            let mut leaf: [u8; 32] = [0; 32];
+            leaf.copy_from_slice(&rec[..32]);
+            let mut hb: [u8; 8] = [0; 8];
+            hb.copy_from_slice(&rec[32..]);
+            let hs: u64 = u64::from_le_bytes(hb);
+            // `saturating_add`: operator-crafted giant heights prune only
+            // at a giant tip (never by wraparound).
+            if hs.saturating_add(crate::PRUNE_DEPTH) <= self.tip {
+                if self.notes.prune(&leaf)? {
+                    pruned += 1;
+                }
+            } else {
+                live.push((leaf, hs));
+            }
+        }
+        if pruned > 0 {
+            let tmp: PathBuf = dir.join("spend_heights.tmp");
+            {
+                let mut f: fs::File = OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&tmp)
+                    .map_err(LedgerError::Io)?;
+                for (leaf, hs) in &live {
+                    f.write_all(leaf).map_err(LedgerError::Io)?;
+                    f.write_all(&hs.to_le_bytes()).map_err(LedgerError::Io)?;
+                }
+                f.sync_all().map_err(LedgerError::Io)?;
+            }
+            fs::rename(&tmp, dir.join(HEIGHTS_FILE)).map_err(LedgerError::Io)?;
+        }
+        Ok(pruned)
     }
 
     /// Committed leaf count (from the root journal — no replay cost).
@@ -1305,8 +1662,10 @@ mod tests {
             let path = led.path(i as u64).expect("path");
             assert!(verify_path(leaf, &path, &root));
         }
-        assert!(led.mark_spent(&SerialId([7; 32])).expect("spend"));
-        assert!(!led.mark_spent(&SerialId([7; 32])).expect("re-spend"));
+        assert!(led.mark_spent(&SerialId([7; 32]), &[7; 32]).expect("spend"));
+        assert!(!led
+            .mark_spent(&SerialId([7; 32]), &[7; 32])
+            .expect("re-spend"));
         assert!(led.contains_serial(&SerialId([7; 32])));
         assert!(!led.contains_serial(&SerialId([8; 32])));
         drop(led);
@@ -1519,11 +1878,15 @@ mod tests {
         // 16384 marks to one partition fire a real merge (threshold, not
         // a hook): base holds all ids, tail is empty, reopen agrees.
         let dir = scratch_dir();
-        let mut led = FileLedger::open(&dir).expect("open");
+        let led = FileLedger::open(&dir).expect("open");
         for n in 0..16_400u32 {
-            assert!(led.mark_spent(&test_id(0x42, n)).expect("mark"));
+            assert!(led
+                .mark_spent(&test_id(0x42, n), &test_id(0x42, n).0)
+                .expect("mark"));
         }
-        assert!(!led.mark_spent(&test_id(0x42, 7)).expect("dup"));
+        assert!(!led
+            .mark_spent(&test_id(0x42, 7), &test_id(0x42, 7).0)
+            .expect("dup"));
         for n in 0..16_400u32 {
             assert!(led.contains_serial(&test_id(0x42, n)), "id {n} missing");
         }
@@ -1548,7 +1911,7 @@ mod tests {
         // random mark/contains sequences, across partitions, over reopen.
         use std::collections::HashSet;
         let dir = scratch_dir();
-        let mut led = FileLedger::open(&dir).expect("open");
+        let led = FileLedger::open(&dir).expect("open");
         let mut model: HashSet<[u8; 32]> = HashSet::new();
         let mut s: u64 = 0xABCD_EF01_2345_6789;
         let mut ids: Vec<SerialId> = Vec::new();
@@ -1561,10 +1924,10 @@ mod tests {
         }
         for id in &ids {
             let want: bool = model.insert(id.0);
-            assert_eq!(led.mark_spent(id).expect("mark"), want);
+            assert_eq!(led.mark_spent(id, &id.0).expect("mark"), want);
         }
         for id in ids.iter().step_by(2) {
-            assert!(!led.mark_spent(id).expect("re-mark"), "dup accepted");
+            assert!(!led.mark_spent(id, &id.0).expect("re-mark"), "dup accepted");
         }
         for id in &ids {
             assert!(led.contains_serial(id), "missing");
@@ -1679,11 +2042,11 @@ mod tests {
         let (leaf, rec) = test_note(0x44, 1);
         let bytes: Vec<u8> = super::encode_note(&leaf, &rec);
         {
+            use std::io::Write as _;
             let mut f: fs::File = fs::OpenOptions::new()
                 .append(true)
                 .open(dir.join("notes.dat"))
                 .expect("open bodies");
-            use std::io::Write as _;
             f.write_all(&bytes).expect("write orphan");
             f.sync_all().expect("sync");
         }
@@ -1766,7 +2129,7 @@ mod tests {
             leaf[..8].copy_from_slice(&s.to_le_bytes());
             leaf[8..16].copy_from_slice(&(s >> 32).to_le_bytes());
             let mut cv = [[0u32; 64]; 9];
-            cv[0][0] = s as u32;
+            cv[0][0] = u32::try_from(s & 0xFFFF_FFFF).expect("test counter fits");
             let rec = crate::tx::NoteRecord {
                 cv,
                 cm: [[1u32; 64]; 9],
@@ -1842,6 +2205,183 @@ mod tests {
         let led = FileLedger::open(&dir).expect("open");
         assert_eq!(led.root(), crate::merkle::MerkleTree::new().root());
         assert_eq!(led.leaf_count(), 0);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn p2_note(byte: u8) -> ([u8; 32], crate::tx::NoteRecord) {
+        let mut leaf: [u8; 32] = [0; 32];
+        leaf[0] = byte;
+        let rec = crate::tx::NoteRecord {
+            cv: [[7u32; 64]; 9],
+            cm: [[9u32; 64]; 9],
+            pk: crate::keys::Address([[3u32; 64]; 3]),
+        };
+        (leaf, rec)
+    }
+
+    #[test]
+    fn prune_lifecycle_and_boundary() {
+        use crate::PRUNE_DEPTH;
+        // Fund 3 notes; spend 2 at height H. Finalize at H+K-1 prunes
+        // nothing; at H+K prunes exactly the spent bodies; the live body
+        // and both nullifiers are untouched.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let (la, ra) = p2_note(0xA0);
+        let (lb, rb) = p2_note(0xB0);
+        let (lc, rc) = p2_note(0xC0);
+        for (leaf, rec) in [(&la, &ra), (&lb, &rb), (&lc, &rc)] {
+            assert!(led
+                .insert_note(*leaf, rec.cv, rec.cm, rec.pk)
+                .expect("insert"));
+        }
+        let h: u64 = 500;
+        led.set_height(h).expect("tip");
+        assert!(led.mark_spent(&SerialId([0xA1; 32]), &la).expect("spend a"));
+        assert!(led.mark_spent(&SerialId([0xB1; 32]), &lb).expect("spend b"));
+        led.set_height(h + PRUNE_DEPTH - 1).expect("tip-1");
+        assert_eq!(led.finalize().expect("finalize"), 0, "too early");
+        assert!(led.get_note(&la).is_some(), "unripe prune");
+        led.set_height(h + PRUNE_DEPTH).expect("tip+K");
+        assert_eq!(led.finalize().expect("finalize"), 2, "both spent prune");
+        assert_eq!(led.get_note(&la), None, "a pruned");
+        assert_eq!(led.get_note(&lb), None, "b pruned");
+        assert_eq!(led.get_note(&lc), Some(rc), "live intact");
+        assert!(
+            led.contains_serial(&SerialId([0xA1; 32])),
+            "nullifier persists"
+        );
+        assert!(
+            led.contains_serial(&SerialId([0xB1; 32])),
+            "nullifier persists"
+        );
+        // Idempotent: re-finalize prunes nothing new.
+        assert_eq!(led.finalize().expect("finalize"), 0);
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(led2.get_note(&la), None);
+        assert_eq!(led2.get_note(&lc), Some(rc));
+        assert!(led2.contains_serial(&SerialId([0xA1; 32])));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn prune_frees_slots_for_reuse() {
+        // Pruned body bytes return to the free-list: a later insert
+        // reuses the slot instead of growing the journal (exact length
+        // pin — disk bounded by max-live, not history).
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let (la, ra) = p2_note(0xA0);
+        assert!(led.insert_note(la, ra.cv, ra.cm, ra.pk).expect("insert"));
+        let len1: u64 = fs::metadata(dir.join("notes.dat")).expect("stat").len();
+        assert_eq!(len1, super::NOTE_RECORD_LEN as u64);
+        led.set_height(0).expect("tip");
+        assert!(led.mark_spent(&SerialId([1; 32]), &la).expect("spend"));
+        led.set_height(crate::PRUNE_DEPTH).expect("tip+K");
+        assert_eq!(led.finalize().expect("finalize"), 1);
+        let (lb, rb) = p2_note(0xB0);
+        assert!(led.insert_note(lb, rb.cv, rb.cm, rb.pk).expect("re-insert"));
+        let len2: u64 = fs::metadata(dir.join("notes.dat")).expect("stat").len();
+        assert_eq!(len2, len1, "reused slot — journal did not grow");
+        assert_eq!(led.get_note(&lb), Some(rb));
+        assert_eq!(led.get_note(&la), None);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn prune_then_reinsert_resolves_new_body() {
+        // Latest-wins across prune: insert, prune, re-insert the same
+        // leaf — get returns the NEW body, never the tombstone or stale.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let (leaf, ra) = p2_note(0xA0);
+        assert!(led.insert_note(leaf, ra.cv, ra.cm, ra.pk).expect("insert"));
+        led.set_height(0).expect("tip");
+        assert!(led.mark_spent(&SerialId([2; 32]), &leaf).expect("spend"));
+        led.set_height(crate::PRUNE_DEPTH).expect("tip+K");
+        assert_eq!(led.finalize().expect("finalize"), 1);
+        assert_eq!(led.get_note(&leaf), None);
+        let mut rb = ra;
+        rb.cv[0][0] = 4242;
+        assert!(led
+            .insert_note(leaf, rb.cv, rb.cm, rb.pk)
+            .expect("re-insert"));
+        assert_eq!(led.get_note(&leaf), Some(rb), "new body wins");
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(led2.get_note(&leaf), Some(rb));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn prune_indexed_body_stays_pruned() {
+        // The latent-Bloom regression pin: body merged into the index
+        // FIRST, then pruned. Without the prune-time Bloom insert, the
+        // tail scan is skipped and the indexed body wrongly resolves.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let (leaf, rec) = p2_note(0xD0);
+        assert!(led
+            .insert_note(leaf, rec.cv, rec.cm, rec.pk)
+            .expect("insert"));
+        led.notes
+            .merge_partition(leaf[0] as usize)
+            .expect("merge to index");
+        assert_eq!(led.get_note(&leaf), Some(rec), "indexed resolves");
+        led.set_height(0).expect("tip");
+        assert!(led.mark_spent(&SerialId([3; 32]), &leaf).expect("spend"));
+        led.set_height(crate::PRUNE_DEPTH).expect("tip+K");
+        assert_eq!(led.finalize().expect("finalize"), 1);
+        assert_eq!(led.get_note(&leaf), None, "pruned indexed body stays gone");
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(led2.get_note(&leaf), None, "still gone after reopen");
+        assert!(led2.contains_serial(&SerialId([3; 32])));
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn fold_tail_last_wins_and_drops_tombstones() {
+        use super::{NotesStore, TOMBSTONE};
+        fn rec(leaf_byte: u8, off: u64) -> [u8; 40] {
+            let mut r: [u8; 40] = [0; 40];
+            r[0] = leaf_byte;
+            r[32..].copy_from_slice(&off.to_le_bytes());
+            r
+        }
+        let mut tail: Vec<u8> = Vec::new();
+        tail.extend_from_slice(&rec(0x01, 100)); // insert
+        tail.extend_from_slice(&rec(0x02, 200)); // insert
+        tail.extend_from_slice(&rec(0x01, TOMBSTONE)); // prune 0x01
+        tail.extend_from_slice(&rec(0x03, 999_999_999)); // dangling (past EOF)
+        tail.extend_from_slice(&rec(0x01, 300)); // re-insert 0x01
+        tail.extend_from_slice(&rec(0x02, TOMBSTONE)); // prune 0x02
+        let folded = NotesStore::fold_tail(&tail, 100_000);
+        // 0x01 → 300 (latest wins over tombstone), 0x02 dropped,
+        // 0x03 dropped (dangling), sorted ascending.
+        assert_eq!(folded.len(), 1);
+        assert_eq!(folded[0].0[0], 0x01);
+        assert_eq!(folded[0].1, 300);
+    }
+
+    #[test]
+    fn tip_persists_and_torn_meta_fails_closed() {
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        led.set_height(12345).expect("tip");
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(led2.finalize().expect("finalize at tip"), 0);
+        drop(led2);
+        fs::write(dir.join("meta.dat"), [0xFF; 3]).expect("torn meta");
+        match FileLedger::open(&dir) {
+            Err(LedgerError::TornFile { file, len }) => {
+                assert_eq!(file, "meta.dat");
+                assert_eq!(len, 3);
+            }
+            other => panic!("must fail closed, got {other:?}"),
+        }
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

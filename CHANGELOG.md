@@ -1,5 +1,12 @@
 # Changelog (`0l0`)
 
+## Unreleased — confirmation pruning: spent bodies drop K blocks after spending (P2)
+
+- `mark_spent(id, leaf)` records `(leaf, tip)` in `spend_heights.dat` (`meta.dat` tip via `set_height`, default 0); `finalize()` prunes bodies with `Hs + PRUNE_DEPTH ≤ tip` (100 blocks, `saturating_add`), rewrites heights compacted iff anything pruned, returns the count. Idempotent.
+- Prune = tail tombstone + LRU invalidate + free-list push (uniform 5408 B slots: zero fragmentation, journal bounded by max-live not history); merges fold last-wins and drop tombstones; both merges stream bases in 4096-record chunks. Tail scans latest-first everywhere.
+- Validate reordered freshness-before-lookup: pruned spends report `DoubleSpend`, `UnknownNote` means strictly never-indexed — pruning invisible to verdicts (pinned; swapped-back mutant flips the pin).
+- Evidence: lifecycle + boundary, free-reuse length pin, re-insert latest-wins, indexed-prune regression, tip persist/torn-meta, mutation round 5 (3/3 live: order-swap, never-ripe bound, tombstone-drop).
+
 ## Unreleased — disk-backed spent/notes indexes: validator RAM ~15 MB constant (pruning P1b)
 
 - Spent set + note index moved off-heap: 256 hash-partitioned sorted base files each, journaled per-partition tails (≤16384 entries), per-partition Bloom filters (~5 MB each store), 512-body LRU. `LedgerView` signatures unchanged (backend-only swap); I/O failure in `contains_serial` fails closed toward spent/reject (documented; trait-`Result` upgrade recorded as follow-up).

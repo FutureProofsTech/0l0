@@ -261,8 +261,12 @@ impl LedgerView for TestLedger {
 }
 
 impl TestLedger {
-    fn add_note(&mut self, leaf: [u8; 32], cv: Commitment, cm: Commitment, pk: Address) {
-        self.notes.insert(leaf, NoteRecord { cv, cm, pk });
+    fn add_note(&mut self, leaf: [u8; 32], cv: &Commitment, cm: &Commitment, pk: &Address) {
+        self.notes.insert(leaf, NoteRecord {
+            cv: *cv,
+            cm: *cm,
+            pk: *pk,
+        });
     }
 }
 
@@ -316,7 +320,7 @@ fn setup_funded() -> Funded {
     let mut ledger: TestLedger = TestLedger::default();
     let fund_leaf: [u8; 32] = note_leaf(&flat_cm(&fund.cm));
     let fund_idx: u64 = ledger.tree.insert(fund_leaf).expect("insert");
-    ledger.add_note(fund_leaf, fund.cv, fund.cm, alice_addr);
+    ledger.add_note(fund_leaf, &fund.cv, &fund.cm, &alice_addr);
     let fund_path = ledger.tree.path(fund_idx).expect("path");
     assert!(verify_path(
         &note_leaf(&flat_cm(&fund.cm)),
@@ -565,7 +569,7 @@ fn build_max_shape() -> MaxShape {
         let note: Note = make_note(100, pk, 30 + u8::try_from(k).expect("8 notes"));
         let leaf: [u8; 32] = note_leaf(&flat_cm(&note.cm));
         let _idx: u64 = ledger.tree.insert(leaf).expect("insert");
-        ledger.add_note(leaf, note.cv, note.cm, *pk);
+        ledger.add_note(leaf, &note.cv, &note.cm, pk);
         funds.push(note);
     }
     // Paths only after ALL inserts (each insert re-roots the tree).
@@ -748,7 +752,7 @@ fn solved_delta_inflation_rejects() {
     let fund: Note = make_note(100, &alice_addr, 61);
     let fund_leaf: [u8; 32] = note_leaf(&flat_cm(&fund.cm));
     let fund_idx: u64 = ledger.tree.insert(fund_leaf).expect("insert");
-    ledger.add_note(fund_leaf, fund.cv, fund.cm, alice_addr);
+    ledger.add_note(fund_leaf, &fund.cv, &fund.cm, &alice_addr);
     let fund_path = ledger.tree.path(fund_idx).expect("path");
     // Inflation: 100 in, 70 + 60 = 130 out, fee 0 (mints 30).
     let out1: Note = make_note(70, &bob_addr, 62);
