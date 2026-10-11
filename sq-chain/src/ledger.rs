@@ -30,7 +30,7 @@
 //! but can never forge validity.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -85,123 +85,6 @@ impl From<std::io::Error> for LedgerError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
     }
-}
-
-/// File-backed validator ledger (single writer, crash-consistent).
-#[derive(Debug)]
-pub struct FileLedger {
-    dir: PathBuf,
-    tree: LevelStore,
-    notes: HashMap<[u8; 32], NoteRecord>,
-    spent: HashSet<SerialId>,
-}
-
-fn read_records(dir: &Path, file: &'static str) -> Result<Vec<[u8; 32]>, LedgerError> {
-    let path: PathBuf = dir.join(file);
-    // Missing journal on first open is normal (empty ledger); any other
-    // I/O state propagates, and torn tails always fail below.
-    let bytes: Vec<u8> = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(LedgerError::Io(e)),
-    };
-    if !bytes.len().is_multiple_of(RECORD_LEN) {
-        return Err(LedgerError::TornFile {
-            file: file.to_owned(),
-            len: bytes.len(),
-        });
-    }
-    let mut out: Vec<[u8; 32]> = Vec::with_capacity(bytes.len() / RECORD_LEN);
-    for chunk in bytes.as_chunks::<RECORD_LEN>().0 {
-        out.push(*chunk);
-    }
-    Ok(out)
-}
-
-fn append_record(dir: &Path, file: &'static str, rec: &[u8; 32]) -> Result<(), LedgerError> {
-    let mut f: fs::File = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(file))?;
-    f.write_all(rec)?;
-    f.sync_all()?;
-    Ok(())
-}
-
-/// Read + decode the note journal (fail-closed on torn tails).
-fn read_note_records(dir: &Path) -> Result<Vec<([u8; 32], NoteRecord)>, LedgerError> {
-    let path: PathBuf = dir.join(NOTES_FILE);
-    let bytes: Vec<u8> = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(LedgerError::Io(e)),
-    };
-    if !bytes.len().is_multiple_of(NOTE_RECORD_LEN) {
-        return Err(LedgerError::TornFile {
-            file: NOTES_FILE.to_owned(),
-            len: bytes.len(),
-        });
-    }
-    let mut out: Vec<([u8; 32], NoteRecord)> = Vec::with_capacity(bytes.len() / NOTE_RECORD_LEN);
-    for chunk in bytes.as_chunks::<NOTE_RECORD_LEN>().0 {
-        out.push(decode_note(chunk)?);
-    }
-    Ok(out)
-}
-
-/// Flat-encode a note record (`leaf ‖ cv ‖ cm ‖ pk`, LE32 polys).
-fn encode_note(leaf: &[u8; 32], rec: &NoteRecord) -> Vec<u8> {
-    let mut v: Vec<u8> = Vec::with_capacity(NOTE_RECORD_LEN);
-    v.extend_from_slice(leaf);
-    for poly in rec.cv.iter().chain(rec.cm.iter()).chain(rec.pk.0.iter()) {
-        for c in poly {
-            v.extend_from_slice(&c.to_le_bytes());
-        }
-    }
-    v
-}
-
-/// Decode [`encode_note`] output (length-checked by the caller via the
-/// torn-tail gate; malformed lengths fail closed here too).
-fn decode_note(raw: &[u8]) -> Result<([u8; 32], NoteRecord), LedgerError> {
-    fn get_polys<const N: usize>(raw: &[u8], pos: &mut usize) -> Result<[Poly; N], LedgerError> {
-        let mut out: [Poly; N] = [[0; NCOEFFS]; N];
-        for poly in &mut out {
-            for c in poly.iter_mut() {
-                if *pos + 4 > raw.len() {
-                    return Err(LedgerError::TornFile {
-                        file: NOTES_FILE.to_owned(),
-                        len: raw.len(),
-                    });
-                }
-                let mut b: [u8; 4] = [0; 4];
-                b.copy_from_slice(&raw[*pos..*pos + 4]);
-                *pos += 4;
-                *c = u32::from_le_bytes(b);
-            }
-        }
-        Ok(out)
-    }
-    if raw.len() != NOTE_RECORD_LEN {
-        return Err(LedgerError::TornFile {
-            file: NOTES_FILE.to_owned(),
-            len: raw.len(),
-        });
-    }
-    let mut leaf: [u8; 32] = [0; 32];
-    leaf.copy_from_slice(&raw[..32]);
-    let mut pos: usize = 32;
-    let cv: Commitment = get_polys(raw, &mut pos)?;
-    let cm: Commitment = get_polys(raw, &mut pos)?;
-    let pk: [Poly; ADDR_POLYS] = get_polys(raw, &mut pos)?;
-    Ok((
-        leaf,
-        NoteRecord {
-            cv,
-            cm,
-            pk: Address(pk),
-        },
-    ))
 }
 
 const LEVELS_DIR: &str = "levels";
@@ -278,17 +161,8 @@ impl LevelStore {
                     (r, u64::from_le_bytes(c))
                 },
             );
-        // Metadata lengths are `u64`; `TornFile.len` is `usize` (a file
-        // bigger than the address space is corrupt-or-hostile by
-        // definition — fail closed as I/O, not truncation).
-        fn len_usize(len: u64) -> Result<usize, LedgerError> {
-            usize::try_from(len).map_err(|_| {
-                LedgerError::Io(std::io::Error::new(
-                    std::io::ErrorKind::FileTooLarge,
-                    "ledger file exceeds address space",
-                ))
-            })
-        }
+        // Metadata lengths are `u64`; `TornFile.len` is `usize` (see
+        // module-level `len_usize`).
         let mut files: Vec<fs::File> = Vec::with_capacity(TREE_DEPTH + 1);
         for level in 0..TREE_DEPTH {
             let f: fs::File = OpenOptions::new()
@@ -464,6 +338,845 @@ impl LevelStore {
     }
 }
 
+/// File-backed validator ledger (single writer, crash-consistent).
+#[derive(Debug)]
+pub struct FileLedger {
+    tree: LevelStore,
+    notes: NotesStore,
+    spent: SpentStore,
+}
+
+fn read_records(dir: &Path, file: &'static str) -> Result<Vec<[u8; 32]>, LedgerError> {
+    let path: PathBuf = dir.join(file);
+    // Missing journal on first open is normal (empty ledger); any other
+    // I/O state propagates, and torn tails always fail below.
+    let bytes: Vec<u8> = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(LedgerError::Io(e)),
+    };
+    if !bytes.len().is_multiple_of(RECORD_LEN) {
+        return Err(LedgerError::TornFile {
+            file: file.to_owned(),
+            len: bytes.len(),
+        });
+    }
+    let mut out: Vec<[u8; 32]> = Vec::with_capacity(bytes.len() / RECORD_LEN);
+    for chunk in bytes.as_chunks::<RECORD_LEN>().0 {
+        out.push(*chunk);
+    }
+    Ok(out)
+}
+
+/// Tail record: `leaf (32) ‖ body offset u64 LE` (40 B).
+const NOTE_TAIL_LEN: usize = 40;
+
+const SPENT_DIR: &str = "spent";
+const NOTES_DIR: &str = "notesidx";
+/// Merge threshold: per-partition unmerged entries that trigger a merge.
+/// Tails live on disk (journals); RAM holds only Bloom filters, so this
+/// bounds rewrite bandwidth, not RAM: sustained rewrite ≈ S×R/B with
+/// B = 256×threshold (≈10 MB/s at a 200 GB set — multi-year horizon;
+/// LSM retrofit trigger in `../0l0_chain/pruning.md`).
+const PART_TAIL_MAX: usize = 16384;
+/// Bloom sizing: 10 bits per entry at capacity, 7 probes (~1% FP).
+/// 256 filters × 20 KB ≈ 5 MB per store, constant at any chain height.
+const BLOOM_BITS_PER_ENTRY: usize = 10;
+const BLOOM_PROBES: usize = 7;
+/// File length as `usize` (files bigger than the address space fail
+/// closed as I/O — same rule as the level store).
+fn file_len_usize(f: &fs::File) -> Result<usize, LedgerError> {
+    let len: u64 = f.metadata().map_err(LedgerError::Io)?.len();
+    usize::try_from(len).map_err(|_| {
+        LedgerError::Io(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "ledger file exceeds address space",
+        ))
+    })
+}
+
+/// `u64` length as `usize` for error reports (same fail-closed rule).
+fn len_usize(len: u64) -> Result<usize, LedgerError> {
+    usize::try_from(len).map_err(|_| {
+        LedgerError::Io(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "ledger file exceeds address space",
+        ))
+    })
+}
+
+/// Tiny Bloom filter: membership pre-check for unmerged tails.
+///
+/// Non-crypto double hashing over the key bytes: keys are uniform hashes
+/// already, so hash-flooding buys an attacker nothing (and a false
+/// positive only costs a wasted tail scan — never a wrong answer).
+/// Sized for `PART_TAIL_MAX` entries (~1% FP at capacity); cleared on
+/// merge, rebuilt from the tail journal on open.
+#[derive(Debug)]
+struct Bloom {
+    bits: Vec<u64>,
+}
+
+impl Bloom {
+    fn new() -> Self {
+        Self {
+            bits: vec![0; PART_TAIL_MAX * BLOOM_BITS_PER_ENTRY / 64],
+        }
+    }
+
+    fn probe_positions(key: &[u8; 32], m: u64) -> [usize; BLOOM_PROBES] {
+        let mut h1: [u8; 8] = [0; 8];
+        let mut h2: [u8; 8] = [0; 8];
+        h1.copy_from_slice(&key[..8]);
+        h2.copy_from_slice(&key[8..16]);
+        let (a, b): (u64, u64) = (u64::from_le_bytes(h1), u64::from_le_bytes(h2));
+        // Positions are `< m ≤ 163840 « 2^32`: truncation impossible on any
+        // target that can hold the table (16-bit address spaces cannot).
+        #[allow(clippy::cast_possible_truncation)]
+        std::array::from_fn(|i| (a.wrapping_add((i as u64).wrapping_mul(b)) % m) as usize)
+    }
+
+    fn insert(&mut self, key: &[u8; 32]) {
+        let m: u64 = self.bits.len() as u64 * 64;
+        for bit in Self::probe_positions(key, m) {
+            self.bits[bit / 64] |= 1u64 << (bit % 64);
+        }
+    }
+
+    #[must_use]
+    fn contains(&self, key: &[u8; 32]) -> bool {
+        let m: u64 = self.bits.len() as u64 * 64;
+        Self::probe_positions(key, m)
+            .into_iter()
+            .all(|bit| self.bits[bit / 64] & (1u64 << (bit % 64)) != 0)
+    }
+
+    fn clear(&mut self) {
+        self.bits.fill(0);
+    }
+}
+
+/// Body cache: 512 recent note bodies (~3 MB), tick-evicted.
+///
+/// Correctness never depends on it (pure read-through); spend locality
+/// (notes spent soon after creation) makes it hit often.
+const BODY_CACHE_MAX: usize = 512;
+
+#[derive(Debug)]
+struct BodyCache {
+    map: HashMap<[u8; 32], (NoteRecord, u64)>,
+    tick: u64,
+}
+
+impl BodyCache {
+    fn get(&mut self, leaf: &[u8; 32]) -> Option<NoteRecord> {
+        let tick: u64 = self.tick.wrapping_add(1);
+        self.tick = tick;
+        self.map.get_mut(leaf).map(|(rec, t)| {
+            *t = tick;
+            *rec
+        })
+    }
+
+    fn insert(&mut self, leaf: [u8; 32], rec: &NoteRecord) {
+        let tick: u64 = self.tick.wrapping_add(1);
+        self.tick = tick;
+        if self.map.len() >= BODY_CACHE_MAX && !self.map.contains_key(&leaf) {
+            let mut oldest: u64 = tick;
+            let mut victim: Option<[u8; 32]> = None;
+            for (k, (_, t)) in &self.map {
+                if *t <= oldest {
+                    oldest = *t;
+                    victim = Some(*k);
+                }
+            }
+            if let Some(k) = victim {
+                self.map.remove(&k);
+            }
+        }
+        self.map.insert(leaf, (*rec, tick));
+    }
+}
+
+/// Disk-backed spent-nullifier set (P1b — RAM stays ~5 MB constant).
+///
+/// 256 hash-partitioned sorted base files (`spent/base_XX.dat`, 32 B ids
+/// — uniform ids stay balanced) plus journaled per-partition tails
+/// (`spent/tail_XX.dat`, ≤16384 ids each). `contains_serial` = Bloom
+/// hit → tail scan, else one file binary search. Merge (per partition,
+/// at threshold): sort-merge base + tail with dedup → tmp → fsync →
+/// atomic rename → reopen handle → truncate tail → clear Bloom.
+/// Crash anywhere: duplicates possible (deduped next merge), losses
+/// impossible (tail cleared only after rename+fsync). Sustained rewrite
+/// ≈ S×R/B (B = 256×16384); LSM retrofit trigger documented in
+/// `../0l0_chain/pruning.md` — the merge path is isolated per partition
+/// for exactly that retrofit.
+///
+/// I/O failure inside a membership check has no `Result` channel (trait
+/// returns `bool`), so it fails closed toward spent/reject — a dying
+/// disk halts the node, never admits a double-spend. Documented, not
+/// silent: a healthy disk never takes this path.
+#[derive(Debug)]
+struct SpentStore {
+    dir: PathBuf,
+    bases: RefCell<Vec<fs::File>>,
+    blooms: RefCell<[Bloom; 256]>,
+}
+
+fn spent_base_name(part: usize) -> String {
+    format!("{SPENT_DIR}/base_{part:02x}.dat")
+}
+
+impl SpentStore {
+    fn open(dir: &Path) -> Result<Self, LedgerError> {
+        let sdir: PathBuf = dir.join(SPENT_DIR);
+        fs::create_dir_all(&sdir)?;
+        let mut bases: Vec<fs::File> = Vec::with_capacity(256);
+        let mut blooms: [Bloom; 256] = [(); 256].map(|()| Bloom::new());
+        for (part, bloom) in blooms.iter_mut().enumerate() {
+            let base: fs::File = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(sdir.join(format!("base_{part:02x}.dat")))
+                .map_err(LedgerError::Io)?;
+            if file_len_usize(&base)? % 32 != 0 {
+                return Err(LedgerError::TornFile {
+                    file: spent_base_name(part),
+                    len: file_len_usize(&base)?,
+                });
+            }
+            bases.push(base);
+            // Tail replay (torn tails truncate deterministically — a
+            // partial last id is unusable garbage, all complete ids intact).
+            let tpath: PathBuf = sdir.join(format!("tail_{part:02x}.dat"));
+            let mut tail: Vec<u8> = match fs::read(&tpath) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(LedgerError::Io(e)),
+            };
+            if !tail.len().is_multiple_of(32) {
+                tail.truncate(tail.len() - tail.len() % 32);
+                fs::write(&tpath, &tail).map_err(LedgerError::Io)?;
+            }
+            for id in tail.as_chunks::<32>().0 {
+                let mut key: [u8; 32] = [0; 32];
+                key.copy_from_slice(id);
+                bloom.insert(&key);
+            }
+        }
+        let mut store: Self = Self {
+            dir: sdir,
+            bases: RefCell::new(bases),
+            blooms: RefCell::new(blooms),
+        };
+        Self::migrate_legacy(dir, &mut store)?;
+        Ok(store)
+    }
+
+    /// One-time migration from the v1 single-file journal (`spent.dat`).
+    ///
+    /// Imports every id through the tail path (merges fire at thresholds
+    /// per touched partition at the end), then renames the legacy file
+    /// aside so re-open never re-imports. Crash between import and rename
+    /// re-imports on next open — duplicates dedup in merges, membership
+    /// unaffected, so the retry is harmless. A torn legacy file fails
+    /// closed (spends must never silently drop).
+    ///
+    /// # Errors
+    /// * [`LedgerError::Io`] on read/write/rename failure.
+    /// * [`LedgerError::TornFile`] on a torn legacy journal.
+    fn migrate_legacy(dir: &Path, store: &mut Self) -> Result<(), LedgerError> {
+        let legacy: PathBuf = dir.join(SPENT_FILE);
+        if !legacy.exists() {
+            return Ok(());
+        }
+        let ids: Vec<[u8; 32]> = read_records(dir, SPENT_FILE)?;
+        let mut touched: [bool; 256] = [false; 256];
+        for id in &ids {
+            let part: usize = id[0] as usize;
+            append_bytes(&store.dir.join(format!("tail_{part:02x}.dat")), id)?;
+            store.blooms.borrow_mut()[part].insert(id);
+            touched[part] = true;
+        }
+        for (part, t) in touched.iter().enumerate() {
+            if *t {
+                store.merge_partition(part)?;
+            }
+        }
+        fs::rename(&legacy, dir.join("spent.dat.imported")).map_err(LedgerError::Io)?;
+        Ok(())
+    }
+
+    /// Tail entry count (from the journal length — always exact).
+    fn tail_len(&self, part: usize) -> Result<u64, LedgerError> {
+        let path: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
+        let len: u64 = match fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        Ok(len / 32)
+    }
+
+    /// Membership, fail-closed toward spent on I/O failure (see struct docs).
+    fn contains(&self, id: &SerialId) -> bool {
+        self.contains_inner(id).unwrap_or(true)
+    }
+
+    fn contains_inner(&self, id: &SerialId) -> Result<bool, LedgerError> {
+        let part: usize = id.0[0] as usize;
+        if self.blooms.borrow()[part].contains(&id.0) && self.scan_tail(part, &id.0)? {
+            return Ok(true);
+        }
+        sorted_file_contains(&self.bases, part, &id.0, 32)
+    }
+
+    /// Linear scan of one bounded tail journal (Bloom-gated: only on hits).
+    fn scan_tail(&self, part: usize, key: &[u8; 32]) -> Result<bool, LedgerError> {
+        let bytes: Vec<u8> = match fs::read(self.dir.join(format!("tail_{part:02x}.dat"))) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        Ok(bytes.as_chunks::<32>().0.iter().any(|rec| rec == key))
+    }
+
+    /// Mark spent; `false` (no write) if already present.
+    fn mark(&mut self, id: &SerialId) -> Result<bool, LedgerError> {
+        if self.contains(id) {
+            return Ok(false);
+        }
+        let part: usize = id.0[0] as usize;
+        append_bytes(&self.dir.join(format!("tail_{part:02x}.dat")), &id.0)?;
+        self.blooms.borrow_mut()[part].insert(&id.0);
+        if self.tail_len(part)? >= PART_TAIL_MAX as u64 {
+            self.merge_partition(part)?;
+        }
+        Ok(true)
+    }
+
+    /// Sort-merge one partition's tail into its base (crash-safe ordering —
+    /// see struct docs). Errors leave tail+base intact for retry.
+    fn merge_partition(&self, part: usize) -> Result<(), LedgerError> {
+        let tail: Vec<u8> =
+            fs::read(self.dir.join(format!("tail_{part:02x}.dat"))).map_err(LedgerError::Io)?;
+        let base_len: usize = file_len_usize(&self.bases.borrow()[part])?;
+        let mut all: Vec<[u8; 32]> = Vec::with_capacity(base_len / 32 + tail.len() / 32);
+        {
+            let mut bases = self.bases.borrow_mut();
+            let f: &mut fs::File = &mut bases[part];
+            let mut buf: Vec<u8> = vec![0; base_len];
+            f.seek(SeekFrom::Start(0)).map_err(LedgerError::Io)?;
+            f.read_exact(&mut buf).map_err(LedgerError::Io)?;
+            for rec in buf.as_chunks::<32>().0 {
+                let mut id: [u8; 32] = [0; 32];
+                id.copy_from_slice(rec);
+                all.push(id);
+            }
+        }
+        for rec in tail.as_chunks::<32>().0 {
+            let mut id: [u8; 32] = [0; 32];
+            id.copy_from_slice(rec);
+            all.push(id);
+        }
+        all.sort_unstable();
+        all.dedup();
+        let tmp: PathBuf = self.dir.join(format!("base_{part:02x}.tmp"));
+        {
+            let mut f: fs::File = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)
+                .map_err(LedgerError::Io)?;
+            for id in &all {
+                f.write_all(id).map_err(LedgerError::Io)?;
+            }
+            f.sync_all().map_err(LedgerError::Io)?;
+        }
+        fs::rename(&tmp, self.dir.join(format!("base_{part:02x}.dat"))).map_err(LedgerError::Io)?;
+        let fresh: fs::File = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.dir.join(format!("base_{part:02x}.dat")))
+            .map_err(LedgerError::Io)?;
+        self.bases.borrow_mut()[part] = fresh;
+        // Tail cleared only after the rename landed (crash before this
+        // leaves duplicates across base+tail — membership unaffected).
+        let tpath: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
+        {
+            let f: fs::File = OpenOptions::new()
+                .write(true)
+                .open(&tpath)
+                .map_err(LedgerError::Io)?;
+            f.set_len(0).map_err(LedgerError::Io)?;
+            f.sync_all().map_err(LedgerError::Io)?;
+        }
+        self.blooms.borrow_mut()[part].clear();
+        Ok(())
+    }
+}
+
+/// Binary search for a 32 B key in a fixed-stride sorted file
+/// (`stride` 32 for id sets, 40 for leaf→offset indexes with the key first).
+fn sorted_file_contains(
+    files: &RefCell<Vec<fs::File>>,
+    index: usize,
+    key: &[u8; 32],
+    stride: usize,
+) -> Result<bool, LedgerError> {
+    let mut files = files.borrow_mut();
+    let f: &mut fs::File = &mut files[index];
+    let n: usize = file_len_usize(f)? / stride;
+    let (mut lo, mut hi): (usize, usize) = (0, n);
+    let mut slot: [u8; 32] = [0; 32];
+    while lo < hi {
+        let mid: usize = lo + (hi - lo) / 2;
+        f.seek(SeekFrom::Start(mid as u64 * stride as u64))
+            .map_err(LedgerError::Io)?;
+        f.read_exact(&mut slot).map_err(LedgerError::Io)?;
+        match slot.cmp(key) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => return Ok(true),
+        }
+    }
+    Ok(false)
+}
+
+/// Append bytes + `fsync` (tail journals, crash-durable on return).
+fn append_bytes(path: &Path, bytes: &[u8]) -> Result<(), LedgerError> {
+    let mut f: fs::File = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(LedgerError::Io)?;
+    f.write_all(bytes).map_err(LedgerError::Io)?;
+    f.sync_all().map_err(LedgerError::Io)?;
+    Ok(())
+}
+
+/// Disk-backed note bodies with a partitioned offset index (P1b).
+///
+/// `notes.dat` stays the append-only body journal (offsets stable
+/// forever — P2 compaction rebuilds the index, never the journal
+/// in place). `notes/idx_XX.dat` maps `leaf → u64 offset` (sorted 40 B
+/// records, 256 hash partitions); `notes/tail_XX.dat` journals
+/// unmerged `(leaf, offset)` pairs (≤16384 each) with per-partition
+/// Blooms + a 512-body LRU in RAM (~8 MB constant).
+///
+/// Tail-first ordering (the orphan argument): the tail record is
+/// appended + `fsync`ed BEFORE its body, so a body without a tail entry
+/// is unreachable by construction — open never scans for orphans; it
+/// only drops tail entries dangling past EOF (crash between the two
+/// appends). Reads always verify the decoded leaf (operator corruption
+/// fails closed to `None`, never to a wrong body). Merge (per
+/// partition, at threshold) indexes verified entries only.
+#[derive(Debug)]
+struct NotesStore {
+    bodies: RefCell<fs::File>,
+    dir: PathBuf,
+    idx: RefCell<Vec<fs::File>>,
+    blooms: RefCell<[Bloom; 256]>,
+    cache: RefCell<BodyCache>,
+    notes_len: u64,
+}
+
+/// Flat-encode a note record (`leaf ‖ cv ‖ cm ‖ pk`, LE32 polys).
+fn encode_note(leaf: &[u8; 32], rec: &NoteRecord) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(NOTE_RECORD_LEN);
+    v.extend_from_slice(leaf);
+    for poly in rec.cv.iter().chain(rec.cm.iter()).chain(rec.pk.0.iter()) {
+        for c in poly {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    v
+}
+
+/// Decode [`encode_note`] output (length-checked by the caller via the
+/// torn-tail gate; malformed lengths fail closed here too).
+fn decode_note(raw: &[u8]) -> Result<([u8; 32], NoteRecord), LedgerError> {
+    fn get_polys<const N: usize>(raw: &[u8], pos: &mut usize) -> Result<[Poly; N], LedgerError> {
+        let mut out: [Poly; N] = [[0; NCOEFFS]; N];
+        for poly in &mut out {
+            for c in poly.iter_mut() {
+                if *pos + 4 > raw.len() {
+                    return Err(LedgerError::TornFile {
+                        file: NOTES_FILE.to_owned(),
+                        len: raw.len(),
+                    });
+                }
+                let mut b: [u8; 4] = [0; 4];
+                b.copy_from_slice(&raw[*pos..*pos + 4]);
+                *pos += 4;
+                *c = u32::from_le_bytes(b);
+            }
+        }
+        Ok(out)
+    }
+    if raw.len() != NOTE_RECORD_LEN {
+        return Err(LedgerError::TornFile {
+            file: NOTES_FILE.to_owned(),
+            len: raw.len(),
+        });
+    }
+    let mut leaf: [u8; 32] = [0; 32];
+    leaf.copy_from_slice(&raw[..32]);
+    let mut pos: usize = 32;
+    let cv: Commitment = get_polys(raw, &mut pos)?;
+    let cm: Commitment = get_polys(raw, &mut pos)?;
+    let pk: [Poly; ADDR_POLYS] = get_polys(raw, &mut pos)?;
+    Ok((
+        leaf,
+        NoteRecord {
+            cv,
+            cm,
+            pk: Address(pk),
+        },
+    ))
+}
+
+impl NotesStore {
+    fn open(dir: &Path) -> Result<Self, LedgerError> {
+        let ndir: PathBuf = dir.join(NOTES_DIR);
+        fs::create_dir_all(&ndir)?;
+        // Body journal: torn tails truncate deterministically (fixed
+        // 5408 B records; a partial last body is unusable garbage and
+        // nothing references it — tail offsets are verified below).
+        // NOTE: read+write, NOT append-only — body writes are positional
+        // (O_APPEND would silently ignore the seek).
+        let bodies: fs::File = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(NOTES_FILE))
+            .map_err(LedgerError::Io)?;
+        let raw_len: u64 = file_len_usize(&bodies)? as u64;
+        let notes_len: u64 = raw_len - raw_len % NOTE_RECORD_LEN as u64;
+        if notes_len != raw_len {
+            bodies.set_len(notes_len).map_err(LedgerError::Io)?;
+            bodies.sync_all().map_err(LedgerError::Io)?;
+        }
+        let mut idx: Vec<fs::File> = Vec::with_capacity(256);
+        let mut blooms: [Bloom; 256] = [(); 256].map(|()| Bloom::new());
+        for (part, bloom) in blooms.iter_mut().enumerate() {
+            let f: fs::File = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(ndir.join(format!("idx_{part:02x}.dat")))
+                .map_err(LedgerError::Io)?;
+            idx.push(f);
+            // Tail replay: torn tails truncate; entries dangling past EOF
+            // are dropped (crash between tail and body appends).
+            let tpath: PathBuf = ndir.join(format!("tail_{part:02x}.dat"));
+            let mut tail: Vec<u8> = match fs::read(&tpath) {
+                Ok(b) => b,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(LedgerError::Io(e)),
+            };
+            if !tail.len().is_multiple_of(NOTE_TAIL_LEN) {
+                tail.truncate(tail.len() - tail.len() % NOTE_TAIL_LEN);
+                fs::write(&tpath, &tail).map_err(LedgerError::Io)?;
+            }
+            for rec in tail.as_chunks::<NOTE_TAIL_LEN>().0 {
+                let mut leaf: [u8; 32] = [0; 32];
+                leaf.copy_from_slice(&rec[..32]);
+                let mut ob: [u8; 8] = [0; 8];
+                ob.copy_from_slice(&rec[32..]);
+                if u64::from_le_bytes(ob) + NOTE_RECORD_LEN as u64 <= notes_len {
+                    bloom.insert(&leaf);
+                }
+            }
+        }
+        let mut store: Self = Self {
+            bodies: RefCell::new(bodies),
+            dir: ndir,
+            idx: RefCell::new(idx),
+            blooms: RefCell::new(blooms),
+            cache: RefCell::new(BodyCache {
+                map: HashMap::new(),
+                tick: 0,
+            }),
+            notes_len,
+        };
+        Self::backfill_index(&mut store)?;
+        Ok(store)
+    }
+
+    /// One-time backfill: v1 bodies exist in `notes.dat` but the offset
+    /// index is fresh — index every body through the tail path, then merge
+    /// touched partitions. Runs ONLY on pure-v1 state (all indexes AND all
+    /// tails empty — otherwise tails are the coverage record and every
+    /// body is either indexed, tailed, or a hand-crafted orphan that stays
+    /// invisible by construction). Skipped otherwise. Crash mid-backfill
+    /// retries idempotently (re-appended tail entries dedup in merges).
+    ///
+    /// # Errors
+    /// * [`LedgerError::Io`] on read/write failure.
+    /// * [`LedgerError::TornFile`] on merge I/O failure (state intact).
+    fn backfill_index(store: &mut Self) -> Result<(), LedgerError> {
+        for part in 0..256 {
+            if file_len_usize(&store.idx.borrow()[part])? > 0 {
+                return Ok(());
+            }
+            let tpath: PathBuf = store.dir.join(format!("tail_{part:02x}.dat"));
+            match fs::metadata(&tpath) {
+                Ok(m) if m.len() > 0 => return Ok(()),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(LedgerError::Io(e)),
+            }
+        }
+        if store.notes_len == 0 {
+            return Ok(());
+        }
+        let mut touched: [bool; 256] = [false; 256];
+        let mut off: u64 = 0;
+        let mut leaf: [u8; 32] = [0; 32];
+        while off + NOTE_RECORD_LEN as u64 <= store.notes_len {
+            {
+                let mut bodies = store.bodies.borrow_mut();
+                bodies.seek(SeekFrom::Start(off)).map_err(LedgerError::Io)?;
+                bodies.read_exact(&mut leaf).map_err(LedgerError::Io)?;
+            }
+            let part: usize = leaf[0] as usize;
+            let mut trec: [u8; NOTE_TAIL_LEN] = [0; NOTE_TAIL_LEN];
+            trec[..32].copy_from_slice(&leaf);
+            trec[32..].copy_from_slice(&off.to_le_bytes());
+            append_bytes(&store.dir.join(format!("tail_{part:02x}.dat")), &trec)?;
+            store.blooms.borrow_mut()[part].insert(&leaf);
+            touched[part] = true;
+            off += NOTE_RECORD_LEN as u64;
+        }
+        for (part, t) in touched.iter().enumerate() {
+            if *t {
+                store.merge_partition(part)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Read one body at an absolute offset (leaf-verified).
+    fn read_body(&self, offset: u64, leaf: &[u8; 32]) -> Result<Option<NoteRecord>, LedgerError> {
+        let mut raw: Vec<u8> = vec![0; NOTE_RECORD_LEN];
+        {
+            let mut bodies = self.bodies.borrow_mut();
+            bodies
+                .seek(SeekFrom::Start(offset))
+                .map_err(LedgerError::Io)?;
+            if bodies.read_exact(&mut raw).is_err() {
+                return Ok(None);
+            }
+        }
+        let (got, rec): ([u8; 32], NoteRecord) = decode_note(&raw)?;
+        if &got != leaf {
+            return Ok(None);
+        }
+        Ok(Some(rec))
+    }
+
+    /// Scan one bounded tail journal for `leaf` (Bloom-gated).
+    fn scan_tail(&self, part: usize, leaf: &[u8; 32]) -> Result<Option<u64>, LedgerError> {
+        let bytes: Vec<u8> = match fs::read(self.dir.join(format!("tail_{part:02x}.dat"))) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        for rec in bytes.as_chunks::<NOTE_TAIL_LEN>().0 {
+            if &rec[..32] == leaf {
+                let mut ob: [u8; 8] = [0; 8];
+                ob.copy_from_slice(&rec[32..]);
+                return Ok(Some(u64::from_le_bytes(ob)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn tail_len(&self, part: usize) -> Result<u64, LedgerError> {
+        let path: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
+        let len: u64 = match fs::metadata(&path) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(LedgerError::Io(e)),
+        };
+        Ok(len / NOTE_TAIL_LEN as u64)
+    }
+
+    /// Lookup, fail-closed to `None` on any I/O failure or leaf mismatch
+    /// (surfaces as `UnknownNote` — a dying disk halts, never substitutes).
+    fn get(&self, leaf: &[u8; 32]) -> Option<NoteRecord> {
+        self.get_inner(leaf).unwrap_or(None)
+    }
+
+    fn get_inner(&self, leaf: &[u8; 32]) -> Result<Option<NoteRecord>, LedgerError> {
+        if let Some(rec) = self.cache.borrow_mut().get(leaf) {
+            return Ok(Some(rec));
+        }
+        let part: usize = leaf[0] as usize;
+        if self.blooms.borrow()[part].contains(leaf) {
+            if let Some(offset) = self.scan_tail(part, leaf)? {
+                if let Some(rec) = self.read_body(offset, leaf)? {
+                    self.cache.borrow_mut().insert(*leaf, &rec);
+                    return Ok(Some(rec));
+                }
+            }
+        }
+        if sorted_file_contains(&self.idx, part, leaf, NOTE_TAIL_LEN)? {
+            if let Some(offset) = self.find_offset(part, leaf)? {
+                if let Some(rec) = self.read_body(offset, leaf)? {
+                    self.cache.borrow_mut().insert(*leaf, &rec);
+                    return Ok(Some(rec));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Exact offset for a leaf believed indexed (`None` = raced or
+    /// corrupt index entry — caller fails closed to `None`).
+    fn find_offset(&self, part: usize, leaf: &[u8; 32]) -> Result<Option<u64>, LedgerError> {
+        let mut files = self.idx.borrow_mut();
+        let f: &mut fs::File = &mut files[part];
+        let n: usize = file_len_usize(f)? / NOTE_TAIL_LEN;
+        let (mut lo, mut hi): (usize, usize) = (0, n);
+        let mut slot: [u8; 32] = [0; 32];
+        while lo < hi {
+            let mid: usize = lo + (hi - lo) / 2;
+            f.seek(SeekFrom::Start(mid as u64 * NOTE_TAIL_LEN as u64))
+                .map_err(LedgerError::Io)?;
+            f.read_exact(&mut slot).map_err(LedgerError::Io)?;
+            match slot.cmp(leaf) {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    let mut ob: [u8; 8] = [0; 8];
+                    f.read_exact(&mut ob).map_err(LedgerError::Io)?;
+                    return Ok(Some(u64::from_le_bytes(ob)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Index a note body (`false`, no write, if already indexed).
+    fn insert(
+        &mut self,
+        leaf: [u8; 32],
+        cv: &Commitment,
+        cm: &Commitment,
+        pk: &Address,
+    ) -> Result<bool, LedgerError> {
+        if self.get(&leaf).is_some() {
+            return Ok(false);
+        }
+        let part: usize = leaf[0] as usize;
+        let offset: u64 = self.notes_len;
+        // Tail FIRST (orphan argument — see struct docs), then the body.
+        let mut trec: [u8; NOTE_TAIL_LEN] = [0; NOTE_TAIL_LEN];
+        trec[..32].copy_from_slice(&leaf);
+        trec[32..].copy_from_slice(&offset.to_le_bytes());
+        append_bytes(&self.dir.join(format!("tail_{part:02x}.dat")), &trec)?;
+        let rec: NoteRecord = NoteRecord {
+            cv: *cv,
+            cm: *cm,
+            pk: *pk,
+        };
+        let bytes: Vec<u8> = encode_note(&leaf, &rec);
+        {
+            let mut bodies = self.bodies.borrow_mut();
+            bodies
+                .seek(SeekFrom::Start(offset))
+                .map_err(LedgerError::Io)?;
+            bodies.write_all(&bytes).map_err(LedgerError::Io)?;
+            bodies.sync_all().map_err(LedgerError::Io)?;
+        }
+        self.notes_len += NOTE_RECORD_LEN as u64;
+        self.blooms.borrow_mut()[part].insert(&leaf);
+        self.cache.borrow_mut().insert(leaf, &rec);
+        if self.tail_len(part)? >= PART_TAIL_MAX as u64 {
+            self.merge_partition(part)?;
+        }
+        Ok(true)
+    }
+
+    /// Sort-merge one partition's tail into its index (verified entries
+    /// only; crash-safe ordering mirrors `SpentStore::merge_partition`).
+    fn merge_partition(&self, part: usize) -> Result<(), LedgerError> {
+        let tail: Vec<u8> =
+            fs::read(self.dir.join(format!("tail_{part:02x}.dat"))).map_err(LedgerError::Io)?;
+        let base_len: usize = file_len_usize(&self.idx.borrow()[part])?;
+        let mut all: Vec<([u8; 32], u64)> =
+            Vec::with_capacity(base_len / NOTE_TAIL_LEN + tail.len() / NOTE_TAIL_LEN);
+        {
+            let mut idx = self.idx.borrow_mut();
+            let f: &mut fs::File = &mut idx[part];
+            let mut buf: Vec<u8> = vec![0; base_len];
+            f.seek(SeekFrom::Start(0)).map_err(LedgerError::Io)?;
+            f.read_exact(&mut buf).map_err(LedgerError::Io)?;
+            for rec in buf.as_chunks::<NOTE_TAIL_LEN>().0 {
+                let mut leaf: [u8; 32] = [0; 32];
+                leaf.copy_from_slice(&rec[..32]);
+                let mut ob: [u8; 8] = [0; 8];
+                ob.copy_from_slice(&rec[32..]);
+                all.push((leaf, u64::from_le_bytes(ob)));
+            }
+        }
+        for rec in tail.as_chunks::<NOTE_TAIL_LEN>().0 {
+            let mut leaf: [u8; 32] = [0; 32];
+            leaf.copy_from_slice(&rec[..32]);
+            let mut ob: [u8; 8] = [0; 8];
+            ob.copy_from_slice(&rec[32..]);
+            let offset: u64 = u64::from_le_bytes(ob);
+            // Verified entries only (dangling crash-window entries are
+            // re-verified, never indexed blind).
+            if offset + NOTE_RECORD_LEN as u64 <= self.notes_len {
+                all.push((leaf, offset));
+            }
+        }
+        all.sort_unstable_by_key(|entry| entry.0);
+        all.dedup_by(|a, b| a.0 == b.0);
+        let tmp: PathBuf = self.dir.join(format!("idx_{part:02x}.tmp"));
+        {
+            let mut f: fs::File = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)
+                .map_err(LedgerError::Io)?;
+            for (leaf, offset) in &all {
+                f.write_all(leaf).map_err(LedgerError::Io)?;
+                f.write_all(&offset.to_le_bytes())
+                    .map_err(LedgerError::Io)?;
+            }
+            f.sync_all().map_err(LedgerError::Io)?;
+        }
+        fs::rename(&tmp, self.dir.join(format!("idx_{part:02x}.dat"))).map_err(LedgerError::Io)?;
+        let fresh: fs::File = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.dir.join(format!("idx_{part:02x}.dat")))
+            .map_err(LedgerError::Io)?;
+        self.idx.borrow_mut()[part] = fresh;
+        let tpath: PathBuf = self.dir.join(format!("tail_{part:02x}.dat"));
+        {
+            let f: fs::File = OpenOptions::new()
+                .write(true)
+                .open(&tpath)
+                .map_err(LedgerError::Io)?;
+            f.set_len(0).map_err(LedgerError::Io)?;
+            f.sync_all().map_err(LedgerError::Io)?;
+        }
+        self.blooms.borrow_mut()[part].clear();
+        Ok(())
+    }
+}
+
 impl FileLedger {
     /// Open (or create) the ledger directory: level store (torn tails
     /// repaired deterministically), note journal replay, spent journal
@@ -476,22 +1189,9 @@ impl FileLedger {
     pub fn open(dir: &Path) -> Result<Self, LedgerError> {
         fs::create_dir_all(dir)?;
         let tree: LevelStore = LevelStore::open(dir)?;
-        let mut notes: HashMap<[u8; 32], NoteRecord> = HashMap::new();
-        for (leaf, rec) in read_note_records(dir)? {
-            // First body wins (same leaf = same note — a conflicting
-            // body needs a hash break; replay keeps the earliest).
-            notes.entry(leaf).or_insert(rec);
-        }
-        let mut spent: HashSet<SerialId> = HashSet::new();
-        for rec in read_records(dir, SPENT_FILE)? {
-            spent.insert(SerialId(rec));
-        }
-        Ok(Self {
-            dir: dir.to_path_buf(),
-            tree,
-            notes,
-            spent,
-        })
+        let notes: NotesStore = NotesStore::open(dir)?;
+        let spent: SpentStore = SpentStore::open(dir)?;
+        Ok(Self { tree, notes, spent })
     }
 
     /// Append a note leaf; returns its index. Durable on return (levels,
@@ -507,11 +1207,12 @@ impl FileLedger {
 
     /// Index a note body by leaf (called as outputs land — validators
     /// need every live note's body for future input lookups). Durable on
-    /// return (`fsync`). Returns `false` (no write) if the leaf is already
-    /// indexed — first body wins (same leaf = same note).
+    /// return. Returns `false` (no write) if the leaf is already indexed.
     ///
     /// # Errors
-    /// * [`LedgerError::Io`] on write/sync failure (state unchanged).
+    /// * [`LedgerError::Io`] on write/sync failure.
+    /// * [`LedgerError::TornFile`] on merge I/O failure (tail+base intact,
+    ///   retried on the next insert to a full partition).
     pub fn insert_note(
         &mut self,
         leaf: [u8; 32],
@@ -519,19 +1220,7 @@ impl FileLedger {
         cm: Commitment,
         pk: Address,
     ) -> Result<bool, LedgerError> {
-        if self.notes.contains_key(&leaf) {
-            return Ok(false);
-        }
-        let rec: NoteRecord = NoteRecord { cv, cm, pk };
-        let bytes: Vec<u8> = encode_note(&leaf, &rec);
-        let mut f: fs::File = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join(NOTES_FILE))?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
-        self.notes.insert(leaf, rec);
-        Ok(true)
+        self.notes.insert(leaf, &cv, &cm, &pk)
     }
 
     /// Membership path for a leaf index.
@@ -545,21 +1234,19 @@ impl FileLedger {
 
     /// Mark a serial spent. Returns `false` (no write) if already spent —
     /// callers treat that as double-spend rejection, not an error.
+    /// Durable on return.
     ///
     /// # Errors
     /// * [`LedgerError::Io`] on write/sync failure.
+    /// * [`LedgerError::TornFile`] on merge I/O failure (tail intact,
+    ///   retried on the next insert to a full partition).
     pub fn mark_spent(&mut self, id: &SerialId) -> Result<bool, LedgerError> {
-        if self.spent.contains(id) {
-            return Ok(false);
-        }
-        append_record(&self.dir, SPENT_FILE, &id.0)?;
-        self.spent.insert(*id);
-        Ok(true)
+        self.spent.mark(id)
     }
 
     /// Committed leaf count (from the root journal — no replay cost).
     #[must_use]
-    pub fn leaf_count(&self) -> u64 {
+    pub const fn leaf_count(&self) -> u64 {
         self.tree.count
     }
 }
@@ -572,7 +1259,7 @@ impl LedgerView for FileLedger {
         self.spent.contains(id)
     }
     fn get_note(&self, leaf: &[u8; 32]) -> Option<NoteRecord> {
-        self.notes.get(leaf).copied()
+        self.notes.get(leaf)
     }
 }
 
@@ -791,7 +1478,12 @@ mod tests {
     }
 
     #[test]
-    fn torn_notes_tail_fails_closed() {
+    fn torn_notes_tail_self_repairs() {
+        // notes.dat has fixed 5408 B records: a torn tail is a partial
+        // last body — unusable garbage nothing references (tail offsets
+        // are verified) — so open truncates deterministically instead of
+        // failing closed (same repair class as level files; the root
+        // journal stays fail-closed as the commit point).
         let dir = scratch_dir();
         let mut led = FileLedger::open(&dir).expect("open");
         let pk = crate::keys::Address([[3u32; 64]; 3]);
@@ -804,14 +1496,344 @@ mod tests {
             .expect("open journal");
         f.write_all(&[0xFF]).expect("write");
         drop(f);
+        let led2 = FileLedger::open(&dir).expect("reopen repairs");
+        let rec = led2
+            .get_note(&[0xAA; 32])
+            .expect("complete body survives repair");
+        assert_eq!(rec.cv, [[7u32; 64]; 9]);
+        let len: u64 = fs::metadata(dir.join("notes.dat")).expect("stat").len();
+        assert_eq!(len, super::NOTE_RECORD_LEN as u64);
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn test_id(part: u8, n: u32) -> SerialId {
+        let mut id: [u8; 32] = [0; 32];
+        id[0] = part;
+        id[1..5].copy_from_slice(&n.to_le_bytes());
+        id[5] = 0x5A;
+        SerialId(id)
+    }
+
+    #[test]
+    fn spent_merge_fires_and_survives_reopen() {
+        // 16384 marks to one partition fire a real merge (threshold, not
+        // a hook): base holds all ids, tail is empty, reopen agrees.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        for n in 0..16_400u32 {
+            assert!(led.mark_spent(&test_id(0x42, n)).expect("mark"));
+        }
+        assert!(!led.mark_spent(&test_id(0x42, 7)).expect("dup"));
+        for n in 0..16_400u32 {
+            assert!(led.contains_serial(&test_id(0x42, n)), "id {n} missing");
+        }
+        assert!(!led.contains_serial(&test_id(0x42, 99_999)));
+        assert!(!led.contains_serial(&test_id(0x43, 0)));
+        // Merge fired: tail journal empty, base holds 16384+16 ids.
+        let tail_len: u64 = fs::metadata(dir.join("spent").join("tail_42.dat"))
+            .expect("stat")
+            .len();
+        assert_eq!(tail_len, 16 * 32, "tail holds only post-merge marks");
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        for n in 0..16_400u32 {
+            assert!(led2.contains_serial(&test_id(0x42, n)), "id {n} lost");
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn spent_matches_hashset_oracle() {
+        // Differential: file backend agrees with a HashSet model on
+        // random mark/contains sequences, across partitions, over reopen.
+        use std::collections::HashSet;
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let mut model: HashSet<[u8; 32]> = HashSet::new();
+        let mut s: u64 = 0xABCD_EF01_2345_6789;
+        let mut ids: Vec<SerialId> = Vec::new();
+        for _ in 0..2000 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let mut id: [u8; 32] = [0; 32];
+            id[..8].copy_from_slice(&s.to_le_bytes());
+            id[8..16].copy_from_slice(&(s ^ 0x9E37_79B9_7F4A_7C15).to_le_bytes());
+            ids.push(SerialId(id));
+        }
+        for id in &ids {
+            let want: bool = model.insert(id.0);
+            assert_eq!(led.mark_spent(id).expect("mark"), want);
+        }
+        for id in ids.iter().step_by(2) {
+            assert!(!led.mark_spent(id).expect("re-mark"), "dup accepted");
+        }
+        for id in &ids {
+            assert!(led.contains_serial(id), "missing");
+        }
+        assert!(!led.contains_serial(&SerialId([0xFF; 32])));
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        for id in &ids {
+            assert_eq!(led2.contains_serial(id), model.contains(&id.0));
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn spent_legacy_import_and_rename() {
+        // v1 `spent.dat` imports through the tail path on first open,
+        // then renames aside (idempotent: re-open never re-imports).
+        let dir = scratch_dir();
+        fs::create_dir_all(&dir).expect("mkdir");
+        let mut legacy: Vec<u8> = Vec::new();
+        for n in 0..3u32 {
+            legacy.extend_from_slice(&test_id(0x11, n).0);
+        }
+        fs::write(dir.join("spent.dat"), &legacy).expect("write legacy");
+        let led = FileLedger::open(&dir).expect("open imports");
+        for n in 0..3u32 {
+            assert!(
+                led.contains_serial(&test_id(0x11, n)),
+                "imported id missing"
+            );
+        }
+        assert!(!dir.join("spent.dat").exists(), "legacy renamed");
+        assert!(dir.join("spent.dat.imported").exists());
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        for n in 0..3u32 {
+            assert!(led2.contains_serial(&test_id(0x11, n)));
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn spent_torn_legacy_fails_closed() {
+        // Torn legacy journal: spends must never silently drop.
+        let dir = scratch_dir();
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join("spent.dat"), [0xAA; 33]).expect("write legacy");
         match FileLedger::open(&dir) {
             Err(LedgerError::TornFile { file, len }) => {
-                assert_eq!(file, "notes.dat");
-                assert_eq!(len, super::NOTE_RECORD_LEN + 1);
+                assert_eq!(file, "spent.dat");
+                assert_eq!(len, 33);
             }
             other => panic!("must fail closed, got {other:?}"),
         }
         fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    fn test_note(leaf_byte: u8, n: u32) -> ([u8; 32], crate::tx::NoteRecord) {
+        let mut leaf: [u8; 32] = [0; 32];
+        leaf[0] = leaf_byte;
+        leaf[1..5].copy_from_slice(&n.to_le_bytes());
+        let mut cv = [[0u32; 64]; 9];
+        cv[0][0] = n;
+        let rec = crate::tx::NoteRecord {
+            cv,
+            cm: [[1u32; 64]; 9],
+            pk: crate::keys::Address([[2u32; 64]; 3]),
+        };
+        (leaf, rec)
+    }
+
+    #[test]
+    fn notes_merge_and_reopen() {
+        // 16384 bodies to one partition fire a real index merge.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        for n in 0..16_400u32 {
+            let (leaf, rec) = test_note(0x33, n);
+            assert!(led
+                .insert_note(leaf, rec.cv, rec.cm, rec.pk)
+                .expect("insert"));
+        }
+        let (leaf0, rec0) = test_note(0x33, 7);
+        assert!(!led
+            .insert_note(leaf0, rec0.cv, rec0.cm, rec0.pk)
+            .expect("dup"));
+        for n in 0..16_400u32 {
+            let (leaf, rec) = test_note(0x33, n);
+            assert_eq!(led.get_note(&leaf), Some(rec), "note {n} missing");
+        }
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        for n in (0..16_400u32).step_by(97) {
+            let (leaf, rec) = test_note(0x33, n);
+            assert_eq!(led2.get_note(&leaf), Some(rec), "note {n} lost");
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn notes_orphan_body_invisible() {
+        // Tail-first ordering invariant: a body WITHOUT a tail entry is
+        // unreachable — open never rescans bodies once tails exist (the
+        // only scan is the one-time v1 backfill on pure-v1 state).
+        // Hand-appended here AFTER a real insert, so backfill stays off.
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let pk = crate::keys::Address([[3u32; 64]; 3]);
+        led.insert_note([0xAA; 32], [[7u32; 64]; 9], [[9u32; 64]; 9], pk)
+            .expect("insert");
+        drop(led);
+        let (leaf, rec) = test_note(0x44, 1);
+        let bytes: Vec<u8> = super::encode_note(&leaf, &rec);
+        {
+            let mut f: fs::File = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("notes.dat"))
+                .expect("open bodies");
+            use std::io::Write as _;
+            f.write_all(&bytes).expect("write orphan");
+            f.sync_all().expect("sync");
+        }
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(
+            led2.get_note(&leaf),
+            None,
+            "orphan body must stay invisible"
+        );
+        assert!(
+            led2.get_note(&[0xAA; 32]).is_some(),
+            "tailed body still resolves"
+        );
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn notes_dangling_tail_dropped() {
+        // Crash between tail and body appends: the tail entry dangles
+        // past EOF — open drops it (bound check), `get_note` is None,
+        // and the store still opens (no crash-loop).
+        let dir = scratch_dir();
+        let led = FileLedger::open(&dir).expect("open");
+        drop(led);
+        let mut trec: [u8; 40] = [0; 40];
+        trec[0] = 0x45;
+        trec[32..].copy_from_slice(&99_999_999u64.to_le_bytes());
+        fs::create_dir_all(dir.join("notesidx")).expect("mkdir");
+        fs::write(dir.join("notesidx").join("tail_45.dat"), trec).expect("write tail");
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        let mut leaf: [u8; 32] = [0; 32];
+        leaf[0] = 0x45;
+        assert_eq!(led2.get_note(&leaf), None, "dangling tail must drop");
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn notes_backfill_from_v1_journal() {
+        // Upgrade path: v1 bodies in `notes.dat` with a fresh (empty)
+        // index — open indexes every body, then behaves normally.
+        let dir = scratch_dir();
+        let led = FileLedger::open(&dir).expect("open");
+        drop(led);
+        let (leaf_a, rec_a) = test_note(0x46, 10);
+        let (leaf_b, rec_b) = test_note(0x47, 20);
+        {
+            use std::io::Write as _;
+            let mut f: fs::File = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("notes.dat"))
+                .expect("open bodies");
+            f.write_all(&super::encode_note(&leaf_a, &rec_a))
+                .expect("write");
+            f.write_all(&super::encode_note(&leaf_b, &rec_b))
+                .expect("write");
+            f.sync_all().expect("sync");
+        }
+        let led2 = FileLedger::open(&dir).expect("reopen backfills");
+        assert_eq!(led2.get_note(&leaf_a), Some(rec_a));
+        assert_eq!(led2.get_note(&leaf_b), Some(rec_b));
+        drop(led2);
+        let led3 = FileLedger::open(&dir).expect("reopen again");
+        assert_eq!(led3.get_note(&leaf_a), Some(rec_a), "backfill persists");
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn notes_matches_hashmap_oracle() {
+        // Differential: disk index agrees with a HashMap model on random
+        // insert/get/dup sequences, over reopen.
+        use std::collections::HashMap;
+        let dir = scratch_dir();
+        let mut led = FileLedger::open(&dir).expect("open");
+        let mut model: HashMap<[u8; 32], crate::tx::NoteRecord> = HashMap::new();
+        let mut s: u64 = 0x0BAD_F00D_CAFE_1234;
+        let mut leaves: Vec<[u8; 32]> = Vec::new();
+        for _ in 0..500 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let mut leaf: [u8; 32] = [0; 32];
+            leaf[..8].copy_from_slice(&s.to_le_bytes());
+            leaf[8..16].copy_from_slice(&(s >> 32).to_le_bytes());
+            let mut cv = [[0u32; 64]; 9];
+            cv[0][0] = s as u32;
+            let rec = crate::tx::NoteRecord {
+                cv,
+                cm: [[1u32; 64]; 9],
+                pk: crate::keys::Address([[2u32; 64]; 3]),
+            };
+            let want: bool = model.insert(leaf, rec).is_none();
+            assert_eq!(
+                led.insert_note(leaf, rec.cv, rec.cm, rec.pk)
+                    .expect("insert"),
+                want
+            );
+            leaves.push(leaf);
+        }
+        for _ in 0..100 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let mut leaf: [u8; 32] = [0; 32];
+            leaf[..8].copy_from_slice(&s.to_le_bytes());
+            assert_eq!(led.get_note(&leaf), model.get(&leaf).copied());
+        }
+        for leaf in &leaves {
+            assert_eq!(led.get_note(leaf), model.get(leaf).copied());
+        }
+        drop(led);
+        let led2 = FileLedger::open(&dir).expect("reopen");
+        for leaf in &leaves {
+            assert_eq!(
+                led2.get_note(leaf),
+                model.get(leaf).copied(),
+                "lost on reopen"
+            );
+        }
+        fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn bloom_no_false_negatives_and_bounded_fp() {
+        // Bloom contract: members always hit; non-member FP rate stays
+        // under 5% at capacity (correctness never depends on it — a FP
+        // only costs a wasted tail scan).
+        let mut b = super::Bloom::new();
+        let mut s: u64 = 0xB100_0000_0000_0001;
+        let mut members: Vec<[u8; 32]> = Vec::new();
+        for _ in 0..1000 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let mut k: [u8; 32] = [0; 32];
+            k[..8].copy_from_slice(&s.to_le_bytes());
+            k[8..16].copy_from_slice(&(s >> 16).to_le_bytes());
+            b.insert(&k);
+            members.push(k);
+        }
+        for k in &members {
+            assert!(b.contains(k), "false negative");
+        }
+        let mut fp: u32 = 0;
+        for _ in 0..10_000 {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(3);
+            let mut k: [u8; 32] = [0; 32];
+            k[..8].copy_from_slice(&s.to_le_bytes());
+            k[8..16].copy_from_slice(&(s >> 16).to_le_bytes());
+            if members.contains(&k) {
+                continue;
+            }
+            if b.contains(&k) {
+                fp += 1;
+            }
+        }
+        assert!(fp < 500, "FP rate too high: {fp}/10000");
     }
 
     #[test]

@@ -1,5 +1,13 @@
 # Changelog (`0l0`)
 
+## Unreleased — disk-backed spent/notes indexes: validator RAM ~15 MB constant (pruning P1b)
+
+- Spent set + note index moved off-heap: 256 hash-partitioned sorted base files each, journaled per-partition tails (≤16384 entries), per-partition Bloom filters (~5 MB each store), 512-body LRU. `LedgerView` signatures unchanged (backend-only swap); I/O failure in `contains_serial` fails closed toward spent/reject (documented; trait-`Result` upgrade recorded as follow-up).
+- Merge (per partition, at threshold): sort-merge with dedup → tmp → fsync → atomic rename → reopen → truncate tail → clear Bloom. Crash anywhere duplicates at most (never loses). Sustained rewrite ≈ S×R/B (~10 MB/s at a 200 GB set — LSM retrofit trigger documented, merge path isolated for it).
+- Tail-first ordering for notes (tail `fsync`ed before body): orphans unreachable by construction, dangling tails dropped by bound check, reads leaf-verified. `notes.dat` torn tails now truncate deterministically (fixed records, same repair class as levels).
+- Migrations: v1 `spent.dat` imports through tails then renames aside (idempotent; torn-legacy fails closed); v1 `notes.dat` bodies backfill iff index and tails are empty; `leaves.dat` ignored (operator may delete).
+- Evidence: HashSet/HashMap differentials, real-threshold (16k) merge tests, Bloom FP pin, orphan/dangling/backfill invariant tests, legacy import/rename/torn tests.
+
 ## Unreleased — file-backed Merkle levels: validator tree RAM → zero (pruning P1a)
 
 - `FileLedger` no longer replays the tree into RAM: per-level positional files (`levels/00–31.dat`) + append-only root journal (`roots.dat`, the commit point). Open cost O(levels), inserts O(32) small writes + ordered fsyncs, paths 32 positional reads, root cached. `leaves.dat` deleted (leaves recoverable from `notes.dat` via `cm`).

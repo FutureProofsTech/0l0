@@ -65,20 +65,44 @@ Validators use `LevelStore` (`sq-chain/src/ledger.rs`):
   path agreement incl. powers-of-two edges (1,2,3,5,8,9,17,100,1000),
   reopen persistence, torn-level repair, genesis equality.
 
-## P1b — disk-backed spent/notes indexes (next commit)
+## P1b — disk-backed spent/notes indexes (shipped)
 
-- `spent/`: 256 hash-partitioned sorted 32 B-id files + one globally
-  bounded tail `HashSet` (100k entries ≈ 8 MB RAM, merged
-  per-partition when full). `contains_serial` = tail hit else one file
-  binary search (~2 SSD seeks; no Bloom — seeks are cheap, complexity
-  is not free). Uniform ids ⇒ partitions stay balanced; per-partition
-  merges stay small forever.
-- `notes/`: `notes.dat` journal kept (offsets stable); partitioned
-  sorted `leaf → u64 offset` index + bounded tail map (100k × 40 B) +
-  512-body LRU (~3 MB). `get_note` = tail → offset → pread, else index
-  binary search → pread. RAM bounded ~10 MB at any chain height.
-- `LedgerView` signatures UNCHANGED (`get_note`, `contains_serial`,
-  `root`) — P1b is backend-only; validator + test call sites untouched.
+- `spent/`: 256 hash-partitioned sorted base files (32 B ids) +
+  journaled per-partition tails (`tail_XX.dat`, ≤16384 ids) +
+  per-partition Blooms (20 KB each — RAM ~5 MB constant) + open file
+  handles (~550 fds total with levels: needs the 1024 default, raise
+  with `ulimit` on tight platforms).
+- `notes/`: `notes.dat` journal (offsets stable forever) +
+  partitioned sorted `leaf → u64 offset` index (40 B records) +
+  per-partition tail journals + Blooms + 512-body LRU (~3 MB).
+  Tail-first ordering: tail record `fsync`ed BEFORE its body, so
+  orphan bodies are unreachable by construction (open never scans —
+  only the one-time v1 backfill does); dangling tail entries drop by
+  bound check; reads verify the decoded leaf (fail-closed to `None`).
+- Merge (per partition, at 16384 tail entries): sort-merge with dedup →
+  tmp → `fsync` → atomic rename → reopen handle → truncate tail →
+  clear Bloom. Crash anywhere: duplicates possible, losses impossible.
+  Merge functions are isolated per partition for the LSM retrofit.
+- Sustained rewrite ≈ S×R/B, B = 256×16384 (≈10 MB/s at a 200 GB set —
+  multi-year horizon at 100 TPS; single-level merging cliffs when
+  rewrite approaches disk budget — THAT is the documented LSM trigger,
+  not a surprise). Single-level was chosen deliberately: correct,
+  RAM-bounded, and sufficient for testnet + early mainnet; a full LSM
+  now would be premature optimization with real audit-surface cost.
+- `LedgerView` signatures UNCHANGED (backend-only swap); I/O failure
+  inside `contains_serial` (which returns `bool`) fails closed toward
+  spent/reject — documented on the struct. Upgrading the trait to
+  `Result` (explicit `LedgerFault` vs `DoubleSpend`) is recorded
+  follow-up, not this commit.
+- Migrations (upgrade survival): v1 `spent.dat` imports through the
+  tail path then renames aside (idempotent, torn-legacy fails closed);
+  v1 `notes.dat` bodies backfill through the tail path iff index AND
+  tails are empty (pure-v1 state); `leaves.dat` ignored (operator may
+  delete; bodies recoverable from `notes.dat`).
+- Evidence: per-store HashSet/HashMap differentials, real-threshold
+  merge tests (16k inserts fire genuine merges), Bloom FP pin (<5%),
+  orphan/dangling/backfill invariant tests, legacy import/rename/torn
+  tests, full suites green.
 
 ## P2 — confirmation pruning (after P1b)
 

@@ -334,12 +334,10 @@ fn put_poly_vec(v: &mut Vec<u8>, polys: &[Poly]) {
 /// (bit `i` = level `i`). Every `u32` decodes to a valid path — no
 /// canonicality trap, no attacker-forced branch.
 fn put_path(v: &mut Vec<u8>, path: &MerklePath) {
-    for level in 0..TREE_DEPTH {
-        v.extend_from_slice(&path.siblings[level]);
-    }
     let mut bits: u32 = 0;
-    for level in 0..TREE_DEPTH {
-        bits |= u32::from(path.is_left[level]) << level;
+    for (shift, (sib, left)) in (0_u32..).zip(path.siblings.iter().zip(path.is_left.iter())) {
+        v.extend_from_slice(sib);
+        bits |= u32::from(*left) << shift;
     }
     v.extend_from_slice(&bits.to_le_bytes());
 }
@@ -350,11 +348,11 @@ fn put_path(v: &mut Vec<u8>, path: &MerklePath) {
 /// * [`SqError::MalformedEncoding`] on truncation.
 fn get_path(raw: &[u8], pos: &mut usize) -> SqResult<MerklePath> {
     let mut siblings: [[u8; 32]; TREE_DEPTH] = [[0; 32]; TREE_DEPTH];
-    for level in 0..TREE_DEPTH {
+    for sib in &mut siblings {
         if *pos + 32 > raw.len() {
             return Err(SqError::MalformedEncoding);
         }
-        siblings[level].copy_from_slice(&raw[*pos..*pos + 32]);
+        sib.copy_from_slice(&raw[*pos..*pos + 32]);
         *pos += 32;
     }
     if *pos + 4 > raw.len() {
@@ -363,10 +361,11 @@ fn get_path(raw: &[u8], pos: &mut usize) -> SqResult<MerklePath> {
     let mut bits: [u8; 4] = [0; 4];
     bits.copy_from_slice(&raw[*pos..*pos + 4]);
     *pos += 4;
-    let word: u32 = u32::from_le_bytes(bits);
+    let mut word: u32 = u32::from_le_bytes(bits);
     let mut is_left: [bool; TREE_DEPTH] = [false; TREE_DEPTH];
-    for level in 0..TREE_DEPTH {
-        is_left[level] = (word >> level) & 1 == 1;
+    for left in &mut is_left {
+        *left = word & 1 == 1;
+        word >>= 1;
     }
     Ok(MerklePath { siblings, is_left })
 }
