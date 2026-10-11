@@ -26,7 +26,7 @@ engine over $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$: $R^*$ (short preimage,
 $R_{\mathrm{mixed}}$ (full transfer notes: value and note commitments,
 address linkage, nullifiers, amount elements — 9401/7385-byte proofs).
 The chain layer validates transfers fail-closed with genuine proofs
-($\approx 34$ KB proofs per 2-in-2-out transaction, $\approx 38$ KB on the
+($\approx 33.6$ KB proofs per 2-in-2-out transaction, $\approx 61$ KB on the
 wire, $\approx 2$ ms to verify).
 No trusted setup; nothing in the design is vulnerable to Shor's
 algorithm. This paper states the protocols, exact parameters, three
@@ -139,8 +139,8 @@ shape $\to$ membership $\to$ freshness $\to$ balance $\to$ proofs,
 fail-closed with the first violation (balance first: microsecond
 rejection of imbalanced spam before millisecond proofs run). Proof contexts bind
 $\mathit{cid}\Vert\mathit{proto}\Vert h_{tx}$ (no cross-chain/cross-tx
-replay, exhibited). A reference 2-in-2-out transaction is $\approx 34$ KB
-proofs ($\approx 38$ KB on the wire with paths and $\Delta r$)
+replay, exhibited). A reference 2-in-2-out transaction is $\approx 33.6$ KB
+proofs ($\approx 61$ KB on the wire with statements, paths and $\Delta r$)
 and verifies in $\approx 2$ ms ($\approx 500$/s per core, bandwidth-bound
 network-wide; see \texttt{0l0\_chain/tps-estimate.md}).
 

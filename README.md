@@ -56,7 +56,7 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 | `R_bin` (v4) | **3,545 B** | same machinery | same machinery |
 | `R_mixed` input (v6) | **9,401 B** | ~2.8 ms | 532 µs |
 | `R_mixed` output (v6) | **7,385 B** | ~0.57 ms | 418 µs |
-| 2-in-2-out transfer | **≈ 34 KB proofs (≈ 38 KB wire)** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
+| 2-in-2-out transfer | **≈ 33.6 KB proofs (≈ 61 KB wire)** | ~15–20 ms wallet-side | **≈ 2 ms** (~500 TPS/core) |
 
 > [!NOTE]
 > Every figure above is measured, with the exhibit named in

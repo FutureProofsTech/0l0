@@ -87,8 +87,9 @@ optional `ctx` + `salt` + `round` + per-equation `t1`s + `u`. No `t`
   removed, same cutover).
 - Output: round `4608 + 2736 = 7344 B`; proof `1 + 7344 + 8 + 32
   = 7385 B`.
-- Reference 2-in-2-out tx ≈ 33.6 KB, inside the 80 KB chain envelope
-  with margin (was ≈ 68.2 KB at TAU=2).
+- Reference 2-in-2-out proofs ≈ 33.6 KB (≈ 61.4 KB wire with
+  statements, paths, Δrv), inside the 80 KB chain envelope
+  with margin (was ≈ 68.2 KB proofs at TAU=2).
 - Version byte 6 (cutover signal; R* went 3→4 in the same cutover).
   The version also rides the params block, so v5 proofs fail v6
   verification twice over (version byte + challenge).
