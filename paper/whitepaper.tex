@@ -149,6 +149,16 @@ replay, exhibited). A reference 2-in-2-out transaction is $\approx 12.5$ KB
 proofs ($\approx 29.5$ KB on the wire with leaf-ref inputs, statements, paths and $\Delta r$)
 and verifies in $\approx 1.8$ ms ($\approx 550$/s per core, bandwidth-bound
 network-wide; see \texttt{0l0\_chain/tps-estimate.md}).
+Deployment is computed, not projected: $10$ s blocks are recommended
+(verify $+$ propagation $< 25\%$ of the slot at $\le 250$ TPS on
+$1$ Gb/s links); $100$ TPS runs on one $8$-core,
+$16$ GB, $1$ Gb/s validator writing $0.26$ TB/day ($95$ GB/day pruned),
+and $1000$ TPS on $32$ cores / $32$ GB / $2.5$ Gb/s writing
+$2.55$ TB/day. Gossip (fanout $8$) converges in-slot to $300$
+validators on the spec'd ports; $1000$ TPS \emph{requires} $2.5$ Gb/s
+at $100+$ validators ($7.66$ s vs a $7$ s budget on $1$ Gb/s).
+Confirmation is $\approx$ one block ($\approx 10$--$20$ s wall clock;
+finality awaits the BFT layer).
 
 \section{Theorems}
 

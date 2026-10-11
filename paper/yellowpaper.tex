@@ -221,7 +221,15 @@ $\Vert$ amount ($4$ B) $\Vert$ path ($1028$ B: $32$ siblings plus
 equation runs on the looked-up values bound to the proven leaf.
 Envelope cap 80 KB; reference 2-in-2-out $\approx 12.5$ KB proofs ($\approx 29.5$ KB
 wire with leaf-ref inputs, statements, paths and $\Delta r_v$; up to $12$
-notes per tx under the cap). Input proofs
+notes per tx under the cap). Reference verify cost is $1.814$ ms per
+$2$-in-$2$-out ($\approx 550$/s per core). Deployment guidance
+(measured, see \texttt{0l0\_chain/tps-estimate.md} for the full table):
+$10$ s blocks; $100$ TPS per $8$-core / $16$ GB / $1$ Gb/s validator
+($29.5$ MB blocks, $0.26$ TB/day); $1000$ TPS per $32$-core / $32$ GB /
+$2.5$ Gb/s validator ($295.2$ MB blocks, $2.55$ TB/day). Gossip (fanout
+$8$) converges inside a $7$ s budget to $300$ validators on the spec'd
+ports; $1000$ TPS at $100+$ validators does not fit $1$ Gb/s
+($7.66$ s computed). Input proofs
 take the public owner address ($pk_{in}$) as statement input.
 
 \section{Test vectors}
