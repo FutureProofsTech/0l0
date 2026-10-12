@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::prove_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION};
@@ -24,12 +24,16 @@ use sq_pq::proof::{
 };
 use sq_pq::prover::sample_witness_for;
 use sq_pq::ring::Poly;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"canonical-ctx-v1";
+const ENTROPY: [u8; 32] = [0xCA; 32];
 
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0xCA);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0xCA, CTX, &ENTROPY);
     (a, w, y, t, p)
 }
 
@@ -116,7 +120,7 @@ fn reserved_regions_kinds() {
     tmp[pos] ^= 0xFF;
     assert_eq!(
         Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
         Err(Error::MalformedEncoding),
         "v-slot flip at {pos} must be MalformedEncoding"
@@ -134,7 +138,7 @@ fn salt_is_bound_not_canonicalized() {
     tmp[1 + CHAL_OFF] ^= 0x01;
     assert_eq!(
         Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
         Err(Error::VerificationFailed),
         "salt flip must fail challenges, not parsing"
@@ -151,7 +155,7 @@ fn round_block_boundary() {
     let mut tmp: [u8; PROOF_BYTES] = raw;
     tmp[1 + sq_pq::params::T1_DIGEST_BYTES - 1] ^= 0x01;
     assert!(Proof::from_bytes(&tmp)
-        .map(|pp| verify(&a, &y, t, &pp))
+        .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
         .and_then(|r| r)
         .is_err());
     // Sanity: ROUND_BYTES really is the round stride (digest ++ z).
@@ -173,7 +177,7 @@ fn pack_scalars_all_slots_range_checked() {
         tmp[1 + PACK_OFF + slot * 4..1 + PACK_OFF + (slot + 1) * 4].copy_from_slice(&[0xFF; 4]);
         assert_eq!(
             Proof::from_bytes(&tmp)
-                .map(|pp| verify(&a, &y, t, &pp))
+                .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
                 .and_then(|r| r),
             Err(Error::MalformedEncoding),
             "pack slot {slot} must enforce < Q"
@@ -193,7 +197,7 @@ fn pack_scalars_all_slots_range_checked() {
 /// it as `MalformedEncoding`.
 #[test]
 fn framing_reads_exactly_two_tau_slots() {
-    use sq_pq::prover::prove;
+    use sq_pq::prover::prove_ctx_hedged;
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
     let mut proof: Option<Proof> = None;
@@ -203,11 +207,11 @@ fn framing_reads_exactly_two_tau_slots() {
         if u32::from_le_bytes([salt[0], salt[1], salt[2], salt[3]]) < sq_pq::params::Q {
             continue; // keep the first salt word above Q (the point)
         }
-        if let Ok(p) = prove(&a, &w, &y, t, &salt) {
+        if let Ok(p) = prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY) {
             proof = Some(p);
             break;
         }
     }
     let p: Proof = proof.expect("high-word salt proves (deterministic scan)");
-    verify(&a, &y, t, &p).expect("high-word-salt proof verifies");
+    verify_ctx(&a, &y, t, &p, CTX).expect("high-word-salt proof verifies");
 }

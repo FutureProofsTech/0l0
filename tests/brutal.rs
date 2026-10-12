@@ -18,15 +18,19 @@
 
 mod common;
 
-use common::{full_salt, prove_ok};
+use common::{full_salt, prove_ctx_hedged_ok};
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, N_ROWS, PROOF_BYTES, PROOF_VERSION, Q, T1_DIGEST_BYTES};
 use sq_pq::proof::{Proof, PACK_OFF};
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::Poly;
 use sq_pq::transcript::Transcript;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"brutal-ctx-v1";
+const ENTROPY: [u8; 32] = [0xB7; 32];
 
 const fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -44,7 +48,7 @@ fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
 
 fn check(raw: &[u8; PROOF_BYTES], a: &MatrixA, y: &Commitment, t: u32) -> Result<(), Error> {
     Proof::from_bytes(raw)
-        .map(|p| verify(a, y, t, &p))
+        .map(|p| verify_ctx(a, y, t, &p, CTX))
         .and_then(|r| r)
 }
 
@@ -53,7 +57,7 @@ fn check(raw: &[u8; PROOF_BYTES], a: &MatrixA, y: &Commitment, t: u32) -> Result
 #[test]
 fn b1_exhaustive_single_bitflip() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     let mut n: u32 = 0;
     for i in 0..PROOF_BYTES {
@@ -76,7 +80,7 @@ fn b1_exhaustive_single_bitflip() {
 #[test]
 fn b2_random_two_bit_pairs() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     let mut s: u64 = 0x2B17;
     for _ in 0..5000 {
@@ -106,8 +110,8 @@ fn b2_random_two_bit_pairs() {
 #[test]
 fn b4_cross_proof_splice() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p1, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
-    let (p2, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x44);
+    let (p1, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
+    let (p2, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x44, CTX, &ENTROPY);
     let (p1, p2): ([u8; PROOF_BYTES], [u8; PROOF_BYTES]) = (p1.to_bytes(), p2.to_bytes());
     assert_ne!(p1, p2);
     for (dst, src) in [(&p1, &p2), (&p2, &p1)] {
@@ -157,8 +161,8 @@ fn b6_census_200_salts() {
     let mut exhausted: u32 = 0;
     for i in 0..200u32 {
         let salt: [u8; 32] = full_salt(0xC0, i);
-        match prove(&a, &w, &y, t, &salt) {
-            Ok(p) => verify(&a, &y, t, &p).expect("honest verifies"),
+        match prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY) {
+            Ok(p) => verify_ctx(&a, &y, t, &p, CTX).expect("honest verifies"),
             Err(Error::SamplingExhausted) => exhausted += 1,
             Err(e) => panic!("unexpected error: {e:?}"),
         }
@@ -184,8 +188,8 @@ fn b7_sparsity_classes() {
         let mut exhausted: u32 = 0;
         for i in 0..40u32 {
             let salt: [u8; 32] = full_salt(0xD0, i);
-            match prove(&a, &w, &y, t, &salt) {
-                Ok(p) => verify(&a, &y, t, &p).expect("verifies"),
+            match prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY) {
+                Ok(p) => verify_ctx(&a, &y, t, &p, CTX).expect("verifies"),
                 Err(Error::SamplingExhausted) => exhausted += 1,
                 Err(e) => panic!("{tag}: unexpected {e:?}"),
             }
@@ -203,8 +207,8 @@ fn b7_sparsity_classes() {
 #[test]
 fn b8_mask_diversity() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p1, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
-    let (p2, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x44);
+    let (p1, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
+    let (p2, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x44, CTX, &ENTROPY);
     let (p1, p2): ([u8; PROOF_BYTES], [u8; PROOF_BYTES]) = (p1.to_bytes(), p2.to_bytes());
     // Round-0 `z` region: body[digest..digest+Z_PACKED] → wire offset by 1.
     let z0: usize = 1 + T1_DIGEST_BYTES;
@@ -227,7 +231,7 @@ fn b8_mask_diversity() {
 #[test]
 fn b9_decode_edges() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let p: [u8; PROOF_BYTES] = p.to_bytes();
     // v7: digest bytes have no range check (any 32 B valid) — corrupting
     // them parses fine but fails the recompute check with
@@ -237,7 +241,7 @@ fn b9_decode_edges() {
     dbad[1..5].copy_from_slice(&Q.to_le_bytes());
     assert_eq!(
         Proof::from_bytes(&dbad)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
         Err(Error::VerificationFailed)
     );
@@ -246,7 +250,7 @@ fn b9_decode_edges() {
     ubad[1 + PACK_OFF..1 + PACK_OFF + 4].copy_from_slice(&[0xFF; 4]);
     assert_eq!(
         Proof::from_bytes(&ubad)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
         Err(Error::MalformedEncoding)
     );
@@ -257,7 +261,7 @@ fn b9_decode_edges() {
 #[test]
 fn b10_framing_lengths() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     assert!(Proof::from_slice(&[]).is_err());
     assert!(Proof::from_slice(&raw[..PROOF_BYTES - 1]).is_err());
@@ -335,9 +339,9 @@ fn b14_zero_witness() {
     let (a, _w, _y, _t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let w: [Poly; M_COLS] = [[0; 64]; M_COLS];
     let y: Commitment = [[0; 64]; N_ROWS];
-    let (p1, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, 0, 0x01);
-    let (p2, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, 0, 0x02);
-    verify(&a, &y, 0, &p1).expect("verify");
-    verify(&a, &y, 0, &p2).expect("verify");
+    let (p1, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, 0, 0x01, CTX, &ENTROPY);
+    let (p2, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, 0, 0x02, CTX, &ENTROPY);
+    verify_ctx(&a, &y, 0, &p1, CTX).expect("verify");
+    verify_ctx(&a, &y, 0, &p2, CTX).expect("verify");
     assert_ne!(p1.to_bytes(), p2.to_bytes());
 }

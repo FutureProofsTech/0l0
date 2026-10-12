@@ -16,15 +16,19 @@
 
 mod common;
 
-use common::prove_bin_ok;
-use common::prove_ok;
+use common::prove_bin_ctx_hedged_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION, Q};
 use sq_pq::proof::{Proof, CHAL_OFF, PACK_OFF};
 use sq_pq::prover::{check_relation, check_relation_bin, sample_binary_for, sample_witness_for};
 use sq_pq::ring::Poly;
-use sq_pq::verifier::{verify, verify_bin};
+use sq_pq::verifier::{verify_bin_ctx, verify_ctx};
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"properties-ctx-v1";
+const ENTROPY: [u8; 32] = [0xEC; 32];
 
 const fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -55,9 +59,10 @@ fn prop_completeness_star() {
             check_relation(&a, &w, &y, t),
             "case {i}: sampled must satisfy"
         );
-        let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, (i % 251) as u8);
+        let (p, _): (Proof, [u8; 32]) =
+            prove_ctx_hedged_ok(&a, &w, &y, t, (i % 251) as u8, CTX, &ENTROPY);
         assert!(
-            verify(&a, &y, t, &p).is_ok(),
+            verify_ctx(&a, &y, t, &p, CTX).is_ok(),
             "case {i}: honest must verify"
         );
     }
@@ -74,9 +79,10 @@ fn prop_completeness_bin() {
             check_relation_bin(&a, &b, &y),
             "case {i}: sampled must satisfy"
         );
-        let (p, _): (Proof, [u8; 32]) = prove_bin_ok(&a, &b, &y, (i % 251) as u8);
+        let (p, _): (Proof, [u8; 32]) =
+            prove_bin_ctx_hedged_ok(&a, &b, &y, (i % 251) as u8, CTX, &ENTROPY);
         assert!(
-            verify_bin(&a, &y, &p).is_ok(),
+            verify_bin_ctx(&a, &y, &p, CTX).is_ok(),
             "case {i}: honest must verify"
         );
     }
@@ -88,7 +94,7 @@ fn prop_mutation_rejects() {
     let mut s: u64 = 0x5EED;
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x77);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x77, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     for i in 0..200 {
         let mut tmp: [u8; PROOF_BYTES] = raw;
@@ -104,7 +110,7 @@ fn prop_mutation_rejects() {
         };
         tmp[pos] ^= 1 << (splitmix(&mut s) % 8);
         let res: Result<(), Error> = Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r);
         assert!(res.is_err(), "case {i}: mutant at {pos} accepted");
     }

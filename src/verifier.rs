@@ -36,11 +36,12 @@ use crate::ring::{poly_mul_nwc, sub_mod, Poly, NCOEFFS};
 /// challenges. Exact packing sufficiency is the documented follow-up.
 ///
 /// Legacy path (no context): kept byte-stable for the Python differential.
-/// Deployments MUST use [`verify_ctx`] instead.
+/// Gated behind `legacy` (WS3.4/D18) — deployments MUST use [`verify_ctx`].
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
+#[cfg(feature = "legacy")]
 pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> {
     verify_path(a, y, t, proof, None, false)
 }
@@ -125,21 +126,27 @@ pub fn verify_ctx(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]
 
 /// Verify an `R_bin` proof (binary witness) against `(a, y)`.
 ///
-/// Same wire format as [`verify`], dedicated challenge domain: accepts iff
-/// the proof was made by [`crate::prover::prove_bin`] for exactly `(a, y)`.
+/// Legacy path (no context): kept byte-stable for the Python differential.
+/// Gated behind `legacy` (WS3.4/D18) — deployments MUST use
+/// [`verify_bin_ctx`].
+///
+/// Same wire format as the legacy verifier, dedicated challenge domain:
+/// accepts iff the proof was made for exactly `(a, y)`.
 /// `R*` proofs always fail here and `R_bin` proofs always fail under
-/// [`verify`]/[`verify_ctx`] — domain separation is total.
+/// the legacy/`ctx` `R*` entry points — domain separation is total.
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
+#[cfg(feature = "legacy")]
 pub fn verify_bin(a: &MatrixA, y: &Commitment, proof: &Proof) -> Result<()> {
     verify_path(a, y, 0, proof, None, true)
 }
 
 /// Verify a context-bound `R_bin` proof against `(a, y, ctx)`.
 ///
-/// See [`verify_bin`]: `ctx` must equal the context the proof was made for.
+/// See the legacy `verify_bin` path: `ctx` must equal the context the
+/// proof was made for.
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
@@ -225,10 +232,15 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
+    #[cfg(feature = "legacy")]
     use super::verify;
+    #[cfg(feature = "legacy")]
     use crate::commit::{derive_matrix, Commitment, MatrixA};
+    #[cfg(feature = "legacy")]
     use crate::params::M_COLS;
+    #[cfg(feature = "legacy")]
     use crate::prover::{prove_with_u_bias, sample_witness_for};
+    #[cfg(feature = "legacy")]
     use crate::ring::Poly;
 
     /// P8 gap demonstration, retained by design (see `docs/extraction.md` §1):
@@ -237,8 +249,10 @@ mod tests {
     /// through challenge re-derivation) still verifies whenever the linear
     /// equations hold. Packing closes through extraction, not equations;
     /// this test pins that architecture so nobody mistakes `(u, v)` for a
-    /// soundness anchor.
+    /// soundness anchor. Legacy-domain harness: runs under `legacy` only
+    /// (retired by the v8 `u`-removal, Phase B/D16).
     #[test]
+    #[cfg(feature = "legacy")]
     fn biased_packing_scalars_still_verify() {
         let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);

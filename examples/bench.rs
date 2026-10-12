@@ -18,9 +18,9 @@
 use sq_pq::commit::derive_matrix;
 use sq_pq::hash::hash;
 use sq_pq::params::{CHALLENGE_BYTES, PROOF_BYTES, QUAD_OPEN_BYTES, T1_DIGEST_BYTES, Z_BYTES};
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::{poly_mul_naive, poly_mul_nwc, Poly, NCOEFFS};
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
 use std::time::Instant;
 
 fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
@@ -30,6 +30,9 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
 }
 
 fn main() {
+    // Deployment-path context + entropy for the end-to-end section below.
+    const BENCH_CTX: &[u8] = b"bench-ctx-v1";
+    const BENCH_ENTROPY: [u8; 32] = [0xBE; 32];
     println!("PROOF_BYTES = {PROOF_BYTES}");
     println!("  digest   = {T1_DIGEST_BYTES}");
     println!("  response = {Z_BYTES}");
@@ -84,7 +87,7 @@ fn main() {
         println!("hash/{len}: min={a0:.0} p50={a5:.0} p99={a9:.0} max={ax:.0} ns");
     }
 
-    // End-to-end distributions.
+    // End-to-end distributions (deployment path: ctx-bound + hedged).
     let amat = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&amat, &[22; 32]);
     // v3 acceptance ≈ 0.25: scan a deterministic salt sequence for working
@@ -94,7 +97,7 @@ fn main() {
     for i in 0..1000u32 {
         let mut salt: [u8; 32] = [0x51; 32];
         salt[..4].copy_from_slice(&i.to_le_bytes());
-        if prove(&amat, &w, &y, t, &salt).is_ok() {
+        if prove_ctx_hedged(&amat, &w, &y, t, &salt, BENCH_CTX, &BENCH_ENTROPY).is_ok() {
             working[nwork] = salt;
             nwork += 1;
             if nwork == 201 {
@@ -103,19 +106,22 @@ fn main() {
         }
     }
     assert!(nwork == 201, "sampler suspect");
-    let p0 = prove(&amat, &w, &y, t, &working[0]).expect("prove");
-    verify(&amat, &y, t, &p0).expect("verify");
+    let p0 =
+        prove_ctx_hedged(&amat, &w, &y, t, &working[0], BENCH_CTX, &BENCH_ENTROPY).expect("prove");
+    verify_ctx(&amat, &y, t, &p0, BENCH_CTX).expect("verify");
     println!("proof_bytes = {}", p0.to_bytes().len());
     let mut tp: Vec<f64> = Vec::with_capacity(200);
     for salt in working.iter().skip(1) {
         let t0 = Instant::now();
-        std::hint::black_box(prove(&amat, &w, &y, t, salt).expect("prove"));
+        std::hint::black_box(
+            prove_ctx_hedged(&amat, &w, &y, t, salt, BENCH_CTX, &BENCH_ENTROPY).expect("prove"),
+        );
         tp.push(t0.elapsed().as_nanos() as f64);
     }
     let mut tv: Vec<f64> = Vec::with_capacity(200);
     for _ in 0..200 {
         let t0 = Instant::now();
-        assert!(verify(&amat, &y, t, &p0).is_ok());
+        assert!(verify_ctx(&amat, &y, t, &p0, BENCH_CTX).is_ok());
         std::hint::black_box(&p0);
         tv.push(t0.elapsed().as_nanos() as f64);
     }

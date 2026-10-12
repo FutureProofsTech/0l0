@@ -3,14 +3,21 @@
 
 //! Deterministic `R_mixed` proof vectors (`tools/diff_mixed.py`): prints
 //! `MY*`/`PROOFM*` hex lines. The Python model recomputes byte-for-byte.
+//!
+//! Legacy-domain vectors (unhedged mixed provers): requires
+//! `--features legacy`.
 
+#[cfg(feature = "legacy")]
 use sq_pq::commit::derive_matrix;
+#[cfg(feature = "legacy")]
 use sq_pq::mixed::{
     prove_mixed_in, prove_mixed_out, sample_mixed_in_for, sample_mixed_out_for, ChainMat34,
     MixedMatsIn, MixedMatsOut,
 };
+#[cfg(feature = "legacy")]
 use sq_pq::ring::NCOEFFS;
 
+#[cfg(feature = "legacy")]
 fn hex(bytes: &[u8]) -> String {
     use core::fmt::Write as _;
     let mut s: String = String::with_capacity(bytes.len() * 2);
@@ -20,6 +27,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+#[cfg(feature = "legacy")]
 fn submat34(seed: &[u8; 32]) -> ChainMat34 {
     let full = derive_matrix(seed).expect("matrix");
     let mut out: ChainMat34 = [[[0; NCOEFFS]; 4]; 3];
@@ -31,6 +39,7 @@ fn submat34(seed: &[u8; 32]) -> ChainMat34 {
     out
 }
 
+#[cfg(feature = "legacy")]
 fn flat9(c: &sq_pq::commit::Commitment) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::with_capacity(2304);
     for poly in c {
@@ -41,6 +50,7 @@ fn flat9(c: &sq_pq::commit::Commitment) -> Vec<u8> {
     v
 }
 
+#[cfg(feature = "legacy")]
 fn flat3(c: &sq_pq::mixed::ChainCom3) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::with_capacity(768);
     for poly in c {
@@ -51,6 +61,7 @@ fn flat3(c: &sq_pq::mixed::ChainCom3) -> Vec<u8> {
     v
 }
 
+#[cfg(feature = "legacy")]
 fn main() {
     let mats: MixedMatsIn = MixedMatsIn {
         a_v: derive_matrix(&[11; 32]).expect("matrix"),
@@ -79,4 +90,9 @@ fn main() {
     let proof_out =
         prove_mixed_out(&mats_out, &wit_out, &stmt_out, &[0; 32], None).expect("prove out");
     println!("PROOFMO={}", hex(&proof_out.to_bytes()));
+}
+
+#[cfg(not(feature = "legacy"))]
+fn main() {
+    eprintln!("vectors_mixed: requires `--features legacy` (byte-pinned differential)");
 }

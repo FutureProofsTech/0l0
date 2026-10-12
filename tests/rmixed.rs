@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{prove_mixed_in_ok, prove_mixed_out_ok, prove_ok};
+use common::{prove_ctx_hedged_ok, prove_mixed_in_hedged_ok, prove_mixed_out_hedged_ok};
 use sq_pq::commit::{derive_matrix, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::mixed::{
@@ -22,6 +22,10 @@ use sq_pq::mixed::{
 use sq_pq::params::TAU;
 use sq_pq::prover::sample_witness_for;
 use sq_pq::ring::NCOEFFS;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"rmixed-ctx-v1";
+const ENTROPY: [u8; 32] = [0xE5; 32];
 
 fn submat34(seed: &[u8; 32]) -> ChainMat34 {
     let full = derive_matrix(seed).expect("matrix");
@@ -57,9 +61,10 @@ fn mixed_in_roundtrip() {
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     assert!(check_relation_mixed_in(&a, &w, &s));
-    let (p, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &w, &s, 0xE1, None);
+    let (p, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &w, &s, 0xE1, CTX, &ENTROPY);
     assert_eq!(p.to_bytes().len(), M_IN_BYTES);
-    verify_mixed_in(&a, &s, &p, None).expect("mixed-in verifies");
+    verify_mixed_in(&a, &s, &p, Some(CTX)).expect("mixed-in verifies");
 }
 
 #[test]
@@ -70,9 +75,10 @@ fn mixed_out_roundtrip() {
     let (_, s0): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     let (wo, so): (sq_pq::mixed::MixedWitnessOut, MixedStmtOut) =
         sample_mixed_out_for(&ao, &s0.pk, &[0xD2; 32]);
-    let (p, _): (MixedProofOut, [u8; 32]) = prove_mixed_out_ok(&ao, &wo, &so, 0xE2, None);
+    let (p, _): (MixedProofOut, [u8; 32]) =
+        prove_mixed_out_hedged_ok(&ao, &wo, &so, 0xE2, CTX, &ENTROPY);
     assert_eq!(p.to_bytes().len(), M_OUT_BYTES);
-    verify_mixed_out(&ao, &so, &p, None).expect("mixed-out verifies");
+    verify_mixed_out(&ao, &so, &p, Some(CTX)).expect("mixed-out verifies");
 }
 
 #[test]
@@ -80,7 +86,8 @@ fn mixed_ctx_binding() {
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     let ctx: [u8; 32] = [0xCC; 32];
-    let (p, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &w, &s, 0xE1, Some(&ctx));
+    let (p, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &w, &s, 0xE1, &ctx, &ENTROPY);
     verify_mixed_in(&a, &s, &p, Some(&ctx)).expect("same ctx verifies");
     let mut wrong: [u8; 32] = ctx;
     wrong[0] ^= 1;
@@ -90,25 +97,26 @@ fn mixed_ctx_binding() {
 
 #[test]
 fn mixed_refusal_paths() {
-    use sq_pq::mixed::prove_mixed_in;
+    use sq_pq::mixed::prove_mixed_in_hedged;
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     // Unsatisfied relation (tampered cv) refuses at prove time.
     let mut sbad: MixedStmtIn = s.clone();
     sbad.cv[0][0] = (sbad.cv[0][0] + 1) % sq_pq::params::Q;
     assert!(matches!(
-        prove_mixed_in(&a, &w, &sbad, &[7; 32], None),
+        prove_mixed_in_hedged(&a, &w, &sbad, &[7; 32], CTX, &ENTROPY),
         Err(Error::UnsatisfiedRelation)
     ));
     // −1 amount bit refuses (binary equation load-bearing).
     let mut wb: MixedWitnessIn = w.clone();
     wb.b[3] = sq_pq::params::Q - 1;
     assert!(matches!(
-        prove_mixed_in(&a, &wb, &s, &[7; 32], None),
+        prove_mixed_in_hedged(&a, &wb, &s, &[7; 32], CTX, &ENTROPY),
         Err(Error::UnsatisfiedRelation)
     ));
     // Wrong-version proof rejected at parse.
-    let (p, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &w, &s, 0xE1, None);
+    let (p, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &w, &s, 0xE1, CTX, &ENTROPY);
     let mut raw: [u8; M_IN_BYTES] = p.to_bytes();
     raw[0] = MIXED_VERSION.wrapping_add(1);
     assert!(matches!(
@@ -123,9 +131,11 @@ fn mixed_three_way_separation() {
     let a: MixedMatsIn = mats_in();
     let am: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, ys, t) = sample_witness_for(&am, &[22; 32]);
-    let (ps, _): (sq_pq::proof::Proof, [u8; 32]) = prove_ok(&am, &w, &ys, t, 0x33);
+    let (ps, _): (sq_pq::proof::Proof, [u8; 32]) =
+        prove_ctx_hedged_ok(&am, &w, &ys, t, 0x33, CTX, &ENTROPY);
     let (wm, sm): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
-    let (pm, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &wm, &sm, 0xE1, None);
+    let (pm, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &wm, &sm, 0xE1, CTX, &ENTROPY);
     // R* proof bytes are the wrong length for mixed parse (v7 1273 vs v7
     // 3385) — framing rejects before any crypto runs.
     assert!(MixedProofIn::from_slice(&ps.to_bytes()).is_err());
@@ -156,7 +166,8 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
     const ZB_LEN: usize = 120;
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
-    let (p, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &w, &s, 0xE1, None);
+    let (p, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &w, &s, 0xE1, CTX, &ENTROPY);
     let raw: [u8; M_IN_BYTES] = p.to_bytes();
     let in_zb: fn(usize) -> bool = |i| {
         (1 + ZB_OFF..1 + ZB_OFF + ZB_LEN).contains(&i)
@@ -171,7 +182,7 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
             let mut tmp: [u8; M_IN_BYTES] = raw;
             tmp[i] ^= 1 << b;
             let res: Result<(), Error> = MixedProofIn::from_bytes(&tmp)
-                .map(|pp| verify_mixed_in(&a, &s, &pp, None))
+                .map(|pp| verify_mixed_in(&a, &s, &pp, Some(CTX)))
                 .and_then(|r| r);
             assert!(res.is_err(), "flip survived at {i}:{b}");
             n += 1;
@@ -219,15 +230,16 @@ fn mixed_wire_exhaustive_bitflip_constrained() {
 fn mixed_zb_unconstrained_range_gap() {
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
-    let (p, _): (MixedProofIn, [u8; 32]) = prove_mixed_in_ok(&a, &w, &s, 0xE1, None);
+    let (p, _): (MixedProofIn, [u8; 32]) =
+        prove_mixed_in_hedged_ok(&a, &w, &s, 0xE1, CTX, &ENTROPY);
     let raw: [u8; M_IN_BYTES] = p.to_bytes();
-    // Measured survivors (deterministic: witness + salt search frozen):
-    // low-bit flips inside round-0 `z_b` verify OK.
+    // Measured survivors (deterministic: witness + salt search + ctx +
+    // entropy frozen): low-bit flips inside round-0 `z_b` verify OK.
     for b in 0..5u32 {
         let mut tmp: [u8; M_IN_BYTES] = raw;
         tmp[129] ^= 1 << b;
         let res: Result<(), Error> = MixedProofIn::from_bytes(&tmp)
-            .map(|pp| verify_mixed_in(&a, &s, &pp, None))
+            .map(|pp| verify_mixed_in(&a, &s, &pp, Some(CTX)))
             .and_then(|r| r);
         assert!(
             res.is_ok(),
@@ -243,7 +255,7 @@ fn mixed_zb_unconstrained_range_gap() {
 /// mutant class, same high-word-salt pin).
 #[test]
 fn mixed_framing_reads_exactly_two_tau_slots() {
-    use sq_pq::mixed::prove_mixed_in;
+    use sq_pq::mixed::prove_mixed_in_hedged;
     let a: MixedMatsIn = mats_in();
     let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     let mut proof: Option<MixedProofIn> = None;
@@ -253,13 +265,13 @@ fn mixed_framing_reads_exactly_two_tau_slots() {
         if u32::from_le_bytes([salt[0], salt[1], salt[2], salt[3]]) < sq_pq::params::Q {
             continue; // keep the first salt word above Q (the point)
         }
-        if let Ok(p) = prove_mixed_in(&a, &w, &s, &salt, None) {
+        if let Ok(p) = prove_mixed_in_hedged(&a, &w, &s, &salt, CTX, &ENTROPY) {
             proof = Some(p);
             break;
         }
     }
     let p: MixedProofIn = proof.expect("high-word salt proves (deterministic scan)");
-    verify_mixed_in(&a, &s, &p, None).expect("high-word-salt proof verifies");
+    verify_mixed_in(&a, &s, &p, Some(CTX)).expect("high-word-salt proof verifies");
 }
 
 /// Exhaustive single-bitflip sweep over the CONSTRAINED output-note wire.
@@ -280,7 +292,8 @@ fn mixed_out_wire_exhaustive_bitflip_constrained() {
     let (_, s0): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[0xD1; 32]);
     let (wo, so): (sq_pq::mixed::MixedWitnessOut, MixedStmtOut) =
         sample_mixed_out_for(&ao, &s0.pk, &[0xD2; 32]);
-    let (p, _): (MixedProofOut, [u8; 32]) = prove_mixed_out_ok(&ao, &wo, &so, 0xE2, None);
+    let (p, _): (MixedProofOut, [u8; 32]) =
+        prove_mixed_out_hedged_ok(&ao, &wo, &so, 0xE2, CTX, &ENTROPY);
     let raw: [u8; M_OUT_BYTES] = p.to_bytes();
     let in_zb: fn(usize) -> bool = |i| (1 + ZB_OFF_OUT..1 + ZB_OFF_OUT + ZB_LEN).contains(&i);
     let mut n: u32 = 0;
@@ -292,7 +305,7 @@ fn mixed_out_wire_exhaustive_bitflip_constrained() {
             let mut tmp: [u8; M_OUT_BYTES] = raw;
             tmp[i] ^= 1 << b;
             let res: Result<(), Error> = MixedProofOut::from_slice(&tmp)
-                .map(|pp| verify_mixed_out(&ao, &so, &pp, None))
+                .map(|pp| verify_mixed_out(&ao, &so, &pp, Some(CTX)))
                 .and_then(|r| r);
             assert!(res.is_err(), "output flip survived at {i}:{b}");
             n += 1;

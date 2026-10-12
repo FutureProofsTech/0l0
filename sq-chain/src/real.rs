@@ -16,8 +16,10 @@
 //! - `ctx = cid ‖ proto ‖ htx` binds every proof to its chain and tx body
 //!   (cross-chain / cross-tx replay fails verification).
 //! - salts are `H(ctx ‖ tag ‖ cv ‖ cm)` (deterministic per note body —
-//!   test-stable; production callers wanting unlinkable re-proofs of the
-//!   same body should salt `ctx` with fresh randomness before calling).
+//!   test-stable); mask bases additionally bind the witness, the full
+//!   statement, `ctx`, the salt, and per-proof [`chain_entropy`] (hedged
+//!   deployment path — re-proofs of the same body at different times use
+//!   different masks).
 //!
 //! Randomness MUST be ternary for the real prover (the relation enforces
 //! `‖rv‖∞ ≤ 1`, `‖ρm‖∞ ≤ 1`; use
@@ -39,9 +41,9 @@ use sq_pq::commit::Commitment;
 use sq_pq::error::Error as SqError;
 use sq_pq::hash::hash;
 use sq_pq::mixed::{
-    check_relation_mixed_in, check_relation_mixed_out, prove_mixed_in, prove_mixed_out,
-    verify_mixed_in, verify_mixed_out, MixedMatsIn, MixedMatsOut, MixedProofIn, MixedProofOut,
-    MixedStmtIn, MixedStmtOut, MixedWitnessIn, MixedWitnessOut,
+    check_relation_mixed_in, check_relation_mixed_out, prove_mixed_in_hedged,
+    prove_mixed_out_hedged, verify_mixed_in, verify_mixed_out, MixedMatsIn, MixedMatsOut,
+    MixedProofIn, MixedProofOut, MixedStmtIn, MixedStmtOut, MixedWitnessIn, MixedWitnessOut,
 };
 use sq_pq::ring::Poly;
 
@@ -121,6 +123,27 @@ fn prove_salt(tag: u8, ctx: &[u8], cv: &Commitment, cm: &Commitment) -> [u8; 32]
     hash(&v)
 }
 
+/// Per-proof hedging entropy (D19): `H(tag ‖ nonce ‖ ctx ‖ wall-clock)`.
+///
+/// The hedge already binds witness + statement + `ctx` + salt, so
+/// theft-prevention is deterministic; the clock adds cross-run freshness
+/// so identical note bodies re-proven at different times use different
+/// masks (unlinkability defense in depth). Clock failure degrades to
+/// deterministic-per-body hedging — still safe and structurally nonzero
+/// (the all-zero refusal only triggers on exact `[0; 32]`).
+fn chain_entropy(tag: u8, nonce: u8, ctx: &[u8]) -> [u8; 32] {
+    let nanos: u128 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0x5EED, |d| d.as_nanos());
+    let mut v: Vec<u8> = Vec::with_capacity(32 + ctx.len());
+    v.extend_from_slice(b"0l0-chain/entropy/v0");
+    v.push(tag);
+    v.push(nonce);
+    v.extend_from_slice(ctx);
+    v.extend_from_slice(&nanos.to_le_bytes());
+    hash(&v)
+}
+
 /// Amount element: `[a, 0, …, 0]` (constant `< 2^20`, rest zero).
 const fn amount_elem(a: u32) -> Poly {
     let mut e: Poly = [0; sq_pq::ring::NCOEFFS];
@@ -183,7 +206,15 @@ impl TransferProver for MixedProver {
             salt_input[..32].copy_from_slice(&base);
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
-            match prove_mixed_in(&mixed_mats_in(), &witness, &statement, &salt, Some(ctx)) {
+            let entropy: [u8; 32] = chain_entropy(0xA1, nonce, ctx);
+            match prove_mixed_in_hedged(
+                &mixed_mats_in(),
+                &witness,
+                &statement,
+                &salt,
+                ctx,
+                &entropy,
+            ) {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
                 Err(_) => return Err(RealError::Proving),
@@ -231,7 +262,15 @@ impl TransferProver for MixedProver {
             salt_input[..32].copy_from_slice(&base);
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
-            match prove_mixed_out(&mixed_mats_out(), &witness, &statement, &salt, Some(ctx)) {
+            let entropy: [u8; 32] = chain_entropy(0xA2, nonce, ctx);
+            match prove_mixed_out_hedged(
+                &mixed_mats_out(),
+                &witness,
+                &statement,
+                &salt,
+                ctx,
+                &entropy,
+            ) {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
                 Err(_) => return Err(RealError::Proving),

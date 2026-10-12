@@ -5,6 +5,8 @@
 #   cargo test --release && cargo audit
 #   python3 tools/sbom.py && git diff --exit-code sbom.json
 #   cargo run --release --example bench   (budgets: prover p50 <= 600us, verifier p50 <= 250us)
+#   python3 tools/api_gate.py && cargo test --features legacy --lib --test legacy_api
+#   cargo clippy --all-targets --features legacy
 # Budget rule (2026-10-11): 2x the reference-machine p50 (v7: 287/122us).
 # The old +10%-over-dev-machine rule flaked on shared runners (bench
 # budgets failed 4 runs incl. one pre-existing flake; a loaded reference
@@ -42,6 +44,11 @@ jobs:
       - run: python3 tools/diff_vectors.py
       - run: python3 tools/diff_bin.py
       - run: python3 tools/diff_mixed.py
+      - run: python3 tools/api_gate.py # WS0.9/D18: no unhedged prover exported by default
+      - name: legacy API (differential path)
+        run: |
+          cargo test --locked --features legacy --lib --test legacy_api
+          cargo clippy --all-targets --locked --features legacy
       - run: python3 tools/renyi.py
       - name: bench budgets
         run: |

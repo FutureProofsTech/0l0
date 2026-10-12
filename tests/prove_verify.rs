@@ -9,14 +9,19 @@
 
 mod common;
 
-use common::prove_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, T1_DIGEST_BYTES};
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::Poly;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests; the
+/// reject-zero rule, not freshness, is what these tests exercise).
+const CTX: &[u8] = b"prove-verify-ctx-v1";
+const ENTROPY: [u8; 32] = [0xE1; 32];
 
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
@@ -27,17 +32,17 @@ fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
 #[test]
 fn roundtrip_accepts() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     const { assert!(PROOF_BYTES <= 10_240) };
     assert_eq!(p.to_bytes().len(), PROOF_BYTES);
-    verify(&a, &y, t, &p).expect("verify");
+    verify_ctx(&a, &y, t, &p, CTX).expect("verify");
 }
 
 #[test]
 fn roundtrip_second_salt() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x44);
-    verify(&a, &y, t, &p).expect("verify");
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x44, CTX, &ENTROPY);
+    verify_ctx(&a, &y, t, &p, CTX).expect("verify");
 }
 
 #[test]
@@ -45,7 +50,7 @@ fn prover_refuses_unsatisfied() {
     let (a, w, mut y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     y[0][0] = y[0][0].wrapping_add(1) % 1_073_750_017;
     assert_eq!(
-        prove(&a, &w, &y, t, &[33; 32]),
+        prove_ctx_hedged(&a, &w, &y, t, &[33; 32], CTX, &ENTROPY),
         Err(Error::UnsatisfiedRelation)
     );
 }
@@ -53,40 +58,40 @@ fn prover_refuses_unsatisfied() {
 #[test]
 fn wrong_y_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let mut y2: Commitment = y;
     y2[1][7] = y2[1][7].wrapping_add(1) % 1_073_750_017;
-    assert!(verify(&a, &y2, t, &p).is_err());
+    assert!(verify_ctx(&a, &y2, t, &p, CTX).is_err());
 }
 
 #[test]
 fn wrong_t_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
-    assert!(verify(&a, &y, t.wrapping_add(1) % 1_073_750_017, &p).is_err());
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
+    assert!(verify_ctx(&a, &y, t.wrapping_add(1) % 1_073_750_017, &p, CTX).is_err());
 }
 
 #[test]
 fn tampered_response_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (mut p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (mut p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     // Flip a byte inside round-0 `z` (offset 1 + T1_DIGEST_BYTES + 100).
     p.body[1 + T1_DIGEST_BYTES + 100] ^= 1;
-    assert!(verify(&a, &y, t, &p).is_err());
+    assert!(verify_ctx(&a, &y, t, &p, CTX).is_err());
 }
 
 #[test]
 fn tampered_commitment_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (mut p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (mut p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     p.body[10] ^= 0xFF;
-    assert!(verify(&a, &y, t, &p).is_err());
+    assert!(verify_ctx(&a, &y, t, &p, CTX).is_err());
 }
 
 #[test]
 fn bitflip_sweep_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     // Exhaustive: every byte × all 8 bits (v7 proofs are 1273 B — the full
     // 10,184-mutant sweep runs in seconds; no sampling needed).
@@ -97,7 +102,7 @@ fn bitflip_sweep_rejects() {
             tmp[i] ^= 1 << b;
             // Position 0 is the version byte: any flip must fail at parse.
             let res: Result<(), Error> = Proof::from_bytes(&tmp)
-                .map(|pp| verify(&a, &y, t, &pp))
+                .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
                 .and_then(|r| r);
             assert!(res.is_err(), "bitflip at {i}:{b} must reject");
             checked += 1;

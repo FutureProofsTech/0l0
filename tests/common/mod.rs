@@ -26,7 +26,9 @@ use sq_pq::mixed::{
 };
 use sq_pq::params::M_COLS;
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, prove_bin, prove_bin_ctx, prove_ctx, prove_ctx_hedged, prove_hedged};
+#[cfg(feature = "legacy")]
+use sq_pq::prover::{prove, prove_bin, prove_bin_ctx, prove_ctx, prove_hedged};
+use sq_pq::prover::{prove_bin_ctx_hedged, prove_ctx_hedged};
 use sq_pq::ring::Poly;
 
 /// Full-width deterministic scan salt: `BLAKE3(tag ‖ i LE)`.
@@ -44,11 +46,17 @@ pub fn full_salt(tag: u8, i: u32) -> [u8; 32] {
 /// First working proof over deterministic full-width salts (see
 /// [`full_salt`]), plus the salt that worked.
 ///
+/// Legacy helper (unhedged [`prove`]): available under `legacy` only, for
+/// the differential-adjacent tests. New tests MUST use
+/// [`prove_ctx_hedged_ok`].
+///
 /// # Panics
 /// Panics if no salt works in 1000 tries (sampler broken, not flaky:
 /// per-salt success ≈ 0.81, so 1000 consecutive exhaustions is impossible
 /// for a working sampler).
 #[must_use]
+#[cfg(feature = "legacy")]
+#[allow(dead_code)]
 pub fn prove_ok(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -67,7 +75,11 @@ pub fn prove_ok(
 
 /// First working context-bound proof over deterministic salts (see
 /// [`prove_ok`]).
+///
+/// Legacy helper (unhedged): `legacy` only. New tests MUST use
+/// [`prove_ctx_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_ctx_ok(
     a: &MatrixA,
@@ -87,7 +99,11 @@ pub fn prove_ctx_ok(
 }
 
 /// First working hedged proof over deterministic salts (see [`prove_ok`]).
+///
+/// Legacy helper (no context binding): `legacy` only. New tests MUST use
+/// [`prove_ctx_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_hedged_ok(
     a: &MatrixA,
@@ -107,7 +123,11 @@ pub fn prove_hedged_ok(
 }
 
 /// First working `R_bin` proof over deterministic salts (see [`prove_ok`]).
+///
+/// Legacy helper (unhedged): `legacy` only. New tests MUST use
+/// [`prove_bin_ctx_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_bin_ok(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment, tag: u8) -> (Proof, [u8; 32]) {
     for i in 0..1000u32 {
@@ -120,7 +140,11 @@ pub fn prove_bin_ok(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment, tag: u8) ->
 }
 
 /// First working ctx-bound `R_bin` proof (see [`prove_ok`]).
+///
+/// Legacy helper (unhedged): `legacy` only. New tests MUST use
+/// [`prove_bin_ctx_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_bin_ctx_ok(
     a: &MatrixA,
@@ -139,7 +163,11 @@ pub fn prove_bin_ctx_ok(
 }
 
 /// First working `R_mixed` input proof over deterministic salts.
+///
+/// Legacy helper (unhedged): `legacy` only. New tests MUST use
+/// [`prove_mixed_in_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_mixed_in_ok(
     a: &MixedMatsIn,
@@ -158,7 +186,11 @@ pub fn prove_mixed_in_ok(
 }
 
 /// First working `R_mixed` output proof over deterministic salts.
+///
+/// Legacy helper (unhedged): `legacy` only. New tests MUST use
+/// [`prove_mixed_out_hedged_ok`].
 #[must_use]
+#[cfg(feature = "legacy")]
 #[allow(dead_code)]
 pub fn prove_mixed_out_ok(
     a: &MixedMatsOut,
@@ -195,4 +227,67 @@ pub fn prove_ctx_hedged_ok(
         }
     }
     panic!("no working ctx+hedged salt in 1000 tries — sampler suspect");
+}
+
+/// First working ctx-bound hedged `R_bin` proof (deployment helper, see
+/// [`prove_ok`]).
+#[must_use]
+#[allow(dead_code)]
+pub fn prove_bin_ctx_hedged_ok(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    tag: u8,
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> (Proof, [u8; 32]) {
+    for i in 0..1000u32 {
+        let salt: [u8; 32] = full_salt(tag, i);
+        if let Ok(p) = prove_bin_ctx_hedged(a, b, y, &salt, ctx, entropy) {
+            return (p, salt);
+        }
+    }
+    panic!("no working bin-ctx-hedged salt in 1000 tries — sampler suspect");
+}
+
+/// First working hedged `R_mixed` input proof (deployment helper, see
+/// [`prove_ok`]).
+#[must_use]
+#[allow(dead_code)]
+pub fn prove_mixed_in_hedged_ok(
+    a: &MixedMatsIn,
+    w: &MixedWitnessIn,
+    stmt: &MixedStmtIn,
+    tag: u8,
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> (MixedProofIn, [u8; 32]) {
+    for i in 0..1000u32 {
+        let salt: [u8; 32] = full_salt(tag, i);
+        if let Ok(p) = sq_pq::mixed::prove_mixed_in_hedged(a, w, stmt, &salt, ctx, entropy) {
+            return (p, salt);
+        }
+    }
+    panic!("no working mixed-in-hedged salt in 1000 tries — sampler suspect");
+}
+
+/// First working hedged `R_mixed` output proof (deployment helper, see
+/// [`prove_ok`]).
+#[must_use]
+#[allow(dead_code)]
+pub fn prove_mixed_out_hedged_ok(
+    a: &MixedMatsOut,
+    w: &MixedWitnessOut,
+    stmt: &MixedStmtOut,
+    tag: u8,
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> (MixedProofOut, [u8; 32]) {
+    for i in 0..1000u32 {
+        let salt: [u8; 32] = full_salt(tag, i);
+        if let Ok(p) = sq_pq::mixed::prove_mixed_out_hedged(a, w, stmt, &salt, ctx, entropy) {
+            return (p, salt);
+        }
+    }
+    panic!("no working mixed-out-hedged salt in 1000 tries — sampler suspect");
 }

@@ -822,14 +822,16 @@ struct MasksOut {
     rrm: [Poly; M_COLS],
 }
 
-/// Sample all input-note masks for `(seed, round, attempt)`.
+/// Sample all input-note masks for `(mask_base, round, attempt)`.
+///
+/// `mask_base` is the public salt (legacy) or the hedge digest (hedged).
 ///
 /// # Errors
 /// * [`Error::SamplingExhausted`] on XOF shortfall (caller retries).
 /// * [`Error::TranscriptError`] on XOF failure (unreachable sizes).
-fn sample_masks_in(seed_base: &[u8; 32], round: usize, attempt: u8) -> Result<MasksIn> {
+fn sample_masks_in(mask_base: &[u8; 32], round: usize, attempt: u8) -> Result<MasksIn> {
     let mut seed_in: [u8; 34] = [0; 34];
-    seed_in[..32].copy_from_slice(seed_base);
+    seed_in[..32].copy_from_slice(mask_base);
     seed_in[32] = round as u8;
     seed_in[33] = attempt;
     let seed: [u8; 32] = hash(&seed_in);
@@ -842,14 +844,16 @@ fn sample_masks_in(seed_base: &[u8; 32], round: usize, attempt: u8) -> Result<Ma
     })
 }
 
-/// Sample all output-note masks.
+/// Sample all output-note masks for `(mask_base, round, attempt)`.
+///
+/// `mask_base` is the public salt (legacy) or the hedge digest (hedged).
 ///
 /// # Errors
 /// * [`Error::SamplingExhausted`] on XOF shortfall (caller retries).
 /// * [`Error::TranscriptError`] on XOF failure (unreachable sizes).
-fn sample_masks_out(seed_base: &[u8; 32], round: usize, attempt: u8) -> Result<MasksOut> {
+fn sample_masks_out(mask_base: &[u8; 32], round: usize, attempt: u8) -> Result<MasksOut> {
     let mut seed_in: [u8; 34] = [0; 34];
-    seed_in[..32].copy_from_slice(seed_base);
+    seed_in[..32].copy_from_slice(mask_base);
     seed_in[32] = round as u8;
     seed_in[33] = attempt;
     let seed: [u8; 32] = hash(&seed_in);
@@ -1088,6 +1092,115 @@ fn finish_mixed<const N: usize>(
     body[chal..chal + 32].copy_from_slice(salt);
 }
 
+// ---------------------------------------------------------------------------
+// Hedged mask bases (WS3.2/D19): bind witness + statement + ctx + salt +
+// fresh caller entropy. All-zero entropy fails closed. Wire-compatible:
+// masks never appear on the wire except through digests/responses, so
+// hedged proofs verify under the unchanged verifiers.
+
+const _: () = assert!(b"0l0-hedge-mixin".len() == 15, "in hedge tag width");
+const _: () = assert!(b"0l0-hedge-mixout".len() == 16, "out hedge tag width");
+
+/// `H` over concatenated LE32 flats of `polys` (hierarchical: one 256 B
+/// staging flat at a time, so the 26-poly mixed witnesses stay stack-small).
+fn hash_polys(polys: &[&Poly]) -> [u8; 32] {
+    assert!(polys.len() <= 26, "mixed witness width bounded");
+    let mut acc: [[u8; 32]; 26] = [[0; 32]; 26];
+    for (i, p) in polys.iter().enumerate() {
+        let mut flat: [u8; 256] = [0; 256];
+        for (k, c) in p.iter().enumerate() {
+            flat[k * 4..k * 4 + 4].copy_from_slice(&c.to_le_bytes());
+        }
+        acc[i] = hash(&flat);
+    }
+    let mut cat: [u8; 832] = [0; 832];
+    for (i, d) in acc.iter().enumerate().take(polys.len()) {
+        cat[i * 32..i * 32 + 32].copy_from_slice(d);
+    }
+    hash(&cat[..polys.len() * 32])
+}
+
+/// Hedged mask base for input notes: `H(tag ‖ H(witness) ‖ matrix
+/// digests ‖ statement digests ‖ ctx_digest ‖ salt ‖ entropy)`.
+///
+/// # Errors
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+fn mixed_hedge_in(
+    w: &MixedWitnessIn,
+    pubs: &MixedPubsIn,
+    ctx: &[u8],
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<[u8; 32]> {
+    if entropy == &[0; 32] {
+        return Err(Error::EntropyRequired);
+    }
+    let mut refs: [&Poly; 26] = [&w.b; 26];
+    refs[1] = &w.a;
+    for (i, p) in w.sk.iter().enumerate() {
+        refs[2 + i] = p;
+    }
+    for (i, p) in w.rv.iter().enumerate() {
+        refs[6 + i] = p;
+    }
+    for (i, p) in w.rm.iter().enumerate() {
+        refs[16 + i] = p;
+    }
+    let mut input: [u8; 15 + 32 * 13] = [0; 431];
+    input[..15].copy_from_slice(b"0l0-hedge-mixin");
+    input[15..47].copy_from_slice(&hash_polys(&refs));
+    input[47..79].copy_from_slice(&pubs.dv);
+    input[79..111].copy_from_slice(&pubs.dm);
+    input[111..143].copy_from_slice(&pubs.dpk);
+    input[143..175].copy_from_slice(&pubs.dp);
+    input[175..207].copy_from_slice(&pubs.dn);
+    input[207..239].copy_from_slice(&hash(&pubs.ycv));
+    input[239..271].copy_from_slice(&hash(&pubs.ycm));
+    input[271..303].copy_from_slice(&hash(&pubs.ypk));
+    input[303..335].copy_from_slice(&hash(&pubs.yn));
+    input[335..367].copy_from_slice(&hash(ctx));
+    input[367..399].copy_from_slice(salt);
+    input[399..431].copy_from_slice(entropy);
+    Ok(hash(&input))
+}
+
+/// Hedged mask base for output notes (fewer equations than the input leg).
+///
+/// # Errors
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+fn mixed_hedge_out(
+    w: &MixedWitnessOut,
+    pubs: &MixedPubsOut,
+    ctx: &[u8],
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<[u8; 32]> {
+    if entropy == &[0; 32] {
+        return Err(Error::EntropyRequired);
+    }
+    let mut refs: [&Poly; 22] = [&w.b; 22];
+    refs[1] = &w.a;
+    for (i, p) in w.rv.iter().enumerate() {
+        refs[2 + i] = p;
+    }
+    for (i, p) in w.rm.iter().enumerate() {
+        refs[12 + i] = p;
+    }
+    let mut input: [u8; 16 + 32 * 10] = [0; 336];
+    input[..16].copy_from_slice(b"0l0-hedge-mixout");
+    input[16..48].copy_from_slice(&hash_polys(&refs));
+    input[48..80].copy_from_slice(&pubs.dv);
+    input[80..112].copy_from_slice(&pubs.dm);
+    input[112..144].copy_from_slice(&pubs.dpk);
+    input[144..176].copy_from_slice(&hash(&pubs.ycv));
+    input[176..208].copy_from_slice(&hash(&pubs.ycm));
+    input[208..240].copy_from_slice(&hash(&pubs.yrc));
+    input[240..272].copy_from_slice(&hash(ctx));
+    input[272..304].copy_from_slice(salt);
+    input[304..336].copy_from_slice(entropy);
+    Ok(hash(&input))
+}
+
 /// Prove an input note: knowledge of `(b, sk, rv, rm)` for
 /// `(cv, cm, pk, n)` under `ctx` (use `ctx = None` for context-free).
 ///
@@ -1099,14 +1212,18 @@ fn finish_mixed<const N: usize>(
 /// * [`Error::SamplingExhausted`] if rejection sampling fails
 ///   [`M_SAMPLING_RETRIES`] attempts in any round.
 /// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
+// Shared body of the input-note provers. `entropy = Some` selects the
+// hedged mask base (`mixed_hedge_in`, fail closed on all-zero entropy);
+// `None` keeps the legacy public-salt masks (gated behind `legacy`).
 // 19 KB proof body frame: same `no_std` rationale as the container allows.
 #[allow(clippy::large_stack_arrays)]
-pub fn prove_mixed_in(
+fn prove_mixed_in_path(
     a: &MixedMatsIn,
     w: &MixedWitnessIn,
     stmt: &MixedStmtIn,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
+    entropy: Option<&[u8; 32]>,
 ) -> Result<MixedProofIn> {
     if !check_relation_mixed_in(a, w, stmt) {
         return Err(Error::UnsatisfiedRelation);
@@ -1117,6 +1234,10 @@ pub fn prove_mixed_in(
         }
     }
     let pubs: MixedPubsIn = digest_mixed_in(a, stmt);
+    let mask_base: [u8; 32] = match entropy {
+        Some(e) => mixed_hedge_in(w, &pubs, ctx.unwrap_or(&[]), salt, e)?,
+        None => *salt,
+    };
     let mut body: [u8; M_IN_BYTES - 1] = [0; M_IN_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
@@ -1125,7 +1246,7 @@ pub fn prove_mixed_in(
             if attempt >= M_SAMPLING_RETRIES {
                 break false;
             }
-            let m: MasksIn = sample_masks_in(salt, j, attempt)?;
+            let m: MasksIn = sample_masks_in(&mask_base, j, attempt)?;
             // Amount-mask ring elements ride every row (cancel against z_A
             // in verification — pure linearity, see verify_mixed_in).
             let mut t1cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &m.rrv);
@@ -1166,19 +1287,69 @@ pub fn prove_mixed_in(
     })
 }
 
+/// Prove an input note with hedged masks (deployment entry point, WS3.1).
+///
+/// `ctx` is REQUIRED (no context-free proofs in production); `entropy`
+/// MUST be 32 fresh caller bytes per proof (all-zero fails closed).
+/// Wire format unchanged: verifies under [`verify_mixed_in`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_in`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+/// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
+pub fn prove_mixed_in_hedged(
+    a: &MixedMatsIn,
+    w: &MixedWitnessIn,
+    stmt: &MixedStmtIn,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<MixedProofIn> {
+    prove_mixed_in_path(a, w, stmt, salt, Some(ctx), Some(entropy))
+}
+
+/// Prove an input note with public-salt masks (SR-1).
+///
+/// Legacy entry point: kept byte-stable for the mixed differential,
+/// gated behind `legacy` (WS3.1/D18). Deployments MUST use
+/// [`prove_mixed_in_hedged`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_in`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails
+///   [`M_SAMPLING_RETRIES`] attempts in any round.
+/// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
+#[cfg(feature = "legacy")]
+pub fn prove_mixed_in(
+    a: &MixedMatsIn,
+    w: &MixedWitnessIn,
+    stmt: &MixedStmtIn,
+    salt: &[u8; 32],
+    ctx: Option<&[u8]>,
+) -> Result<MixedProofIn> {
+    prove_mixed_in_path(a, w, stmt, salt, ctx, None)
+}
+
 /// Prove an output note: knowledge of `(b, rv, rm)` for `(cv, cm)` under
 /// `ctx` (recipient is public).
+///
+/// Shared body of the output-note provers. `entropy = Some` selects the
+/// hedged mask base (`mixed_hedge_out`, fail closed on all-zero
+/// entropy); `None` keeps the legacy public-salt masks (gated behind
+/// `legacy`).
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_out`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
 /// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
-pub fn prove_mixed_out(
+fn prove_mixed_out_path(
     a: &MixedMatsOut,
     w: &MixedWitnessOut,
     stmt: &MixedStmtOut,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
+    entropy: Option<&[u8; 32]>,
 ) -> Result<MixedProofOut> {
     if !check_relation_mixed_out(a, w, stmt) {
         return Err(Error::UnsatisfiedRelation);
@@ -1189,6 +1360,10 @@ pub fn prove_mixed_out(
         }
     }
     let pubs: MixedPubsOut = digest_mixed_out(a, stmt);
+    let mask_base: [u8; 32] = match entropy {
+        Some(e) => mixed_hedge_out(w, &pubs, ctx.unwrap_or(&[]), salt, e)?,
+        None => *salt,
+    };
     let mut body: [u8; M_OUT_BYTES - 1] = [0; M_OUT_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
@@ -1197,7 +1372,7 @@ pub fn prove_mixed_out(
             if attempt >= M_SAMPLING_RETRIES {
                 break false;
             }
-            let m: MasksOut = sample_masks_out(salt, j, attempt)?;
+            let m: MasksOut = sample_masks_out(&mask_base, j, attempt)?;
             let mut t1cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &m.rrv);
             let mut t1cm: Commitment = crate::commit::commit_precomputed(&pubs.antt_m, &m.rrm);
             for poly in t1cv.iter_mut().chain(t1cm.iter_mut()) {
@@ -1229,6 +1404,49 @@ pub fn prove_mixed_out(
         version: MIXED_VERSION,
         body,
     })
+}
+
+/// Prove an output note with hedged masks (deployment entry point, WS3.1).
+///
+/// `ctx` is REQUIRED; `entropy` MUST be 32 fresh caller bytes per proof
+/// (all-zero fails closed). Wire format unchanged: verifies under
+/// [`verify_mixed_out`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_out`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+/// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
+pub fn prove_mixed_out_hedged(
+    a: &MixedMatsOut,
+    w: &MixedWitnessOut,
+    stmt: &MixedStmtOut,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<MixedProofOut> {
+    prove_mixed_out_path(a, w, stmt, salt, Some(ctx), Some(entropy))
+}
+
+/// Prove an output note with public-salt masks (SR-1).
+///
+/// Legacy entry point: kept byte-stable for the mixed differential,
+/// gated behind `legacy` (WS3.1/D18). Deployments MUST use
+/// [`prove_mixed_out_hedged`].
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_mixed_out`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
+#[cfg(feature = "legacy")]
+pub fn prove_mixed_out(
+    a: &MixedMatsOut,
+    w: &MixedWitnessOut,
+    stmt: &MixedStmtOut,
+    salt: &[u8; 32],
+    ctx: Option<&[u8]>,
+) -> Result<MixedProofOut> {
+    prove_mixed_out_path(a, w, stmt, salt, ctx, None)
 }
 
 // ---------------------------------------------------------------------------

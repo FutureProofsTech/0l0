@@ -5,10 +5,16 @@
 //! (`tools/diff_bin.py`): prints `YB=` and `PROOFB=` hex lines for fixed
 //! seeds. The Python model recomputes the same inputs and must match
 //! byte-for-byte.
+//!
+//! Legacy-domain vectors (unhedged `prove_bin`): requires
+//! `--features legacy`.
 
+#[cfg(feature = "legacy")]
 use sq_pq::commit::derive_matrix;
+#[cfg(feature = "legacy")]
 use sq_pq::prover::{prove_bin, sample_binary_for};
 
+#[cfg(feature = "legacy")]
 fn hex(bytes: &[u8]) -> String {
     use core::fmt::Write as _;
     let mut s: String = String::with_capacity(bytes.len() * 2);
@@ -18,6 +24,7 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+#[cfg(feature = "legacy")]
 fn main() {
     let amat = derive_matrix(&[11; 32]).expect("matrix");
     let (b, y) = sample_binary_for(&amat, &[0x2B; 32]);
@@ -31,4 +38,9 @@ fn main() {
     // Working salt discovered under v3 acceptance (salt [9] exhausts here).
     let p = prove_bin(&amat, &b, &y, &[0; 32]).expect("prove_bin");
     println!("PROOFB={}", hex(&p.to_bytes()));
+}
+
+#[cfg(not(feature = "legacy"))]
+fn main() {
+    eprintln!("vectors_bin: requires `--features legacy` (byte-pinned differential)");
 }

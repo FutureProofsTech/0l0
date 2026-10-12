@@ -12,14 +12,18 @@
 
 mod common;
 
-use common::prove_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION, RESP_BOUND};
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, response_ok, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, response_ok, sample_witness_for};
 use sq_pq::ring::Poly;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"p8-redteam-ctx-v1";
+const ENTROPY: [u8; 32] = [0xE8; 32];
 
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
@@ -52,7 +56,7 @@ fn norm_smuggling_refused() {
     let mut w_bad: [Poly; M_COLS] = w;
     w_bad[3][9] = 2; // β = 1 exceeded
     assert_eq!(
-        prove(&a, &w_bad, &y, t, &[1; 32]),
+        prove_ctx_hedged(&a, &w_bad, &y, t, &[1; 32], CTX, &ENTROPY),
         Err(Error::UnsatisfiedRelation)
     );
 }
@@ -79,25 +83,26 @@ fn grinding_space_floor() {
 #[test]
 fn version_and_reserved() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x05);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x05, CTX, &ENTROPY);
     let mut raw: [u8; PROOF_BYTES] = p.to_bytes();
     raw[0] = PROOF_VERSION.wrapping_add(1);
     assert_eq!(
         Proof::from_bytes(&raw)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
         Err(Error::MalformedEncoding)
     );
 }
 
-/// P8: fixed zero salt is functional but MUST NOT be reused across proofs
-/// (determinism demonstration — same input, same output, no fresh entropy).
+/// P8: fixed zero salt replays deterministically (same input, same
+/// output) — callers MUST rotate salts across proofs. (Zero *salt* is
+/// functional; zero *entropy* is refused — see `zero_entropy_fails_closed`.)
 #[test]
 fn zero_salt_determinism_warning() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (_, salt): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x00);
-    let p1: Proof = prove(&a, &w, &y, t, &salt).expect("replay");
-    let p2: Proof = prove(&a, &w, &y, t, &salt).expect("replay");
+    let (_, salt): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x00, CTX, &ENTROPY);
+    let p1: Proof = prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY).expect("replay");
+    let p2: Proof = prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY).expect("replay");
     assert_eq!(p1.to_bytes(), p2.to_bytes());
-    verify(&a, &y, t, &p1).expect("verify");
+    verify_ctx(&a, &y, t, &p1, CTX).expect("verify");
 }

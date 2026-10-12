@@ -13,9 +13,13 @@
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, N_ROWS, Q};
-use sq_pq::prover::{check_relation, prove, sample_witness_for};
+use sq_pq::prover::{check_relation, prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::Poly;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic fuzz).
+const CTX: &[u8] = b"prove-fuzz-ctx-v1";
+const ENTROPY: [u8; 32] = [0xF9; 32];
 
 const fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -68,14 +72,14 @@ fn prover_structured_fuzz() {
             }
             _ => {}
         }
-        match prove(&a, &w, &ym, t, &sseed) {
+        match prove_ctx_hedged(&a, &w, &ym, t, &sseed, CTX, &ENTROPY) {
             Ok(p) => {
                 assert!(
                     check_relation(&a, &w, &ym, t),
                     "case {i}: accepted unsatisfied relation"
                 );
                 assert!(
-                    verify(&a, &ym, t, &p).is_ok(),
+                    verify_ctx(&a, &ym, t, &p, CTX).is_ok(),
                     "case {i}: honest proof must verify"
                 );
                 proven += 1;

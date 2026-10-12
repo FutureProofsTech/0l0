@@ -27,6 +27,10 @@ pub enum Error {
     /// Rejection sampling exhausted its fixed retry budget (prover must retry
     /// with fresh salt; verifier never sees this).
     SamplingExhausted,
+    /// Hedging entropy was all zeros (fail closed — the caller must supply
+    /// fresh randomness per proof; WS3.3/D19: the library never silently
+    /// degrades to deterministic hedging).
+    EntropyRequired,
 }
 
 impl Display for Error {
@@ -41,6 +45,7 @@ impl Display for Error {
             Self::InputTooLong => "input too long",
             Self::InvalidParams => "invalid params",
             Self::SamplingExhausted => "sampling exhausted",
+            Self::EntropyRequired => "hedging entropy required (all-zero refused)",
         };
         f.write_str(s)
     }

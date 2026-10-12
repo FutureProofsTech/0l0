@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Prover: [`check_relation`] ground truth + Lyubashevsky [`prove`].
+//! Prover: [`check_relation`] ground truth + the Lyubashevsky `prove` family
+//! (legacy salt-mask entry points gated behind `legacy`; deployments use
+//! the `*_ctx_hedged` provers).
 //!
 //! Proof search per round: short uniform mask `r`, commitment `t1 = A·r`,
 //! packing scalar `u = ⟨r,r⟩`, transcript challenge `c` (sparse ternary,
@@ -131,6 +133,10 @@ pub fn check_relation(a: &MatrixA, w: &[Poly; M_COLS], y: &Commitment, t: u32) -
 
 /// Prove knowledge of `w` for `(a, y, t)` with caller salt.
 ///
+/// Legacy entry point (public-salt masks, SR-1): kept byte-stable for the
+/// Python differential, gated behind `legacy` (WS3.1/D18). Deployments
+/// MUST use [`prove_ctx_hedged`].
+///
 /// Deterministic given `salt` (fresh 32 B per proof from the caller);
 /// returns [`Error::SamplingExhausted`] if all rejection attempts fail
 /// (caller retries with fresh salt). Fails closed on unsatisfied `R*`.
@@ -141,6 +147,7 @@ pub fn check_relation(a: &MatrixA, w: &[Poly; M_COLS], y: &Commitment, t: u32) -
 ///   [`SAMPLING_RETRIES`] attempts in any round.
 /// * [`Error::TranscriptError`] on transcript failure (unreachable: all
 ///   absorbs are within bounds).
+#[cfg(feature = "legacy")]
 pub fn prove(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -313,13 +320,13 @@ fn prove_round(
     Err(Error::SamplingExhausted)
 }
 
-/// P8 red-team harness (test-only): identical to [`prove`] but adds `bias`
-/// to every round's packing scalar before challenge derivation and storage.
+/// P8 red-team harness (legacy-domain, test-only): identical to the legacy
+/// [`prove`] path but adds `bias` to every round's packing scalar before
+/// challenge derivation and storage.
 ///
-/// A biased proof that still verifies demonstrates the documented gap:
-/// `(u, v)` are transcript-bound (malleability-resistant) but no verifier
-/// equation constrains them beyond range checks.
-#[cfg(test)]
+/// Retired by the v8 `u`-removal (Phase B/D16); until then available under
+/// `legacy` for the P8 gap test.
+#[cfg(all(test, feature = "legacy"))]
 pub(crate) fn prove_with_u_bias(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -671,32 +678,94 @@ pub(crate) fn round_challenge_bin(
     tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
-///
-/// Mask randomness derives from `XOF(witness ‖ salt ‖ OS randomness)` per
-/// the plan: a caller salt mistake alone no longer fixes the masks. The
-/// digest is prover-local (masks never leave the prover except through
+const _: () = assert!(b"0l0-hedge-R*".len() == 12, "R* hedge tag width");
+const _: () = assert!(b"0l0-hedge-Rbin".len() == 14, "Rbin hedge tag width");
+
+/// Mask randomness derives from the full statement, not salt alone (WS3.2):
+/// equal `(w, salt)` under different `ctx` (or different statements)
+/// yields different masks, closing the SR-1b cross-context subtraction.
+/// The digest is prover-local (masks never leave the prover except through
 /// `t1`/`u`/`z`), so hedging changes no wire byte and needs no verifier
-/// change — hedged proofs verify under legacy
-/// [`crate::verifier::verify`]. `entropy` SHOULD be 32 fresh OS bytes per
-/// proof; all-zero entropy degrades to witness+salt hedging (documented,
-/// still strictly better than salt-only determinism).
-/// Hedged mask base (Phase 1.6): `H(flatten(w) ‖ salt ‖ entropy)`.
-fn hedge_digest(w: &[Poly; M_COLS], salt: &[u8; 32], entropy: &[u8; 32]) -> [u8; 32] {
-    let mut input: [u8; M_COLS * NCOEFFS * 4 + 64] = [0; M_COLS * NCOEFFS * 4 + 64];
+/// change — hedged proofs verify under the matching verifier.
+/// `entropy` MUST be 32 fresh caller bytes per proof; all-zero entropy
+/// fails closed with [`Error::EntropyRequired`] — the library never
+/// silently degrades to deterministic hedging (D19: zero-dep +
+/// `forbid(unsafe)` forbid an internal OS-RNG, so freshness is the
+/// caller's duty, enforced here).
+/// Hedged mask base: `H(tag ‖ flatten(w) ‖ a_digest ‖ y_digest ‖ t ‖
+/// ctx_digest ‖ salt ‖ entropy)` (all fields fixed-size — unambiguous).
+///
+/// # Errors
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros.
+fn hedge_digest(
+    w: &[Poly; M_COLS],
+    pubs: &Publics,
+    t: u32,
+    ctx: Option<&[u8]>,
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<[u8; 32]> {
+    if entropy == &[0; 32] {
+        return Err(Error::EntropyRequired);
+    }
+    let mut input: [u8; 12 + M_COLS * NCOEFFS * 4 + 32 * 5 + 4] = [0; 2736];
+    input[..12].copy_from_slice(b"0l0-hedge-R*");
     for (c, poly) in w.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
-            let o: usize = (c * NCOEFFS + k) * 4;
+            let o: usize = 12 + (c * NCOEFFS + k) * 4;
             input[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
         }
     }
-    let flat: usize = M_COLS * NCOEFFS * 4;
-    input[flat..flat + 32].copy_from_slice(salt);
-    input[flat + 32..flat + 64].copy_from_slice(entropy);
-    hash(&input)
+    let flat: usize = 12 + M_COLS * NCOEFFS * 4;
+    input[flat..flat + 32].copy_from_slice(&pubs.a_digest);
+    input[flat + 32..flat + 64].copy_from_slice(&hash(&pubs.ybytes));
+    input[flat + 64..flat + 68].copy_from_slice(&t.to_le_bytes());
+    let ctx_digest: [u8; 32] = hash(ctx.unwrap_or(&[]));
+    input[flat + 68..flat + 100].copy_from_slice(&ctx_digest);
+    input[flat + 100..flat + 132].copy_from_slice(salt);
+    input[flat + 132..flat + 164].copy_from_slice(entropy);
+    Ok(hash(&input))
+}
+
+/// Hedged mask base for the `R_bin` path (no `t` scalar — the relation
+/// label in the tag separates the domain instead).
+///
+/// # Errors
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros.
+fn hedge_digest_bin(
+    b: &[Poly; M_COLS],
+    pubs: &Publics,
+    ctx: Option<&[u8]>,
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<[u8; 32]> {
+    if entropy == &[0; 32] {
+        return Err(Error::EntropyRequired);
+    }
+    let mut input: [u8; 14 + M_COLS * NCOEFFS * 4 + 32 * 5] = [0; 2734];
+    input[..14].copy_from_slice(b"0l0-hedge-Rbin");
+    for (c, poly) in b.iter().enumerate() {
+        for (k, coeff) in poly.iter().enumerate() {
+            let o: usize = 14 + (c * NCOEFFS + k) * 4;
+            input[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
+        }
+    }
+    let flat: usize = 14 + M_COLS * NCOEFFS * 4;
+    input[flat..flat + 32].copy_from_slice(&pubs.a_digest);
+    input[flat + 32..flat + 64].copy_from_slice(&hash(&pubs.ybytes));
+    let ctx_digest: [u8; 32] = hash(ctx.unwrap_or(&[]));
+    input[flat + 64..flat + 96].copy_from_slice(&ctx_digest);
+    input[flat + 96..flat + 128].copy_from_slice(salt);
+    input[flat + 128..flat + 160].copy_from_slice(entropy);
+    Ok(hash(&input))
 }
 
 /// Shared body of the context/hedged provers (legacy [`prove`] keeps its
 /// own path so its bytes stay pinned by the Python differential).
+///
+/// `entropy = Some` selects the hedged mask base (`hedge_digest`, fail
+/// closed on all-zero entropy); `None` keeps the legacy public-salt masks
+/// (gated behind `legacy` with the callers).
 fn prove_path(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -704,7 +773,7 @@ fn prove_path(
     t: u32,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
-    hedge: Option<[u8; 32]>,
+    entropy: Option<&[u8; 32]>,
 ) -> Result<Proof> {
     if !check_relation(a, w, y, t) {
         return Err(Error::UnsatisfiedRelation);
@@ -716,7 +785,10 @@ fn prove_path(
     }
     let pubs: Publics = digest_publics(a, y);
     let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
-    let mask_base: [u8; 32] = hedge.unwrap_or(*salt);
+    let mask_base: [u8; 32] = match entropy {
+        Some(e) => hedge_digest(w, &pubs, t, ctx, salt, e)?,
+        None => *salt,
+    };
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
@@ -746,14 +818,17 @@ fn prove_path(
 /// Prove with context binding (Phase 1.7): `ctx` (chain id, protocol
 /// version, tx hash) feeds every round challenge under a dedicated domain.
 ///
+/// Legacy entry point (public-salt masks, SR-1): gated behind `legacy`
+/// (WS3.1/D18). Deployments MUST use [`prove_ctx_hedged`].
+///
 /// A proof made for `ctx_a` fails under any `ctx_b != ctx_a`, and never
-/// verifies under legacy [`crate::verifier::verify`] (or vice versa).
-/// Deployments MUST use this entry point, never [`prove`].
+/// verifies under the legacy verifier (or vice versa).
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+#[cfg(feature = "legacy")]
 pub fn prove_ctx(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -767,15 +842,20 @@ pub fn prove_ctx(
 
 /// Prove with hedged masking randomness (Phase 1.6).
 ///
-/// Masks derive from `XOF(witness ‖ salt ‖ entropy)` instead of salt alone,
-/// so reusing a salt (caller bug) no longer reuses masks across different
-/// witnesses, and fresh per-proof `entropy` (caller OS randomness) makes
-/// even same-witness salt reuse safe. Wire format unchanged: verifies under
-/// legacy [`crate::verifier::verify`].
+/// Legacy entry point (no context binding, SR-1b): gated behind `legacy`
+/// (WS3.1/D18). Deployments MUST use [`prove_ctx_hedged`].
+///
+/// Masks derive from the full statement digest instead of salt alone
+/// (`hedge_digest`), so reusing a salt (caller bug) no longer reuses
+/// masks across different witnesses, and fresh per-proof `entropy`
+/// (caller OS randomness) makes even same-witness salt reuse safe. Wire
+/// format unchanged: verifies under the matching verifier.
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+#[cfg(feature = "legacy")]
 pub fn prove_hedged(
     a: &MatrixA,
     w: &[Poly; M_COLS],
@@ -784,16 +864,20 @@ pub fn prove_hedged(
     salt: &[u8; 32],
     entropy: &[u8; 32],
 ) -> Result<Proof> {
-    prove_path(a, w, y, t, salt, None, Some(hedge_digest(w, salt, entropy)))
+    prove_path(a, w, y, t, salt, None, Some(entropy))
 }
 
 /// Prove with both context binding and hedged masks (deployment entry
 /// point: Phase 1.6 + 1.7 combined). Verifies under
 /// [`crate::verifier::verify_ctx`] with the same `ctx`.
 ///
+/// Masks bind the full statement (`hedge_digest`); all-zero `entropy`
+/// fails closed.
+///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
 pub fn prove_ctx_hedged(
     a: &MatrixA,
@@ -804,25 +888,22 @@ pub fn prove_ctx_hedged(
     ctx: &[u8],
     entropy: &[u8; 32],
 ) -> Result<Proof> {
-    prove_path(
-        a,
-        w,
-        y,
-        t,
-        salt,
-        Some(ctx),
-        Some(hedge_digest(w, salt, entropy)),
-    )
+    prove_path(a, w, y, t, salt, Some(ctx), Some(entropy))
 }
 
 /// Shared body of the `R_bin` provers (binary relation for `0l0_chain`
 /// range gadgets; same wire format, dedicated challenge domains).
+///
+/// `entropy = Some` selects the hedged mask base (`hedge_digest_bin`,
+/// fail closed on all-zero entropy); `None` keeps the legacy public-salt
+/// masks (gated behind `legacy` with the callers).
 fn prove_bin_path(
     a: &MatrixA,
     b: &[Poly; M_COLS],
     y: &Commitment,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
+    entropy: Option<&[u8; 32]>,
 ) -> Result<Proof> {
     if !check_relation_bin(a, b, y) {
         return Err(Error::UnsatisfiedRelation);
@@ -834,6 +915,10 @@ fn prove_bin_path(
     }
     let pubs: Publics = digest_publics(a, y);
     let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let mask_base: [u8; 32] = match entropy {
+        Some(e) => hedge_digest_bin(b, &pubs, ctx, salt, e)?,
+        None => *salt,
+    };
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
     let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
@@ -841,7 +926,7 @@ fn prove_bin_path(
             w: b,
             pubs: &pubs,
             t: 0,
-            mask_base: salt,
+            mask_base: &mask_base,
             salt,
             round: j,
             u_bias: 0,
@@ -863,7 +948,10 @@ fn prove_bin_path(
 /// Prove knowledge of a (prover-attested binary) witness for `(a, y)`
 /// (`R_bin`: `A·b = y` with all coefficients `0`/`1`).
 ///
-/// Same response machinery and wire format as [`prove`], dedicated
+/// Legacy entry point (public-salt masks, SR-1): gated behind `legacy`
+/// (WS3.1/D18). Deployments MUST use [`prove_bin_ctx_hedged`].
+///
+/// Same response machinery and wire format as the legacy prover, dedicated
 /// challenge domain (`R*-bin`): proofs never verify under any `R*` entry
 /// point or vice versa. Range-gadget relation for `0l0_chain`.
 /// Scope: the binary equation is enforced prover-side
@@ -876,22 +964,27 @@ fn prove_bin_path(
 ///   (in particular any `−1` coefficient fails the binary equation).
 /// * [`Error::SamplingExhausted`] if rejection sampling fails
 ///   [`SAMPLING_RETRIES`] attempts in any round.
+#[cfg(feature = "legacy")]
 pub fn prove_bin(
     a: &MatrixA,
     b: &[Poly; M_COLS],
     y: &Commitment,
     salt: &[u8; 32],
 ) -> Result<Proof> {
-    prove_bin_path(a, b, y, salt, None)
+    prove_bin_path(a, b, y, salt, None, None)
 }
 
-/// Context-bound `R_bin` prover. Verifies under
-/// [`crate::verifier::verify_bin_ctx`] with the same `ctx`.
+/// Context-bound `R_bin` prover.
+///
+/// Legacy entry point (public-salt masks, SR-1): gated behind `legacy`
+/// (WS3.1/D18). Deployments MUST use [`prove_bin_ctx_hedged`].
+/// Verifies under the legacy `R_bin` verifier with the same `ctx`.
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`.
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+#[cfg(feature = "legacy")]
 pub fn prove_bin_ctx(
     a: &MatrixA,
     b: &[Poly; M_COLS],
@@ -899,7 +992,44 @@ pub fn prove_bin_ctx(
     salt: &[u8; 32],
     ctx: &[u8],
 ) -> Result<Proof> {
-    prove_bin_path(a, b, y, salt, Some(ctx))
+    prove_bin_path(a, b, y, salt, Some(ctx), None)
+}
+
+/// Hedged `R_bin` prover (deployment entry point for range gadgets).
+/// Masks bind the full statement (`hedge_digest_bin`); all-zero
+/// `entropy` fails closed. Verifies under the legacy `R_bin` verifier.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+pub fn prove_bin_hedged(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<Proof> {
+    prove_bin_path(a, b, y, salt, None, Some(entropy))
+}
+
+/// Context-bound hedged `R_bin` prover (deployment entry point).
+/// Verifies under [`crate::verifier::verify_bin_ctx`] with the same `ctx`.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation_bin(a, b, y)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn prove_bin_ctx_hedged(
+    a: &MatrixA,
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<Proof> {
+    prove_bin_path(a, b, y, salt, Some(ctx), Some(entropy))
 }
 
 /// Deterministic ternary witness sampler for tests/benches.
@@ -964,6 +1094,9 @@ mod tests {
     };
     use crate::params::{MASK_BOUND, Q};
     use crate::ring::{poly_mul_nwc, Poly, NCOEFFS};
+
+    /// Witness width (coefficients) for the SR-2 least-squares exhibit.
+    const SR2_DIM: usize = crate::params::M_COLS * crate::ring::NCOEFFS;
 
     // 23 KB test-only zero matrix: see `commit::derive_matrix` rationale.
     #[allow(clippy::large_stack_arrays)]
@@ -1190,6 +1323,353 @@ mod tests {
         }
         // χ²_63: 99.9% critical ≈ 109; threshold 130 ⇒ false-alarm ≈ 1e-5.
         assert!(chi2 < 130.0, "non-uniform accepted responses? chi2={chi2}");
+    }
+
+    /// Solve `c⋆x = b` (negacyclic) mod `Q` by Gauss–Jordan elimination.
+    ///
+    /// Returns `None` when `c` is not invertible (hash-degenerate
+    /// challenges only — the caller retries with a fresh salt).
+    fn solve_negacyclic(c: &Poly, b: &Poly) -> Option<Poly> {
+        let q: u64 = u64::from(Q);
+        let mut m: Vec<[u64; 65]> = vec![[0; 65]; 64];
+        for (k, row) in m.iter_mut().enumerate() {
+            for (j, cell) in row.iter_mut().take(64).enumerate() {
+                let cc: u32 = if j <= k { c[k - j] } else { c[NCOEFFS + k - j] };
+                // Negacyclic wrap contributes with a minus sign.
+                *cell = if j <= k {
+                    u64::from(cc)
+                } else {
+                    (q - u64::from(cc)) % q
+                };
+            }
+            row[64] = u64::from(b[k]);
+        }
+        for col in 0..64 {
+            let mut piv: usize = col;
+            while piv < 64 && m[piv][col] == 0 {
+                piv += 1;
+            }
+            if piv == 64 {
+                return None;
+            }
+            m.swap(col, piv);
+            // `Q` prime: Fermat inverse of the pivot.
+            let inv: u64 = mod_pow(m[col][col], u64::from(Q) - 2, q);
+            for j in col..65 {
+                m[col][j] = m[col][j] * inv % q;
+            }
+            for row in 0..64 {
+                if row != col && m[row][col] != 0 {
+                    let f: u64 = m[row][col];
+                    for j in col..65 {
+                        // Products `< Q² < 2^60`: no `u64` overflow.
+                        m[row][j] = (m[row][j] + q - f * m[col][j] % q) % q;
+                    }
+                }
+            }
+        }
+        let mut x: Poly = [0; NCOEFFS];
+        for (xc, row) in x.iter_mut().zip(m.iter()) {
+            *xc = row[64] as u32; // `< Q < 2^32`, exact
+        }
+        Some(x)
+    }
+
+    /// `base^exp mod m` (binary powering).
+    fn mod_pow(mut base: u64, mut exp: u64, m: u64) -> u64 {
+        let mut out: u64 = 1;
+        base %= m;
+        while exp > 0 {
+            if exp & 1 == 1 {
+                out = out * base % m;
+            }
+            base = base * base % m;
+            exp >>= 1;
+        }
+        out
+    }
+
+    /// SR-1 exhibit (WS3.5 negative test — KEEP: pins the gated legacy
+    /// path): the public salt in the proof body re-derives the mask.
+    ///
+    /// For legacy salt-mask output (the `entropy = None` path, now behind
+    /// the `legacy` feature), exactly one of the 8
+    /// `H(salt‖round‖attempt)` candidates commits to the stored `t1`
+    /// digest; `cw = z − r` is then short (`‖·‖∞ ≤ 26`), and solving
+    /// `c⋆w = cw` per polynomial recovers the full witness with no
+    /// lattice work. The same attack finds NO candidate against
+    /// [`prove_ctx_hedged`](super::prove_ctx_hedged) (masks bind the full
+    /// statement + entropy).
+    #[test]
+    fn sr1_public_salt_recovers_witness_unhedged_only() {
+        use super::{digest_publics, prove_ctx_hedged, prove_path, round_challenge, t1_digest};
+        use crate::commit::{commit, derive_matrix, Commitment, MatrixA};
+        use crate::hash::hash;
+        use crate::params::{M_COLS, T1_DIGEST_BYTES, Z_PACKED_BYTES};
+        use crate::proof::{decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF};
+
+        let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
+        let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
+        // Attacker view: one legacy salt-mask proof, salt read from the body.
+        let mut found: Option<Proof> = None;
+        for i in 0..50u32 {
+            let mut salt: [u8; 32] = [7; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(p) = prove_path(&a, &w, &y, t, &salt, None, None) {
+                found = Some(p);
+                break;
+            }
+        }
+        let p: Proof = found.expect("a working salt in 50 tries");
+        let pubs = digest_publics(&a, &y);
+        let base: usize = round_off(0);
+        let mut t1d: [u8; 32] = [0; 32];
+        t1d.copy_from_slice(&p.body[base..base + T1_DIGEST_BYTES]);
+        let zb: usize = base + T1_DIGEST_BYTES;
+        let z: [Poly; M_COLS] =
+            decode_z_packed(&p.body[zb..zb + Z_PACKED_BYTES]).expect("decode z");
+        let u: u32 = decode_u32(&p.body[PACK_OFF..PACK_OFF + 4]).expect("decode u");
+        let mut salt_pub: [u8; 32] = [0; 32];
+        salt_pub.copy_from_slice(&p.body[CHAL_OFF..CHAL_OFF + 32]);
+        let c: Poly =
+            expand_challenge(&round_challenge(&pubs, t, &salt_pub, 0, &t1d, u).expect("challenge"));
+        // All 8 public-salt mask candidates; exactly one commits to `t1d`.
+        let mut hits: u32 = 0;
+        let mut recovered: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+        for att in 0..8u8 {
+            let mut seed_in: [u8; 34] = [0; 34];
+            seed_in[..32].copy_from_slice(&salt_pub);
+            seed_in[32] = 0;
+            seed_in[33] = att;
+            let r: [Poly; M_COLS] = sample_mask(&hash(&seed_in)).expect("mask samples");
+            if t1_digest(&commit(&a, &r)) != t1d {
+                continue;
+            }
+            hits += 1;
+            for (dst, (zp, rp)) in recovered.iter_mut().zip(z.iter().zip(r.iter())) {
+                let mut b: Poly = [0; NCOEFFS];
+                for (bc, (zc, rc)) in b.iter_mut().zip(zp.iter().zip(rp.iter())) {
+                    *bc = (zc + Q - rc) % Q;
+                }
+                *dst = solve_negacyclic(&c, &b).expect("challenge invertible");
+            }
+        }
+        assert_eq!(hits, 1, "exactly the accepted attempt re-derives");
+        assert_eq!(recovered, w, "SR-1: public salt yields the full witness");
+        // Hedged proof (deployment path) under fresh salts: no
+        // salt-derived candidate matches.
+        let mut hedged: Option<Proof> = None;
+        for i in 0..50u32 {
+            let mut salt: [u8; 32] = [0x48; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(hp) = prove_ctx_hedged(&a, &w, &y, t, &salt, b"sr1-ctx", &[99; 32]) {
+                hedged = Some(hp);
+                break;
+            }
+        }
+        let hp: Proof = hedged.expect("a working hedged salt in 50 tries");
+        let mut ht1d: [u8; 32] = [0; 32];
+        ht1d.copy_from_slice(&hp.body[base..base + T1_DIGEST_BYTES]);
+        let mut hsalt: [u8; 32] = [0; 32];
+        hsalt.copy_from_slice(&hp.body[CHAL_OFF..CHAL_OFF + 32]);
+        let mut hmasks: u32 = 0;
+        for att in 0..8u8 {
+            let mut seed_in: [u8; 34] = [0; 34];
+            seed_in[..32].copy_from_slice(&hsalt);
+            seed_in[32] = 0;
+            seed_in[33] = att;
+            let r: [Poly; M_COLS] = sample_mask(&hash(&seed_in)).expect("mask samples");
+            if t1_digest(&commit(&a, &r)) == ht1d {
+                hmasks += 1;
+            }
+        }
+        assert_eq!(hmasks, 0, "hedged masks are not salt-derived");
+    }
+
+    /// One SR-2 observation from a real deployment-path proof: decode
+    /// `(u, z)`, pin the `‖z‖² − u = 2⟨z,c⋆w⟩ − ‖c⋆w‖²` equation against
+    /// ground truth, and return the adjoint row `ṽ` (+1 intercept) with
+    /// regression target `D/2`. Returns `None` when the prover rejects
+    /// (fresh-salt retry).
+    fn sr2_observe(
+        a: &crate::commit::MatrixA,
+        w: &[Poly; crate::params::M_COLS],
+        y: &crate::commit::Commitment,
+        t: u32,
+        salt: &[u8; 32],
+        ctx: &[u8],
+        entropy: &[u8; 32],
+    ) -> Option<([f64; SR2_DIM + 1], f64)> {
+        use super::{digest_publics, prove_ctx_hedged, round_challenge_ctx};
+        use crate::params::{M_COLS, T1_DIGEST_BYTES, Z_PACKED_BYTES};
+        use crate::proof::{decode_u32, decode_z_packed, round_off, CHAL_OFF, PACK_OFF};
+
+        let pubs = digest_publics(a, y);
+        let Ok(p) = prove_ctx_hedged(a, w, y, t, salt, ctx, entropy) else {
+            return None;
+        };
+        let base: usize = round_off(0);
+        let mut t1d: [u8; 32] = [0; 32];
+        t1d.copy_from_slice(&p.body[base..base + T1_DIGEST_BYTES]);
+        let zb: usize = base + T1_DIGEST_BYTES;
+        let z: [Poly; M_COLS] =
+            decode_z_packed(&p.body[zb..zb + Z_PACKED_BYTES]).expect("decode z");
+        let u: u32 = decode_u32(&p.body[PACK_OFF..PACK_OFF + 4]).expect("decode u");
+        let mut salt_pub: [u8; 32] = [0; 32];
+        salt_pub.copy_from_slice(&p.body[CHAL_OFF..CHAL_OFF + 32]);
+        let c: Poly = expand_challenge(
+            &round_challenge_ctx(&pubs, t, &salt_pub, 0, &t1d, u, ctx).expect("c"),
+        );
+        // `‖z‖²` over the integers (fits `u64`: `640·12972² < 2^37`).
+        let q64: u64 = u64::from(Q);
+        let mut znorm: u64 = 0;
+        for poly in &z {
+            for cf in poly {
+                let v: i64 = centered(*cf);
+                znorm += (v * v) as u64;
+            }
+        }
+        let dmod: u64 = (znorm % q64 + q64 - u64::from(u)) % q64;
+        let d: i64 = if dmod > q64 / 2 {
+            dmod as i64 - q64 as i64
+        } else {
+            dmod as i64
+        };
+        // Ground truth from the real witness.
+        let mut dot: i64 = 0;
+        let mut cwn: i64 = 0;
+        for (zp, wp) in z.iter().zip(w.iter()) {
+            let cw: Poly = poly_mul_nwc(&c, wp);
+            for (zc, cc) in zp.iter().zip(cw.iter()) {
+                let zv: i64 = centered(*zc);
+                let cv: i64 = centered(*cc);
+                dot += zv * cv;
+                cwn += cv * cv;
+            }
+        }
+        assert_eq!(d, 2 * dot - cwn, "SR-2 equation on real proof bytes");
+        // Adjoint row `ṽ[j] = Σ_k M[k][j]·z_k` (+1 intercept).
+        let mut row: [f64; SR2_DIM + 1] = [0.0; SR2_DIM + 1];
+        for j in 0..SR2_DIM {
+            let (pj, ps): (usize, usize) = (j / NCOEFFS, j % NCOEFFS);
+            let mut acc: i64 = 0;
+            for k in 0..NCOEFFS {
+                let s: i64 = if ps <= k {
+                    centered(c[k - ps])
+                } else {
+                    -centered(c[NCOEFFS + k - ps])
+                };
+                acc += s * centered(z[pj][k]);
+            }
+            row[j] = acc as f64;
+        }
+        row[SR2_DIM] = 1.0;
+        Some((row, d as f64 / 2.0))
+    }
+
+    /// Gauss–Jordan solve of `xtx·beta = xty` (partial pivot, `n × n`).
+    fn solve_least_squares(xtx: &[f64], xty: &[f64], n: usize) -> Vec<f64> {
+        let mut aug: Vec<f64> = vec![0.0; n * (n + 1)];
+        for i in 0..n {
+            for j in 0..n {
+                aug[i * (n + 1) + j] = xtx[i * n + j];
+            }
+            aug[i * (n + 1) + n] = xty[i];
+        }
+        for col in 0..n {
+            let mut piv: usize = col;
+            let mut best: f64 = aug[col * (n + 1) + col].abs();
+            for r in (col + 1)..n {
+                let v: f64 = aug[r * (n + 1) + col].abs();
+                if v > best {
+                    best = v;
+                    piv = r;
+                }
+            }
+            assert!(best > 0.0, "singular normal equations?");
+            if piv != col {
+                for j in 0..=n {
+                    aug.swap(col * (n + 1) + j, piv * (n + 1) + j);
+                }
+            }
+            let inv: f64 = 1.0 / aug[col * (n + 1) + col];
+            for j in col..=n {
+                aug[col * (n + 1) + j] *= inv;
+            }
+            for r in 0..n {
+                if r != col && aug[r * (n + 1) + col] != 0.0 {
+                    let f: f64 = aug[r * (n + 1) + col];
+                    for j in col..=n {
+                        aug[r * (n + 1) + j] =
+                            (-f).mul_add(aug[col * (n + 1) + j], aug[r * (n + 1) + j]);
+                    }
+                }
+            }
+        }
+        let mut beta: Vec<f64> = vec![0.0; n];
+        for (b, i) in beta.iter_mut().zip(0..n) {
+            *b = aug[i * (n + 1) + n];
+        }
+        beta
+    }
+
+    /// SR-2 exhibit (WS1.5/WS6 — KEEP until `u` leaves the wire): the
+    /// published packing scalar satisfies an exact integer equation per
+    /// proof, `‖z‖² − u = 2⟨z,c⋆w⟩ − ‖c⋆w‖²`, on REAL proof bytes (the
+    /// wire `u` is mod `Q`; the centered lift is exact because the true
+    /// `|D| < Q/2`, pinned per proof below).
+    ///
+    /// With one reused witness, ordinary least squares on the stacked
+    /// adjoint rows `c̃⋆z` (+ intercept, absorbing the `‖cw‖²/2` mean)
+    /// recovers the witness — the joint `(z, u)` distribution is
+    /// witness-dependent even though each marginal is not.
+    #[test]
+    fn sr2_packing_scalar_equation_and_ols() {
+        use crate::commit::{derive_matrix, Commitment, MatrixA};
+        use crate::params::M_COLS;
+
+        const NPROOFS: u32 = 1000;
+        const CTX: &[u8] = b"sr2-ctx";
+        const ENTROPY: [u8; 32] = [0xE5; 32];
+        let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
+        let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
+        // Normal equations for `D/2 ≈ ⟨ṽ,w⟩ + b`.
+        let n1: usize = SR2_DIM + 1;
+        let mut xtx: Vec<f64> = vec![0.0; n1 * n1];
+        let mut xty: Vec<f64> = vec![0.0; n1];
+        let mut done: u32 = 0;
+        let mut si: u32 = 0;
+        while done < NPROOFS {
+            assert!(si < 100_000, "prove failing too often?");
+            let mut salt: [u8; 32] = [0x59; 32];
+            salt[..4].copy_from_slice(&si.to_le_bytes());
+            si += 1;
+            // The equation pin runs inside every observation.
+            let Some((row, target)) = sr2_observe(&a, &w, &y, t, &salt, CTX, &ENTROPY) else {
+                continue;
+            };
+            for i in 0..n1 {
+                xty[i] = row[i].mul_add(target, xty[i]);
+                for j in 0..n1 {
+                    xtx[i * n1 + j] = row[i].mul_add(row[j], xtx[i * n1 + j]);
+                }
+            }
+            done += 1;
+        }
+        let beta: Vec<f64> = solve_least_squares(&xtx, &xty, n1);
+        let mut got: u32 = 0;
+        for j in 0..SR2_DIM {
+            let est: i64 = beta[j].round() as i64;
+            let truth: i64 = centered(w[j / NCOEFFS][j % NCOEFFS]);
+            if est.clamp(-1, 1) == truth {
+                got += 1;
+            }
+        }
+        eprintln!("SR-2 OLS: {got}/{SR2_DIM} coordinates from {NPROOFS} real proofs");
+        assert!(
+            f64::from(got) / SR2_DIM as f64 >= 0.55,
+            "SR-2: joint (z,u) must carry witness signal"
+        );
     }
 }
 

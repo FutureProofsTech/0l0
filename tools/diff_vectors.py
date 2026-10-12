@@ -3,7 +3,8 @@
 
 Usage: tools/diff_vectors.py [--kat-only]
   --kat-only : only verify model.blake3 against official KATs (fast).
-  default    : KATs + full proof differential (runs `cargo run --example vectors`).
+  default    : KATs + full proof differential (runs
+               `cargo run --release --features legacy --example vectors`).
 
 Exits nonzero on any mismatch.
 """
@@ -45,9 +46,10 @@ def main():
         b = [rng.randrange(model.Q) for _ in range(model.D)]
         assert model.pmul_nwc(a, b) == model.pmul_naive(a, b), "model NTT mismatch"
     print("model NTT self-check: 20/20 naive==NWC")
-    # Full proof differential.
+    # Full proof differential (legacy-domain vectors: the `vectors`
+    # example emits only with `--features legacy`, WS3.1/D18).
     out = subprocess.run(
-        ["cargo", "run", "--release", "--example", "vectors"],
+        ["cargo", "run", "--release", "--features", "legacy", "--example", "vectors"],
         capture_output=True, text=True, check=True,
     ).stdout.strip().split("\n")
     vals = {}

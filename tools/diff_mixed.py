@@ -21,7 +21,7 @@ def unflat3(h):
 
 def main():
     out = subprocess.run(
-        ["cargo", "run", "--release", "--example", "vectors_mixed"],
+        ["cargo", "run", "--release", "--features", "legacy", "--example", "vectors_mixed"],
         capture_output=True, text=True, check=True,
     ).stdout.strip().split("\n")
     vals = {}

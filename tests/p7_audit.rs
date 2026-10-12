@@ -11,14 +11,18 @@
 
 mod common;
 
-use common::prove_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::M_COLS;
 use sq_pq::proof::Proof;
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::Poly;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"p7-audit-ctx-v1";
+const ENTROPY: [u8; 32] = [0xE7; 32];
 
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
@@ -41,9 +45,9 @@ fn full_proof_success_rate() {
     for i in 0..60 {
         let mut salt: [u8; 32] = [0xC0; 32];
         salt[..4].copy_from_slice(&u32::try_from(i).expect("small").to_le_bytes());
-        match prove(&a, &w, &y, t, &salt) {
+        match prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY) {
             Ok(p) => {
-                verify(&a, &y, t, &p).expect("honest verifies");
+                verify_ctx(&a, &y, t, &p, CTX).expect("honest verifies");
                 verified += 1;
             }
             Err(Error::SamplingExhausted) => exhausted += 1,
@@ -54,21 +58,22 @@ fn full_proof_success_rate() {
     assert_eq!(verified + exhausted, 60);
 }
 
-/// P7: salt discipline — a working salt replays identically (callers MUST
-/// rotate), distinct working salts diversify the mask commitments.
+/// P7: salt discipline — a working (salt, entropy) pair replays
+/// identically (callers MUST rotate), distinct working salts diversify
+/// the mask commitments.
 #[test]
 fn salt_discipline() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
-    let (_, s1): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0xA1);
-    let p1: Proof = prove(&a, &w, &y, t, &s1).expect("replay");
-    let p2: Proof = prove(&a, &w, &y, t, &s1).expect("replay");
+    let (_, s1): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0xA1, CTX, &ENTROPY);
+    let p1: Proof = prove_ctx_hedged(&a, &w, &y, t, &s1, CTX, &ENTROPY).expect("replay");
+    let p2: Proof = prove_ctx_hedged(&a, &w, &y, t, &s1, CTX, &ENTROPY).expect("replay");
     assert_eq!(p1.to_bytes(), p2.to_bytes(), "same salt must replay");
-    let (_, s2): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0xA2);
-    let p3: Proof = prove(&a, &w, &y, t, &s2).expect("replay");
+    let (_, s2): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0xA2, CTX, &ENTROPY);
+    let p3: Proof = prove_ctx_hedged(&a, &w, &y, t, &s2, CTX, &ENTROPY).expect("replay");
     assert_ne!(
         p1.to_bytes(),
         p3.to_bytes(),
         "distinct salts must diversify"
     );
-    verify(&a, &y, t, &p3).expect("verify");
+    verify_ctx(&a, &y, t, &p3, CTX).expect("verify");
 }

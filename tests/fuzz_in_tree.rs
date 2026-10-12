@@ -13,14 +13,18 @@
 
 mod common;
 
-use common::prove_ok;
+use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::params::{M_COLS, PROOF_BYTES};
 use sq_pq::proof::Proof;
 use sq_pq::prover::sample_witness_for;
 use sq_pq::ring::Poly;
 use sq_pq::transcript::Transcript;
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"fuzz-in-tree-ctx-v1";
+const ENTROPY: [u8; 32] = [0xF7; 32];
 
 const fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -33,7 +37,7 @@ const fn splitmix(s: &mut u64) -> u64 {
 fn setup() -> (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) {
     let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-    let (p, _): (Proof, [u8; 32]) = prove_ok(&a, &w, &y, t, 0x33);
+    let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     (a, w, y, t, p)
 }
 
@@ -72,7 +76,7 @@ fn fuzz_mutated_proofs_reject() {
             let _ = i;
         }
         let res = Proof::from_bytes(&tmp)
-            .map(|pp| verify(&a, &y, t, &pp))
+            .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r);
         if tmp == raw {
             // No-op mutation (e.g., zero-wipe fully inside the reserved-zero
@@ -103,7 +107,7 @@ fn fuzz_random_arrays_no_panic() {
         for b in &mut raw {
             *b = u8::try_from(splitmix(&mut s) % 256).expect("byte");
         }
-        let _ = Proof::from_bytes(&raw).map(|pp| verify(&a, &y, t, &pp));
+        let _ = Proof::from_bytes(&raw).map(|pp| verify_ctx(&a, &y, t, &pp, CTX));
     }
 }
 

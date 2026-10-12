@@ -10,7 +10,7 @@ import model
 
 def main():
     out = subprocess.run(
-        ["cargo", "run", "--release", "--example", "vectors_bin"],
+        ["cargo", "run", "--release", "--features", "legacy", "--example", "vectors_bin"],
         capture_output=True, text=True, check=True,
     ).stdout.strip().split("\n")
     vals = {}

@@ -24,10 +24,14 @@ use sq_pq::commit::derive_matrix;
 use sq_pq::params::{M_COLS, Q, RESP_BOUND};
 use sq_pq::prover::centered;
 use sq_pq::prover::response_ok;
-use sq_pq::prover::{prove, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::{poly_mul_nwc, Poly};
-use sq_pq::verifier::verify;
+use sq_pq::verifier::verify_ctx;
 use std::time::Instant;
+
+/// Deployment-path context + entropy (fixed: deterministic tests).
+const CTX: &[u8] = b"timing-ctx-v1";
+const ENTROPY: [u8; 32] = [0x71; 32];
 
 /// Load gate: timing suites measure microarchitecture, so they only run
 /// on explicit opt-in (quiet machine / nightly runner).
@@ -128,7 +132,7 @@ fn prove_latency_distribution() {
         let t0 = Instant::now();
         // v3 acceptance ≈ 0.25: exhaustions are rate, not latency — time
         // successes only, and require enough of them to report.
-        if prove(&a, &w, &y, t, &salt).is_ok() {
+        if prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY).is_ok() {
             dt.push(t0.elapsed().as_micros() as f64);
             timed += 1;
         }
@@ -273,7 +277,7 @@ fn dudect_verify_classes() {
         for i in 0..1000u32 {
             let mut s: [u8; 32] = [tag; 32];
             s[..4].copy_from_slice(&i.to_le_bytes());
-            if let Ok(p) = prove(&a, w, y, t, &s) {
+            if let Ok(p) = prove_ctx_hedged(&a, w, y, t, &s, CTX, &ENTROPY) {
                 return (p, *y, t);
             }
         }
@@ -282,16 +286,16 @@ fn dudect_verify_classes() {
     let (p1, y1c, t1c) = find(&w1, &y1, t1, 0xD1);
     let (p2, y2c, t2c) = find(&w2, &y2, t2, 0xD2);
     for _ in 0..20 {
-        assert!(verify(&a, &y1c, t1c, &p1).is_ok());
-        assert!(verify(&a, &y2c, t2c, &p2).is_ok());
+        assert!(verify_ctx(&a, &y1c, t1c, &p1, CTX).is_ok());
+        assert!(verify_ctx(&a, &y2c, t2c, &p2, CTX).is_ok());
     }
     let (mut sa, mut sb): (Stats, Stats) = (Stats::new(), Stats::new());
     for _ in 0..1000 {
         sa.push(time_ns(|| {
-            assert!(verify(&a, &y1c, t1c, &p1).is_ok());
+            assert!(verify_ctx(&a, &y1c, t1c, &p1, CTX).is_ok());
         }));
         sb.push(time_ns(|| {
-            assert!(verify(&a, &y2c, t2c, &p2).is_ok());
+            assert!(verify_ctx(&a, &y2c, t2c, &p2, CTX).is_ok());
         }));
     }
     let t: f64 = sa.t_vs(&sb).abs();

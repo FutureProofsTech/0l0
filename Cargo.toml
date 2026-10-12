@@ -14,6 +14,11 @@ categories = ["cryptography", "no-std"]
 [features]
 default = ["std"]
 std = []
+# Legacy (unhedged, non-ctx) provers + verifiers for the Python
+# differential and byte-pinned vectors only (WS3/D18). OFF by default:
+# production builds expose only `*_ctx_hedged` provers and `*_ctx`
+# verifiers. Enabling this feature re-exposes the SR-1-vulnerable API.
+legacy = []
 
 [profile.release]
 opt-level = 3
