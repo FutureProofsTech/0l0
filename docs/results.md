@@ -6,15 +6,18 @@
   ground truth green since P1).
 - H2 soundness: forgery / norm smuggling / grinding / bitflips rejected.
 - H3 ZK: responses statistically hide `w` (conditional uniformity +
-  variance review of all wire values).
-- H4 perf/size: `1273 B` fixed (v7 digest cutover; was `3545 B` at v4/v6, `7361 B` at v3); prover/verifier budgets from bench below.
+  variance review of all wire values; the SR-2 joint-`(z,u)` leak is
+  closed by the v8 pack-block removal — the retired OLS recovered
+  640/640 coordinates, recorded in `docs/redteam-log.md`).
+- H4 perf/size: `1265 B` fixed (v8 pack-block removal; was `1273 B` at v7, `3545 B` at v4/v6, `7361 B` at v3); prover/verifier budgets from bench below.
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 130/130 green (dev) + full release suite green (all 19 binaries incl. sweeps; v4/v6 cutover 2026-10-10 — was
-  111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11) incl. exhaustive packer sweep, 10,184-bitflip sweep,
+- `cargo test`: 131/131 green (dev) + full release suite green (all 19 binaries incl. sweeps; v4/v6 cutover 2026-10-10 — was
+  111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11; v8
+  pack-block removal 2026-10-12) incl. exhaustive packer sweep, 10,120-bitflip sweep,
   26,120-mixed-in + 21,768-mixed-out-constrained sweeps + O-RANGE tripwire —
-  lib 42 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  lib 43 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
   matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
@@ -24,9 +27,9 @@
   packer edges + 32768-word exhaustive canonicality,
   mask bounds, acceptance band,
   shift bound, joint-TV arithmetic pin, χ² conditional-uniformity exhibit,
-  biased-packing gap demo,
+  v8 wire-absence pin, SR-1 mask-recovery exhibit,
   XOF seek-mode KATs),
-  `brutal` 13 (exhaustive 10,184-bitflip sweep, 5k pairs, round-swap retired,
+  `brutal` 13 (exhaustive 10,120-bitflip sweep, 5k pairs, round-swap retired,
   cross-splice, 20k grinding game at 0 accepts, 200-salt census,
   sparsity classes, mask diversity, decode edges, framing, limits,
   seed edges, transcript framing, zero witness),
@@ -108,7 +111,7 @@
   unconditional joint union bound vacuous by construction (0.64) — hiding
   rests on conditional-exact + abort locality + computational mask leg at
   unique-SVP gap `2^11.3` (no longer marginal).
-- H4: PASS (`1273 B` v7 wire; R* verify 121 µs release; mixed-in
+- H4: PASS (`1265 B` v8 wire; R* verify 121 µs release; mixed-in
   3385 B prove ~2.7 ms / verify 512 µs, mixed-out 2841 B prove ~1.2 ms /
   verify 365 µs, frozen-vector single-salt draws — see `0l0_chain/rmixed.md`).
 

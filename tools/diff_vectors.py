@@ -72,12 +72,12 @@ def main():
             n_proofs += 1
     print(f"proof differential: {n_proofs}/{n_proofs} byte-identical")
     # Adversarial agreement: both implementations reject the same mutants.
-    # (10 fixed bitflips across regions + version flip + truncation/overlong.)
+    # (8 fixed bitflips across regions + version flip + truncation/overlong.)
     base = bytes.fromhex(vals["PROOF"][0])
     muts = 0
-    # v7 layout (1273 B): ver 0, digest 1/32, z 33/600/1232, pack 1233/1237,
-    # salt 1241/1272 (no t1 sections, no reserved tails).
-    for pos in (0, 1, 32, 33, 600, 1232, 1233, 1237, 1241, 1272):
+    # v8 layout (1265 B): ver 0, digest 1/32, z 33/600/1232, salt 1233/1264
+    # (no t1 sections, no pack block, no reserved tails).
+    for pos in (0, 1, 32, 33, 600, 1232, 1233, 1264):
         bad = bytearray(base)
         bad[pos] ^= 0x01
         assert not model.verify(A, y, t, bytes(bad)), f"mutant accepted at {pos}"

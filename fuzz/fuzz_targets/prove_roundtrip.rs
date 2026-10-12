@@ -1,14 +1,17 @@
 #![no_main]
 //! Structure-aware prover fuzzer (Phase 2.4a): builds witnesses from the
 //! input bytes (sometimes valid ternary, sometimes mutated), runs the full
-//! prove→verify pipeline, and asserts the contract: no panics; valid
-//! relation ⇒ verify accepts; invalid ⇒ prove refuses or verify rejects.
+//! prove→verify pipeline on the DEPLOYMENT path (ctx-bound + hedged), and
+//! asserts the contract: no panics; valid relation ⇒ verify accepts;
+//! invalid ⇒ prove refuses or verify rejects.
 //! Panics/hangs are the only bugs; rejections are expected outcomes.
 use libfuzzer_sys::fuzz_target;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::params::{M_COLS, N_ROWS, Q};
-use sq_pq::prover::{check_relation, prove, sample_witness_for};
+use sq_pq::prover::{check_relation, prove_ctx_hedged, sample_witness_for};
 use sq_pq::ring::Poly;
+
+const FUZZ_CTX: &[u8] = b"prove-roundtrip-fuzz-v1";
 
 fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -40,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
     let aseed: [u8; 32] = seed32(0xA1);
     let wseed: [u8; 32] = seed32(0xB2);
     let sseed: [u8; 32] = seed32(0xC3);
+    let eseed: [u8; 32] = seed32(0xE5);
     let Ok(a): Result<MatrixA, _> = derive_matrix(&aseed) else {
         return;
     };
@@ -64,7 +68,7 @@ fuzz_target!(|data: &[u8]| {
         let k: usize = (splitmix(&mut s) % 64) as usize;
         w[c][k] = (splitmix(&mut s) % u64::from(Q)) as u32;
     }
-    match prove(&a, &w, &ymut, t, &sseed) {
+    match prove_ctx_hedged(&a, &w, &ymut, t, &sseed, FUZZ_CTX, &eseed) {
         Ok(p) => {
             // Prover accepted: the relation MUST hold and verify MUST pass.
             assert!(
@@ -72,12 +76,13 @@ fuzz_target!(|data: &[u8]| {
                 "prover accepted unsatisfied relation"
             );
             assert!(
-                sq_pq::verifier::verify(&a, &ymut, t, &p).is_ok(),
+                sq_pq::verifier::verify_ctx(&a, &ymut, t, &p, FUZZ_CTX).is_ok(),
                 "honest proof must verify"
             );
         }
         Err(_) => {
-            // Rejection is always acceptable (exhaustion or refusal).
+            // Rejection is always acceptable (exhaustion, refusal, or
+            // all-zero entropy from degenerate fuzzer bytes).
         }
     }
 });

@@ -1,5 +1,32 @@
 # Changelog (`0l0`)
 
+## Unreleased — v8 pack-block removal (SR-2/D16) + hedged deployment path (WS3/D18/D19)
+
+- R* wire 1273 → 1265 B (`PROOF_VERSION` 8): the `u/v` packing block is
+  gone and the challenge absorbs no packing scalars. `u = ⟨r,r⟩` leaked
+  an exact witness equation per proof — verified live (equation exact on
+  1000/1000 real proofs; OLS recovered 640/640 coordinates from 1000
+  proofs), then removed; the retired exhibit is recorded in
+  `docs/redteam-log.md` (v8 cutover note). Mixed wire unchanged
+  (3385/2841 B, v7); mixed `u` scalars kept, filed as Stage-2 follow-up.
+- All provers hedged, legacy API gated: mask base binds witness,
+  statement digests, `t`, `ctx`, salt, and fresh caller entropy
+  (all-zero entropy fails closed — `Error::EntropyRequired`); new
+  `prove_bin_hedged`/`prove_bin_ctx_hedged` and
+  `prove_mixed_in/out_hedged` (`ctx` required); the chain proves hedged
+  with clock-mixed per-proof entropy. Salt-mask provers
+  (`prove`/`prove_ctx`/`prove_hedged`/`prove_bin`/`prove_bin_ctx`/`prove_mixed_in/out`)
+  and `verify`/`verify_bin` are behind the `legacy` feature
+  (differential path only); default builds expose only `*_ctx_hedged`
+  provers and `*_ctx` verifiers, enforced by `tools/api_gate.py` + a CI
+  legacy job. SR-1 verified live first (full witness from one legacy
+  proof in 0.01 s; the chain's mixed provers were affected too).
+- Evidence: differentials byte-identical on v8 (6/6 R*, 1/1 bin, 2/2 +
+  10/10 mixed; mutant agreement 11/11 + 8/8 + 10/10), exhaustive sweeps
+  (10,120 + 26,120 + 21,768), O-RANGE tripwire re-pinned to ctx-domain
+  proofs, new gates (`sr1` recovery exhibit, `v8_wire_has_no_pack_block`,
+  ctx-diversifies-masks, zero-entropy-fails-closed, API gate).
+
 ## Unreleased — CI red fixed: partition files open on demand (fd budget)
 
 - The partitioned stores held ~550 open file handles per ledger and

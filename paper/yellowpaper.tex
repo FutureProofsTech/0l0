@@ -78,7 +78,7 @@ Object & Bytes & Layout \\
 \texttt{z} response (packed) & $1200$ & $640 \times 15$-bit offset-binary words, LSB-first \\
 \texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ canonically zero \\
 \texttt{chal} block & $32$ & master salt (no reserved tail) \\
-proof & $1273$ & version byte ($7$) then round, pack, chal \\
+proof & $1265$ & version byte ($8$) then round, chal (no pack block, v8) \\
 \bottomrule
 \end{tabular}
 \caption{Exact v7 wire layout. Packed words are offset-binary
@@ -240,7 +240,7 @@ Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[2;32]$
 \item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots} (unchanged by
   the cutover — commitments are TAU-independent).
 \item $t = $ \texttt{97010000} (LE32 of $407$, the witness support weight).
-\item $R^*$ proof ($1273$ B, version byte \texttt{07}), begins
+\item $R^*$ proof ($1265$ B, version byte \texttt{08}), begins
   \texttt{07b71a8e\ldots} (full bytes: run the example; byte-identical in
   \texttt{tools/model.py} via \texttt{tools/diff\_vectors.py}).
 \item Mixed vectors: run \texttt{examples/vectors\_mixed} (byte-identical

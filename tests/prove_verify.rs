@@ -93,8 +93,8 @@ fn bitflip_sweep_rejects() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let (p, _): (Proof, [u8; 32]) = prove_ctx_hedged_ok(&a, &w, &y, t, 0x33, CTX, &ENTROPY);
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    // Exhaustive: every byte × all 8 bits (v7 proofs are 1273 B — the full
-    // 10,184-mutant sweep runs in seconds; no sampling needed).
+    // Exhaustive: every byte × all 8 bits (v8 proofs are 1265 B — the full
+    // 10,120-mutant sweep runs in seconds; no sampling needed).
     let mut checked: usize = 0;
     for i in 0..PROOF_BYTES {
         for b in 0..8u32 {

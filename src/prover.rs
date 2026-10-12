@@ -24,7 +24,7 @@ use crate::params::{
     BETA, B_NORM, CHAL_WEIGHT, MASK_BOUND, M_COLS, N_ROWS, PROOF_VERSION, Q, RESP_BOUND,
     SAMPLING_RETRIES, TAU,
 };
-use crate::proof::{encode_u32, round_off, Proof, CHAL_OFF, PACK_OFF};
+use crate::proof::{round_off, Proof, CHAL_OFF};
 use crate::ring::{add_mod, poly_mul_nwc_pre, twist_ntt, Poly, NCOEFFS};
 use crate::transcript::{Transcript, TAG_PROJ};
 
@@ -161,7 +161,6 @@ pub fn prove(
     let pubs: Publics = digest_publics(a, y);
     let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
-    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
         let inp: RoundInputs<'_> = RoundInputs {
             w,
@@ -170,16 +169,13 @@ pub fn prove(
             mask_base: salt,
             salt,
             round: j,
-            u_bias: 0,
             ctx: None,
             bin: false,
         };
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
+        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1_digest(&t1), &z)?;
-        uvs[2 * j] = u;
-        uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, uvs, salt);
+    finish_proof(&mut body, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -228,15 +224,9 @@ fn store_round(
     encode_z_packed(z, &mut body[zb..zb + crate::params::Z_PACKED_BYTES])
 }
 
-/// Write pack (`u0 v0 u1 v1`) + salt blocks (shared, see [`store_round`]).
-fn finish_proof(
-    body: &mut [u8; crate::params::PROOF_BYTES - 1],
-    uvs: [u32; 2 * TAU],
-    salt: &[u8; 32],
-) {
-    for (i, v) in uvs.iter().enumerate() {
-        encode_u32(*v, &mut body[PACK_OFF + i * 4..PACK_OFF + (i + 1) * 4]);
-    }
+/// Write the salt block (v8: the pack block is gone — the salt
+/// immediately follows the last round).
+fn finish_proof(body: &mut [u8; crate::params::PROOF_BYTES - 1], salt: &[u8; 32]) {
     body[CHAL_OFF..CHAL_OFF + 32].copy_from_slice(salt);
 }
 
@@ -249,7 +239,6 @@ struct RoundInputs<'a> {
     mask_base: &'a [u8; 32],
     salt: &'a [u8; 32],
     round: usize,
-    u_bias: u32,
     ctx: Option<&'a [u8]>,
     /// `R_bin` path (binary relation, no `t`): uses [`round_challenge_bin`].
     bin: bool,
@@ -258,20 +247,15 @@ struct RoundInputs<'a> {
 /// One round: mask → commit → challenge → respond (with rejection retries).
 ///
 /// `mask_base` seeds mask derivation (`salt` in the unhedged path, the
-/// `H(witness ‖ salt ‖ entropy)` digest in the hedged path); `salt` itself
+/// full-statement hedge digest in the hedged path); `salt` itself
 /// is always stored in the body and absorbed into the challenge (the
 /// verifier recomputes challenges from it). `ctx` selects the challenge
-/// domain: `None` = legacy `R*` domain (byte-identical to v0.3.0),
-/// `Some` = `R*-ctx` domain with `ctx` absorbed (Phase 1.7).
-///
-/// `u_bias` (wrapping-added to `u` before challenge derivation and storage)
-/// is 0 in production. The P8 red-team harness passes nonzero bias to prove
-/// that the packing scalar is challenge-bound but not equation-checked: the
-/// resulting proof still verifies iff the linear equations hold.
+/// domain: `None` = legacy `R*` domain, `Some` = `R*-ctx` domain with
+/// `ctx` absorbed (Phase 1.7).
 fn prove_round(
     antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
     inp: &RoundInputs<'_>,
-) -> Result<(Commitment, [Poly; M_COLS], u32, u32)> {
+) -> Result<(Commitment, [Poly; M_COLS])> {
     let mut attempt: u8 = 0;
     while attempt < SAMPLING_RETRIES {
         let mut seed_in: [u8; 34] = [0; 34];
@@ -281,18 +265,17 @@ fn prove_round(
         let seed: [u8; 32] = hash(&seed_in);
         let r: [Poly; M_COLS] = sample_mask(&seed)?;
         let t1: Commitment = commit_precomputed(antt, &r);
-        let u: u32 = inner_prod(&r, &r).wrapping_add(inp.u_bias);
         let t1d: [u8; 32] = t1_digest(&t1);
         let c_seed: [u8; 32] = if inp.bin {
-            round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1d, u, inp.ctx)?
+            round_challenge_bin(inp.pubs, inp.salt, inp.round, &t1d, inp.ctx)?
         } else {
             match inp.ctx {
-                Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1d, u, c)?,
-                None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1d, u)?,
+                Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &t1d, c)?,
+                None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &t1d)?,
             }
         };
         let c: Poly = expand_challenge(&c_seed);
-        // `cw = c⋆w`, `z = r + cw`, `v = ⟨r,cw⟩`.
+        // `cw = c⋆w`, `z = r + cw`.
         let cntt: Poly = twist_ntt(&c);
         let mut cw: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
         for (dst, src) in cw.iter_mut().zip(inp.w.iter()) {
@@ -304,67 +287,18 @@ fn prove_round(
                 dst[k] = add_mod(rp[k], cp[k]);
             }
         }
-        // NOTE (Q-closure audit): `v = ⟨r,cw⟩` is deliberately NOT computed
-        // or stored (pack `v` slots are zero). Its variance encodes `‖cw‖₂`
-        // (e.g. `w = 0` forces `v ≡ 0`), a catastrophic witness distinguisher
-        // through the only non-response wire value. Responses `z` and the
-        // mask commitment `(t1, u)` are exactly witness-independent (see
-        // Theorem 3); `v` was the sole leak. Aggregation follow-ups must
-        // use blinded packing scalars with fresh analysis.
-        let v: u32 = 0;
+        // NOTE (v8/SR-2): no packing scalars are computed or stored. `u =
+        // ⟨r,r⟩` leaked an exact witness equation per proof (OLS recovered
+        // 640/640 coordinates from 1000 proofs) and `v = ⟨r,cw⟩` was
+        // already removed (Q-closure: its variance encodes `‖cw‖₂`).
+        // Aggregation follow-ups must use blinded packing scalars with
+        // fresh analysis.
         if response_ok(&z) {
-            return Ok((t1, z, u, v));
+            return Ok((t1, z));
         }
         attempt += 1;
     }
     Err(Error::SamplingExhausted)
-}
-
-/// P8 red-team harness (legacy-domain, test-only): identical to the legacy
-/// [`prove`] path but adds `bias` to every round's packing scalar before
-/// challenge derivation and storage.
-///
-/// Retired by the v8 `u`-removal (Phase B/D16); until then available under
-/// `legacy` for the P8 gap test.
-#[cfg(all(test, feature = "legacy"))]
-pub(crate) fn prove_with_u_bias(
-    a: &MatrixA,
-    w: &[Poly; M_COLS],
-    y: &Commitment,
-    t: u32,
-    salt: &[u8; 32],
-    bias: u32,
-) -> Result<Proof> {
-    use crate::params::PROOF_BYTES;
-    if !check_relation(a, w, y, t) {
-        return Err(Error::UnsatisfiedRelation);
-    }
-    let pubs: Publics = digest_publics(a, y);
-    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
-    let mut body: [u8; PROOF_BYTES - 1] = [0; PROOF_BYTES - 1];
-    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
-    for j in 0..TAU {
-        let inp: RoundInputs<'_> = RoundInputs {
-            w,
-            pubs: &pubs,
-            t,
-            mask_base: salt,
-            salt,
-            round: j,
-            u_bias: bias,
-            ctx: None,
-            bin: false,
-        };
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1_digest(&t1), &z)?;
-        uvs[2 * j] = u;
-        uvs[2 * j + 1] = v;
-    }
-    finish_proof(&mut body, uvs, salt);
-    Ok(Proof {
-        version: PROOF_VERSION,
-        body,
-    })
 }
 
 /// Sample `N` mask polys uniform in `[-bound, bound]` (centered mod `Q`).
@@ -555,9 +489,10 @@ pub(crate) fn digest_publics(a: &MatrixA, y: &Commitment) -> Publics {
 
 /// Round challenge: transcript over all public inputs + round commitments.
 ///
-/// Binds `(params, A, y, t, salt, round, t1, u)` — `A`/`y` via the hoisted
+/// Binds `(params, A, y, t, salt, round, t1)` — `A`/`y` via the hoisted
 /// [`Publics`]; the response `z` is bound through the linear equation it
-/// must satisfy (P6). All absorbs are within transcript bounds.
+/// must satisfy (P6). v8: no packing scalar is absorbed (SR-2/D16).
+/// All absorbs are within transcript bounds.
 ///
 /// # Errors
 /// * [`Error::TranscriptError`] (unreachable: fixed sizes).
@@ -567,7 +502,6 @@ pub(crate) fn round_challenge(
     salt: &[u8; 32],
     round: usize,
     t1d: &[u8; 32],
-    u: u32,
 ) -> Result<[u8; 32]> {
     let mut tr: Transcript = Transcript::new(b"sq-pq/v0.3/R*");
     // Bind the frozen parameters + proof version first: a proof verified
@@ -587,7 +521,6 @@ pub(crate) fn round_challenge(
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
     tr.absorb(b"t1", t1d)?;
-    tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
 
@@ -611,7 +544,6 @@ pub(crate) fn round_challenge_ctx(
     salt: &[u8; 32],
     round: usize,
     t1d: &[u8; 32],
-    u: u32,
     ctx: &[u8],
 ) -> Result<[u8; 32]> {
     let mut tr: Transcript = Transcript::new(b"sq-pq/v0.3/R*-ctx");
@@ -631,7 +563,6 @@ pub(crate) fn round_challenge_ctx(
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
     tr.absorb(b"t1", t1d)?;
-    tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
 
@@ -640,8 +571,9 @@ pub(crate) fn round_challenge_ctx(
 /// Own domains (`sq-pq/v0.3/R*-bin`, `.../R*-bin-ctx` with `ctx` absorbed):
 /// `R_bin` proofs never verify under any `R*` entry point or vice versa.
 /// Absorbs the params block, `A`, `y`, optional `ctx`, `salt`, `round`,
-/// `t1`, `u`, plus the relation label `R-bin` (defense in depth alongside
+/// `t1`, plus the relation label `R-bin` (defense in depth alongside
 /// the domain). There is no `t`: the binary equation has no free scalar.
+/// v8: no packing scalar is absorbed (SR-2/D16).
 ///
 /// # Errors
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
@@ -650,7 +582,6 @@ pub(crate) fn round_challenge_bin(
     salt: &[u8; 32],
     round: usize,
     t1d: &[u8; 32],
-    u: u32,
     ctx: Option<&[u8]>,
 ) -> Result<[u8; 32]> {
     let mut tr: Transcript = Transcript::new(match ctx {
@@ -675,7 +606,6 @@ pub(crate) fn round_challenge_bin(
     tr.absorb(b"salt", salt)?;
     tr.absorb(b"round", &[round as u8])?;
     tr.absorb(b"t1", t1d)?;
-    tr.absorb(b"u", &u.to_le_bytes())?;
     tr.challenge32(TAG_PROJ)
 }
 const _: () = assert!(b"0l0-hedge-R*".len() == 12, "R* hedge tag width");
@@ -685,8 +615,8 @@ const _: () = assert!(b"0l0-hedge-Rbin".len() == 14, "Rbin hedge tag width");
 /// equal `(w, salt)` under different `ctx` (or different statements)
 /// yields different masks, closing the SR-1b cross-context subtraction.
 /// The digest is prover-local (masks never leave the prover except through
-/// `t1`/`u`/`z`), so hedging changes no wire byte and needs no verifier
-/// change — hedged proofs verify under the matching verifier.
+/// the `t1` digest and `z`), so hedging changes no wire byte and needs no
+/// verifier change — hedged proofs verify under the matching verifier.
 /// `entropy` MUST be 32 fresh caller bytes per proof; all-zero entropy
 /// fails closed with [`Error::EntropyRequired`] — the library never
 /// silently degrades to deterministic hedging (D19: zero-dep +
@@ -790,7 +720,6 @@ fn prove_path(
         None => *salt,
     };
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
-    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
         let inp: RoundInputs<'_> = RoundInputs {
             w,
@@ -799,16 +728,13 @@ fn prove_path(
             mask_base: &mask_base,
             salt,
             round: j,
-            u_bias: 0,
             ctx,
             bin: false,
         };
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
+        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1_digest(&t1), &z)?;
-        uvs[2 * j] = u;
-        uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, uvs, salt);
+    finish_proof(&mut body, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -920,7 +846,6 @@ fn prove_bin_path(
         None => *salt,
     };
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
-    let mut uvs: [u32; 2 * TAU] = [0; 2 * TAU];
     for j in 0..TAU {
         let inp: RoundInputs<'_> = RoundInputs {
             w: b,
@@ -929,16 +854,13 @@ fn prove_bin_path(
             mask_base: &mask_base,
             salt,
             round: j,
-            u_bias: 0,
             ctx,
             bin: true,
         };
-        let (t1, z, u, v): (Commitment, [Poly; M_COLS], u32, u32) = prove_round(&antt, &inp)?;
+        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
         store_round(&mut body, j, &t1_digest(&t1), &z)?;
-        uvs[2 * j] = u;
-        uvs[2 * j + 1] = v;
     }
-    finish_proof(&mut body, uvs, salt);
+    finish_proof(&mut body, salt);
     Ok(Proof {
         version: PROOF_VERSION,
         body,
@@ -1094,9 +1016,6 @@ mod tests {
     };
     use crate::params::{MASK_BOUND, Q};
     use crate::ring::{poly_mul_nwc, Poly, NCOEFFS};
-
-    /// Witness width (coefficients) for the SR-2 least-squares exhibit.
-    const SR2_DIM: usize = crate::params::M_COLS * crate::ring::NCOEFFS;
 
     // 23 KB test-only zero matrix: see `commit::derive_matrix` rationale.
     #[allow(clippy::large_stack_arrays)]
@@ -1406,7 +1325,7 @@ mod tests {
         use crate::commit::{commit, derive_matrix, Commitment, MatrixA};
         use crate::hash::hash;
         use crate::params::{M_COLS, T1_DIGEST_BYTES, Z_PACKED_BYTES};
-        use crate::proof::{decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF};
+        use crate::proof::{decode_z_packed, round_off, Proof, CHAL_OFF};
 
         let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
@@ -1428,11 +1347,10 @@ mod tests {
         let zb: usize = base + T1_DIGEST_BYTES;
         let z: [Poly; M_COLS] =
             decode_z_packed(&p.body[zb..zb + Z_PACKED_BYTES]).expect("decode z");
-        let u: u32 = decode_u32(&p.body[PACK_OFF..PACK_OFF + 4]).expect("decode u");
         let mut salt_pub: [u8; 32] = [0; 32];
         salt_pub.copy_from_slice(&p.body[CHAL_OFF..CHAL_OFF + 32]);
         let c: Poly =
-            expand_challenge(&round_challenge(&pubs, t, &salt_pub, 0, &t1d, u).expect("challenge"));
+            expand_challenge(&round_challenge(&pubs, t, &salt_pub, 0, &t1d).expect("challenge"));
         // All 8 public-salt mask candidates; exactly one commits to `t1d`.
         let mut hits: u32 = 0;
         let mut recovered: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
@@ -1486,191 +1404,53 @@ mod tests {
         assert_eq!(hmasks, 0, "hedged masks are not salt-derived");
     }
 
-    /// One SR-2 observation from a real deployment-path proof: decode
-    /// `(u, z)`, pin the `‖z‖² − u = 2⟨z,c⋆w⟩ − ‖c⋆w‖²` equation against
-    /// ground truth, and return the adjoint row `ṽ` (+1 intercept) with
-    /// regression target `D/2`. Returns `None` when the prover rejects
-    /// (fresh-salt retry).
-    fn sr2_observe(
-        a: &crate::commit::MatrixA,
-        w: &[Poly; crate::params::M_COLS],
-        y: &crate::commit::Commitment,
-        t: u32,
-        salt: &[u8; 32],
-        ctx: &[u8],
-        entropy: &[u8; 32],
-    ) -> Option<([f64; SR2_DIM + 1], f64)> {
-        use super::{digest_publics, prove_ctx_hedged, round_challenge_ctx};
-        use crate::params::{M_COLS, T1_DIGEST_BYTES, Z_PACKED_BYTES};
-        use crate::proof::{decode_u32, decode_z_packed, round_off, CHAL_OFF, PACK_OFF};
-
-        let pubs = digest_publics(a, y);
-        let Ok(p) = prove_ctx_hedged(a, w, y, t, salt, ctx, entropy) else {
-            return None;
-        };
-        let base: usize = round_off(0);
-        let mut t1d: [u8; 32] = [0; 32];
-        t1d.copy_from_slice(&p.body[base..base + T1_DIGEST_BYTES]);
-        let zb: usize = base + T1_DIGEST_BYTES;
-        let z: [Poly; M_COLS] =
-            decode_z_packed(&p.body[zb..zb + Z_PACKED_BYTES]).expect("decode z");
-        let u: u32 = decode_u32(&p.body[PACK_OFF..PACK_OFF + 4]).expect("decode u");
-        let mut salt_pub: [u8; 32] = [0; 32];
-        salt_pub.copy_from_slice(&p.body[CHAL_OFF..CHAL_OFF + 32]);
-        let c: Poly = expand_challenge(
-            &round_challenge_ctx(&pubs, t, &salt_pub, 0, &t1d, u, ctx).expect("c"),
-        );
-        // `‖z‖²` over the integers (fits `u64`: `640·12972² < 2^37`).
-        let q64: u64 = u64::from(Q);
-        let mut znorm: u64 = 0;
-        for poly in &z {
-            for cf in poly {
-                let v: i64 = centered(*cf);
-                znorm += (v * v) as u64;
-            }
-        }
-        let dmod: u64 = (znorm % q64 + q64 - u64::from(u)) % q64;
-        let d: i64 = if dmod > q64 / 2 {
-            dmod as i64 - q64 as i64
-        } else {
-            dmod as i64
-        };
-        // Ground truth from the real witness.
-        let mut dot: i64 = 0;
-        let mut cwn: i64 = 0;
-        for (zp, wp) in z.iter().zip(w.iter()) {
-            let cw: Poly = poly_mul_nwc(&c, wp);
-            for (zc, cc) in zp.iter().zip(cw.iter()) {
-                let zv: i64 = centered(*zc);
-                let cv: i64 = centered(*cc);
-                dot += zv * cv;
-                cwn += cv * cv;
-            }
-        }
-        assert_eq!(d, 2 * dot - cwn, "SR-2 equation on real proof bytes");
-        // Adjoint row `ṽ[j] = Σ_k M[k][j]·z_k` (+1 intercept).
-        let mut row: [f64; SR2_DIM + 1] = [0.0; SR2_DIM + 1];
-        for j in 0..SR2_DIM {
-            let (pj, ps): (usize, usize) = (j / NCOEFFS, j % NCOEFFS);
-            let mut acc: i64 = 0;
-            for k in 0..NCOEFFS {
-                let s: i64 = if ps <= k {
-                    centered(c[k - ps])
-                } else {
-                    -centered(c[NCOEFFS + k - ps])
-                };
-                acc += s * centered(z[pj][k]);
-            }
-            row[j] = acc as f64;
-        }
-        row[SR2_DIM] = 1.0;
-        Some((row, d as f64 / 2.0))
-    }
-
-    /// Gauss–Jordan solve of `xtx·beta = xty` (partial pivot, `n × n`).
-    fn solve_least_squares(xtx: &[f64], xty: &[f64], n: usize) -> Vec<f64> {
-        let mut aug: Vec<f64> = vec![0.0; n * (n + 1)];
-        for i in 0..n {
-            for j in 0..n {
-                aug[i * (n + 1) + j] = xtx[i * n + j];
-            }
-            aug[i * (n + 1) + n] = xty[i];
-        }
-        for col in 0..n {
-            let mut piv: usize = col;
-            let mut best: f64 = aug[col * (n + 1) + col].abs();
-            for r in (col + 1)..n {
-                let v: f64 = aug[r * (n + 1) + col].abs();
-                if v > best {
-                    best = v;
-                    piv = r;
-                }
-            }
-            assert!(best > 0.0, "singular normal equations?");
-            if piv != col {
-                for j in 0..=n {
-                    aug.swap(col * (n + 1) + j, piv * (n + 1) + j);
-                }
-            }
-            let inv: f64 = 1.0 / aug[col * (n + 1) + col];
-            for j in col..=n {
-                aug[col * (n + 1) + j] *= inv;
-            }
-            for r in 0..n {
-                if r != col && aug[r * (n + 1) + col] != 0.0 {
-                    let f: f64 = aug[r * (n + 1) + col];
-                    for j in col..=n {
-                        aug[r * (n + 1) + j] =
-                            (-f).mul_add(aug[col * (n + 1) + j], aug[r * (n + 1) + j]);
-                    }
-                }
-            }
-        }
-        let mut beta: Vec<f64> = vec![0.0; n];
-        for (b, i) in beta.iter_mut().zip(0..n) {
-            *b = aug[i * (n + 1) + n];
-        }
-        beta
-    }
-
-    /// SR-2 exhibit (WS1.5/WS6 — KEEP until `u` leaves the wire): the
-    /// published packing scalar satisfies an exact integer equation per
-    /// proof, `‖z‖² − u = 2⟨z,c⋆w⟩ − ‖c⋆w‖²`, on REAL proof bytes (the
-    /// wire `u` is mod `Q`; the centered lift is exact because the true
-    /// `|D| < Q/2`, pinned per proof below).
-    ///
-    /// With one reused witness, ordinary least squares on the stacked
-    /// adjoint rows `c̃⋆z` (+ intercept, absorbing the `‖cw‖²/2` mean)
-    /// recovers the witness — the joint `(z, u)` distribution is
-    /// witness-dependent even though each marginal is not.
+    /// v8 wire-absence pin (D16 — replaces the retired SR-2 OLS exhibit):
+    /// no packing scalars exist anywhere on the wire. The salt immediately
+    /// follows the last round (`CHAL_OFF == PACK_OFF`), the version is 8,
+    /// and the total is 1265 B. If a packing scalar is ever reintroduced,
+    /// the SR-2 joint-distribution analysis must be redone first (the
+    /// retired exhibit recovered 640/640 coordinates from 1000 proofs;
+    /// recorded in `docs/redteam-log.md`, code preserved in git history).
     #[test]
-    fn sr2_packing_scalar_equation_and_ols() {
+    fn v8_wire_has_no_pack_block() {
+        use super::prove_ctx_hedged;
         use crate::commit::{derive_matrix, Commitment, MatrixA};
-        use crate::params::M_COLS;
+        use crate::params::{M_COLS, PROOF_BYTES, PROOF_VERSION, QUAD_OPEN_BYTES};
+        use crate::proof::{Proof, CHAL_OFF, PACK_OFF};
+        use crate::verifier::verify_ctx;
 
-        const NPROOFS: u32 = 1000;
-        const CTX: &[u8] = b"sr2-ctx";
-        const ENTROPY: [u8; 32] = [0xE5; 32];
+        const CTX: &[u8] = b"v8-wire-pin";
+        const ENTROPY: [u8; 32] = [0xE8; 32];
+        assert_eq!(PROOF_VERSION, 8, "v8 wire");
+        assert_eq!(QUAD_OPEN_BYTES, 0, "no pack block");
+        assert_eq!(PROOF_BYTES, 1265, "v8 size");
+        assert_eq!(PACK_OFF, CHAL_OFF, "salt follows last round");
+        // A real proof exhibits the layout: version + rounds + salt only.
         let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-        // Normal equations for `D/2 ≈ ⟨ṽ,w⟩ + b`.
-        let n1: usize = SR2_DIM + 1;
-        let mut xtx: Vec<f64> = vec![0.0; n1 * n1];
-        let mut xty: Vec<f64> = vec![0.0; n1];
-        let mut done: u32 = 0;
-        let mut si: u32 = 0;
-        while done < NPROOFS {
-            assert!(si < 100_000, "prove failing too often?");
-            let mut salt: [u8; 32] = [0x59; 32];
-            salt[..4].copy_from_slice(&si.to_le_bytes());
-            si += 1;
-            // The equation pin runs inside every observation.
-            let Some((row, target)) = sr2_observe(&a, &w, &y, t, &salt, CTX, &ENTROPY) else {
-                continue;
-            };
-            for i in 0..n1 {
-                xty[i] = row[i].mul_add(target, xty[i]);
-                for j in 0..n1 {
-                    xtx[i * n1 + j] = row[i].mul_add(row[j], xtx[i * n1 + j]);
-                }
-            }
-            done += 1;
-        }
-        let beta: Vec<f64> = solve_least_squares(&xtx, &xty, n1);
-        let mut got: u32 = 0;
-        for j in 0..SR2_DIM {
-            let est: i64 = beta[j].round() as i64;
-            let truth: i64 = centered(w[j / NCOEFFS][j % NCOEFFS]);
-            if est.clamp(-1, 1) == truth {
-                got += 1;
+        let mut made: Option<(Proof, [u8; 32])> = None;
+        for i in 0..50u32 {
+            let mut salt: [u8; 32] = [0x81; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(p) = prove_ctx_hedged(&a, &w, &y, t, &salt, CTX, &ENTROPY) {
+                made = Some((p, salt));
+                break;
             }
         }
-        eprintln!("SR-2 OLS: {got}/{SR2_DIM} coordinates from {NPROOFS} real proofs");
-        assert!(
-            f64::from(got) / SR2_DIM as f64 >= 0.55,
-            "SR-2: joint (z,u) must carry witness signal"
-        );
+        let (p, salt): (Proof, [u8; 32]) = made.expect("a working salt in 50 tries");
+        let raw: [u8; PROOF_BYTES] = p.to_bytes();
+        assert_eq!(raw[0], PROOF_VERSION, "version byte");
+        let mut body_salt: [u8; 32] = [0; 32];
+        body_salt.copy_from_slice(&raw[1 + CHAL_OFF..1 + CHAL_OFF + 32]);
+        assert_eq!(body_salt, salt, "salt immediately follows last round");
+        verify_ctx(&a, &y, t, &p, CTX).expect("v8 proof verifies");
     }
+
+    // SR-2 OLS apparatus retired in v8 (the wire-absence pin above
+    // replaces it): with no `u` on the wire the joint-distribution attack
+    // is inapplicable. The exhibit measured 640/640 coordinates recovered
+    // from 1000 real proofs (recorded in `docs/redteam-log.md`); the code
+    // is preserved in git history.
 }
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ B/C/D can overlap once A lands.
 
 - **Proof engine** (`sq-pq`): `R*`/`R_bin`/`R_mixed` sharing one
   Lyubashevsky core over `R_q = Z_q[X]/(X^64+1)`; v7 digest cutover
-  (1273/3385/2841 B proofs, recompute-`t1` binding analysis in
+  (1265/3385/2841 B proofs, recompute-`t1` binding analysis in
   `0l0_chain/v7-digests.md`); 130/130 tests green dev+release;
   byte-identical Python second implementation (`tools/model.py`);
   Kani 11/11 harnesses (`docs/formal-bounds.md`); re-mutation rounds

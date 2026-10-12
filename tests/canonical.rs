@@ -19,9 +19,7 @@ use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION};
-use sq_pq::proof::{
-    decode_poly, decode_u32, decode_z_packed, Proof, CHAL_OFF, PACK_OFF, ROUND_BYTES,
-};
+use sq_pq::proof::{decode_poly, decode_u32, decode_z_packed, Proof, CHAL_OFF, ROUND_BYTES};
 use sq_pq::prover::sample_witness_for;
 use sq_pq::ring::Poly;
 use sq_pq::verifier::verify_ctx;
@@ -106,24 +104,31 @@ fn version_byte_sweep() {
     assert!(Proof::from_bytes(&ok).is_ok());
 }
 
-/// Rules C5–C7: reserved regions are GONE (trimmed cutover — the wire is
-/// exact, so there is nothing to flip). The sole remaining canonical-zero
-/// rule is the pack `v` slot: flipping it must fail as `MalformedEncoding`
-/// (kind pinned — must never reach equation checking, and must never
-/// accept). Length framing (B10) covers the old tail positions.
+/// Rules C5–C7 (v8): the pack block is GONE (SR-2/D16) — the salt
+/// immediately follows the last round (`CHAL_OFF == PACK_OFF`). Flipping
+/// a salt byte must fail as `VerificationFailed` (wrong challenge),
+/// never as `MalformedEncoding`: the salt is bound, not canonicalized.
+/// (The old pack-`v`-slot zero rule and per-slot `< Q` range rule have no
+/// subject anymore — their absence is pinned by
+/// `prover::tests::v8_wire_has_no_pack_block`.)
 #[test]
-fn reserved_regions_kinds() {
+fn salt_follows_z_bound_not_canonicalized() {
     let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
+    assert_eq!(
+        CHAL_OFF,
+        sq_pq::proof::PACK_OFF,
+        "v8: salt immediately follows last round"
+    );
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    let pos: usize = 1 + PACK_OFF + 4;
+    let pos: usize = 1 + CHAL_OFF;
     let mut tmp: [u8; PROOF_BYTES] = raw;
     tmp[pos] ^= 0xFF;
     assert_eq!(
         Proof::from_bytes(&tmp)
             .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
-        Err(Error::MalformedEncoding),
-        "v-slot flip at {pos} must be MalformedEncoding"
+        Err(Error::VerificationFailed),
+        "salt flip at {pos} must fail challenges, not parsing"
     );
 }
 
@@ -165,25 +170,12 @@ fn round_block_boundary() {
     );
 }
 
-/// Rule C11 (all slots): EVERY pack scalar position enforces `< Q`, not
-/// just slot 0 (mutation testing found slots 1–3 unchecked by the suite:
-/// `2/TAU` loop-bound mutant survived — this test kills it).
-#[test]
-fn pack_scalars_all_slots_range_checked() {
-    let (a, _, y, t, p): (MatrixA, [Poly; M_COLS], Commitment, u32, Proof) = setup();
-    let raw: [u8; PROOF_BYTES] = p.to_bytes();
-    for slot in 0..2 * sq_pq::params::TAU {
-        let mut tmp: [u8; PROOF_BYTES] = raw;
-        tmp[1 + PACK_OFF + slot * 4..1 + PACK_OFF + (slot + 1) * 4].copy_from_slice(&[0xFF; 4]);
-        assert_eq!(
-            Proof::from_bytes(&tmp)
-                .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
-                .and_then(|r| r),
-            Err(Error::MalformedEncoding),
-            "pack slot {slot} must enforce < Q"
-        );
-    }
-}
+// Rule C11 (v8): retired with the pack block (SR-2/D16) — there are no
+// pack scalar positions left to range-check. The slot loop, the `< Q`
+// enforcement, and the `2*TAU` framing mutant class died with the block;
+// the layout absence is pinned by
+// `prover::tests::v8_wire_has_no_pack_block` and the salt-kind rule
+// above (`salt_follows_z_bound_not_canonicalized`).
 
 /// Rule C17: framing reads EXACTLY `2·TAU` pack slots — salt bytes are
 /// never consumed as scalars.

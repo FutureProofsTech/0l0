@@ -1,5 +1,12 @@
 # `0l0` Whitepaper (v0.3, Phase 1.2): Fixed-Relation Lattice NIZK
 
+> Currency note (2026-10-12): the parameter table and §2 sketch below
+> predate the v7 digest cutover (proofs send `H(t1)`, not `t1`) and the
+> v8 pack-block removal (`u`/`v` gone, 1265 B wire). The §2 sketch is
+> updated to v8; the §1 table keeps v3 values as history. Authority for
+> current params/wire: `src/params.rs`, `src/proof.rs`,
+> `paper/whitepaper.tex`.
+
 ## 1. Notation and parameters
 
 `R_q = Z_q[X]/(X^D + 1)`, `D = 64`, `q = 1073750017 = 2^30 + 2^13 + 1`
@@ -24,16 +31,21 @@ Relation `R*`: public `(A, y, t)`, witness `w` with (i) `A·w = y`,
 
 ```
 Prover (knows w):                          Verifier (knows A,y,t,π):
-r ← [-S,S]^640 (XOF salt)
-t1 = A·r, u = ⟨r,r⟩
- ── (t1, u) ──►                        c = H(params,A,y,t,salt,j,t1,u)
+m ← H(tag‖w‖A,y-digests‖t‖ctx‖salt‖entropy) [legacy: m = salt]
+r ← [-S,S]^640 (XOF mask base m)
+t1 = A·r, d = H(t1)
+ ── (d, z, s) ──►                      c = H(params,A,y,t,salt,j,d)
 c ← expand (sparse ternary, wt 26)      c ← expand (recompute)
-z = r + c⋆w, v = ⟨r,c⋆w⟩
+z = r + c⋆w
 accept iff ‖z‖∞ ≤ S' else retry
-── (t1, z, u) ──►                     check A·z = t1 + c⋆y ........ (L)
+── (d, z, s) ──►                     check H(A·z − c⋆y) = d ...... (L')
                                          check ‖z‖∞ ≤ S' ............ (B)
                                          check canonicality .......... (C)
 ```
+(v8 wire: `version‖d‖z‖s`, 1265 B — no packing block, no `t1`
+sections; history: v7 replaced `t1` sections with digests, v8 removed
+the `u/v` packing scalars. The authoritative wire description is
+`src/proof.rs` + `paper/whitepaper.tex`.)
 
 Challenge space per round: `C(64,26)·2^26 = 2^85.06`; two rounds give
 forking error `≈ 2^-170.1`.
@@ -84,15 +96,17 @@ scope (O2). ∎
 precisely the `(2B+1)` values mapping bijectively onto `[-B, B]`, so the
 conditional output distribution is uniform with total-variation distance
 ZERO (exhibited: `accepted_response_uniform_chi2`). Mask commitments
-`(t1, u)` and salts are functions of uniform randomness only. The former
-packing scalar `v = ⟨r,c⋆w⟩` was REMOVED from the wire after analysis
-showed its variance encodes `‖cw‖₂` (`w = 0` forces `v ≡ 0`) — the sole
-statistical leak; pack `v` slots are zero.*
+`(d, z)` and salts are functions of hedged uniform randomness only. The
+former packing scalars `v = ⟨r,c⋆w⟩` and `u = ⟨r,r⟩` were REMOVED from
+the wire after analysis showed their variance/joint distribution encodes
+witness information (`w = 0` forces `v ≡ 0`; SR-2 OLS recovered 640/640
+coordinates from `u` + `z` — v8 cutover, D16); no pack slots exist.*
 
-*Computational hiding (mask recovery from `t1`) sits in the unique-SVP
+*Computational hiding (mask recovery from the `t1` digest) sits in the unique-SVP
 regime at gap `2^11.3` over GH (`docs/lattice-margin.md`) — no longer
-marginal. Determinism: proofs replay per salt (caller rotates; hedged
-entry points available). The unconditional joint union bound
+marginal. Determinism: hedged proofs replay per (salt, entropy) pair
+(callers rotate both; the salt-mask legacy path is feature-gated for the
+differential). The unconditional joint union bound
 (`640·26/26001 ≈ 0.64`, `tools/renyi.py`) is vacuous as a TV claim and is
 NOT used; hiding rests on conditional-exactness plus abort locality
 (rejection events never leave the prover) plus the mask leg above. ∎

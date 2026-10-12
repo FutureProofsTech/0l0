@@ -95,6 +95,10 @@ def cost_q(beta):
 
 
 def proof_bytes(D, N, M, RESP, TAU=2):
+    # NOTE (v8): the wire formula below predates the v7 digest cutover
+    # (full `t1` sections) and the v8 pack-block removal — it is kept for
+    # RELATIVE comparisons inside the search only, not as a wire claim.
+    # Authority for current sizes: `src/params.rs` (R* 1265 B v8).
     b = (2 * RESP + 1).bit_length()
     if (M * D * b) % 8 != 0:
         return None

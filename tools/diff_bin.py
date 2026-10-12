@@ -26,9 +26,9 @@ def main():
     print("bin differential: 1/1 byte-identical")
     base = bytes.fromhex(vals["PROOFB"][0])
     muts = 0
-    # v7 layout (1273 B, same wire as R*): ver 0, digest 1/32, z 33/600/1232,
-    # pack 1233/1237, salt 1241/1272.
-    for pos in (0, 1, 32, 33, 600, 1232, 1237, 1272):
+    # v8 layout (1265 B, same wire as R*): ver 0, digest 1/32, z 33/600/1232,
+    # salt 1233/1264.
+    for pos in (0, 1, 32, 33, 600, 1232, 1233, 1264):
         bad = bytearray(base)
         bad[pos] ^= 0x01
         assert not model.verify_bin(A, y, bytes(bad)), f"mutant accepted at {pos}"

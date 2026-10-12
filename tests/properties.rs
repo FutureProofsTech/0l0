@@ -21,7 +21,7 @@ use common::prove_ctx_hedged_ok;
 use sq_pq::commit::{derive_matrix, Commitment, MatrixA};
 use sq_pq::error::Error;
 use sq_pq::params::{M_COLS, PROOF_BYTES, PROOF_VERSION, Q};
-use sq_pq::proof::{Proof, CHAL_OFF, PACK_OFF};
+use sq_pq::proof::{Proof, CHAL_OFF};
 use sq_pq::prover::{check_relation, check_relation_bin, sample_binary_for, sample_witness_for};
 use sq_pq::ring::Poly;
 use sq_pq::verifier::{verify_bin_ctx, verify_ctx};
@@ -98,14 +98,14 @@ fn prop_mutation_rejects() {
     let raw: [u8; PROOF_BYTES] = p.to_bytes();
     for i in 0..200 {
         let mut tmp: [u8; PROOF_BYTES] = raw;
-        // Mutate exactly one of: version, digest byte, z byte, pack word, salt.
-        // Offsets symbolic (v7 wire: 32 B digest, no t1 section, no tails).
-        let region: u64 = splitmix(&mut s) % 5;
+        // Mutate exactly one of: version, digest byte, z byte, salt byte.
+        // Offsets symbolic (v8 wire: 32 B digest, no t1 section, no pack
+        // block, no tails — the salt immediately follows `z`).
+        let region: u64 = splitmix(&mut s) % 4;
         let pos: usize = match region {
             0 => 0,
             1 => 1 + (splitmix(&mut s) % 32) as usize,
             2 => 1 + 32 + (splitmix(&mut s) % 1200) as usize,
-            3 => 1 + PACK_OFF + (splitmix(&mut s) % 8) as usize,
             _ => 1 + CHAL_OFF + (splitmix(&mut s) % 32) as usize,
         };
         tmp[pos] ^= 1 << (splitmix(&mut s) % 8);

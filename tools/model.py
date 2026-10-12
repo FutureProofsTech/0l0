@@ -26,11 +26,11 @@ RETRIES = 8
 COMMIT_N, Z_N = 2304, 1200
 DIGEST_N = 32
 ROUND_N = DIGEST_N + Z_N
-PACK_BASE = TAU * ROUND_N
-CHAL_BASE = PACK_BASE + 8
-PROOF_BYTES = 1 + TAU * (DIGEST_N + Z_N) + 8 + 32
-assert PROOF_BYTES == 1273, PROOF_BYTES
-PROOF_VERSION = 7
+# v8: no pack block (SR-2/D16) — the salt immediately follows the rounds.
+CHAL_BASE = TAU * ROUND_N
+PROOF_BYTES = 1 + TAU * (DIGEST_N + Z_N) + 32
+assert PROOF_BYTES == 1265, PROOF_BYTES
+PROOF_VERSION = 8
 PACK_BITS, PACK_OFF_V = 15, 16384
 Z_MIN, Z_MAX = PACK_OFF_V - RESP, PACK_OFF_V + RESP
 
@@ -336,7 +336,7 @@ def check_relation_bin(A, b, y) -> bool:
     return sum(centered(c) ** 2 for p in b for c in p) <= B_NORM * B_NORM
 
 
-def bin_challenge(A, y, salt: bytes, j: int, t1d: bytes, u, ctx=None) -> bytes:
+def bin_challenge(A, y, salt: bytes, j: int, t1d: bytes, ctx=None) -> bytes:
     tr = T(b"sq-pq/v0.3/R*-bin-ctx" if ctx is not None else b"sq-pq/v0.3/R*-bin")
     pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
         + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
@@ -350,7 +350,6 @@ def bin_challenge(A, y, salt: bytes, j: int, t1d: bytes, u, ctx=None) -> bytes:
     tr.absorb(b"salt", salt)
     tr.absorb(b"round", bytes([j]))
     tr.absorb(b"t1", t1d)
-    tr.absorb(b"u", struct.pack("<I", u))
     return tr.chal(0x50)
 
 
@@ -358,18 +357,15 @@ def prove_bin(A, b, y, salt: bytes, ctx=None) -> bytes:
     assert len(salt) == 32
     assert check_relation_bin(A, b, y)
     body = bytearray(PROOF_BYTES - 1)
-    uvs = []
     for j in range(TAU):
         for attempt in range(RETRIES):
             seed = blake3(salt + bytes([j, attempt]))
             r = sample_mask(seed)
             t1 = matvec(A, r)
-            u = inner(r, r)
             t1d = blake3(flat_polys(t1))
-            c = expand_chal(bin_challenge(A, y, salt, j, t1d, u, ctx))
+            c = expand_chal(bin_challenge(A, y, salt, j, t1d, ctx))
             cw = [pmul_nwc(c, p) for p in b]
             z = [padd(rp, cp) for rp, cp in zip(r, cw)]
-            v = 0
             if all(abs(centered(x)) <= RESP for p in z for x in p):
                 break
         else:
@@ -377,9 +373,6 @@ def prove_bin(A, b, y, salt: bytes, ctx=None) -> bytes:
         off = j * ROUND_N
         body[off:off + DIGEST_N] = t1d
         body[off + DIGEST_N:off + ROUND_N] = pack_z(z)
-        uvs += [u, v]
-    for i, v in enumerate(uvs):
-        body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
     body[CHAL_BASE:CHAL_BASE + 32] = salt
     return bytes([PROOF_VERSION]) + bytes(body)
 
@@ -388,19 +381,13 @@ def verify_bin(A, y, proof: bytes, ctx=None) -> bool:
     if len(proof) != PROOF_BYTES or proof[0] != PROOF_VERSION:
         return False
     body = proof[1:]
-    if any(body[PACK_BASE + 4:PACK_BASE + 8]):
-        return False
     salt = body[CHAL_BASE:CHAL_BASE + 32]
-    for i in range(2 * TAU):
-        if struct.unpack("<I", body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4])[0] >= Q:
-            return False
     for j in range(TAU):
         base = j * ROUND_N
         t1d = bytes(body[base:base + DIGEST_N])
         zb = base + DIGEST_N
         z = unpack_z(bytes(body[zb:zb + Z_N]))
-        u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
-        c = expand_chal(bin_challenge(A, y, salt, j, t1d, u, ctx))
+        c = expand_chal(bin_challenge(A, y, salt, j, t1d, ctx))
         t1rows = []
         for r in range(NROWS):
             lhs = [0] * D
@@ -470,13 +457,11 @@ def expand_chal(seed: bytes):
 def prove(A, w, y, t, salt: bytes) -> bytes:
     assert len(salt) == 32
     body = bytearray(PROOF_BYTES - 1)
-    uvs = []
     for j in range(TAU):
         for attempt in range(RETRIES):
             seed = blake3(salt + bytes([j, attempt]))
             r = sample_mask(seed)
             t1 = matvec(A, r)
-            u = inner(r, r)
             tr = T(b"sq-pq/v0.3/R*")
             pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
                 + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
@@ -488,14 +473,9 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
             tr.absorb(b"salt", salt)
             tr.absorb(b"round", bytes([j]))
             tr.absorb(b"t1", blake3(flat_polys(t1)))
-            tr.absorb(b"u", struct.pack("<I", u))
             c = expand_chal(tr.chal(0x50))
             cw = [pmul_nwc(c, p) for p in w]
             z = [padd(rp, cp) for rp, cp in zip(r, cw)]
-            # Packing scalar REMOVED (audit finding): its variance encodes
-            # ||cw||2 (w = 0 forces v == 0), a witness distinguisher through
-            # the only non-response wire value. Slots stay zero (as in Rust).
-            v = 0
             if all(abs(centered(x)) <= RESP for p in z for x in p):
                 break
         else:
@@ -503,9 +483,6 @@ def prove(A, w, y, t, salt: bytes) -> bytes:
         off = j * ROUND_N
         body[off:off + DIGEST_N] = blake3(flat_polys(t1))
         body[off + DIGEST_N:off + ROUND_N] = pack_z(z)
-        uvs += [u, v]
-    for i, v in enumerate(uvs):
-        body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4] = struct.pack("<I", v)
     body[CHAL_BASE:CHAL_BASE + 32] = salt
     return bytes([PROOF_VERSION]) + bytes(body)
 
@@ -563,20 +540,14 @@ def verify(A, y, t, proof: bytes) -> bool:
     if len(proof) != PROOF_BYTES or proof[0] != PROOF_VERSION:
         return False
     body = proof[1:]
-    # Pack v slot canonically zero (F24 malleability fix, mirrors Rust).
-    # No reserved tails (trimmed cutover).
-    if any(body[PACK_BASE + 4:PACK_BASE + 8]):
-        return False
+    # v8: no pack block (SR-2/D16) — the salt immediately follows the
+    # rounds. No reserved tails (trimmed cutover).
     salt = body[CHAL_BASE:CHAL_BASE + 32]
-    for i in range(2 * TAU):
-        if struct.unpack("<I", body[PACK_BASE + i * 4:PACK_BASE + (i + 1) * 4])[0] >= Q:
-            return False
     for j in range(TAU):
         base = j * ROUND_N
         t1d = bytes(body[base:base + DIGEST_N])
         zb = base + DIGEST_N
         z = unpack_z(bytes(body[zb:zb + Z_N]))
-        u = struct.unpack("<I", body[PACK_BASE + 2 * j * 4:PACK_BASE + (2 * j + 1) * 4])[0]
         tr = T(b"sq-pq/v0.3/R*")
         pbytes = D.to_bytes(8, "little") + Q.to_bytes(4, "little") \
             + BETA.to_bytes(4, "little") + B_NORM.to_bytes(4, "little") \
@@ -588,7 +559,6 @@ def verify(A, y, t, proof: bytes) -> bool:
         tr.absorb(b"salt", salt)
         tr.absorb(b"round", bytes([j]))
         tr.absorb(b"t1", t1d)
-        tr.absorb(b"u", struct.pack("<I", u))
         c = expand_chal(tr.chal(0x50))
         t1rows = []
         for r in range(NROWS):

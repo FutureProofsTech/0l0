@@ -3,9 +3,11 @@
 
 //! P8 red-team: norm smuggling, grinding bound, determinism, versions.
 //!
-//! The packing-sufficiency gap demonstration lives in-crate
-//! (`verifier::tests::biased_packing_scalars_still_verify`) because it needs
-//! the test-only `prove_with_u_bias` harness.
+//! The packing-sufficiency gap demonstration died with the v8 `u`-removal
+//! (SR-2/D16): there is no packing scalar left to bias. The retired OLS
+//! exhibit (640/640 coordinates from 1000 proofs) is recorded in
+//! `docs/redteam-log.md`; the wire-absence pin lives in-crate
+//! (`prover::tests::v8_wire_has_no_pack_block`).
 
 #![allow(clippy::missing_panics_doc)]
 #![allow(clippy::many_single_char_names)]

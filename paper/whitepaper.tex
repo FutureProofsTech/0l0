@@ -22,7 +22,7 @@ We describe a post-quantum zero-knowledge proof engine and the
 confidential-transfer protocol it serves, implemented from scratch in
 safe, dependency-free Rust. Three relations share one Lyubashevsky
 engine over $R_q = \mathbb{Z}_q[X]/(X^{64}+1)$: $R^*$ (short preimage,
-1273-byte proofs), $R_{\mathrm{bin}}$ (binary witness, same wire), and
+1265-byte proofs), $R_{\mathrm{bin}}$ (binary witness, same wire), and
 $R_{\mathrm{mixed}}$ (full transfer notes: value and note commitments,
 address linkage, nullifiers, amount elements — 3385/2841-byte proofs).
 The chain layer validates transfers fail-closed with genuine proofs
@@ -84,7 +84,7 @@ $S_a$ & $2^{26}$ & amount-element mask half-width \\
 $w_c$ & $26$ & challenge weight (nonzero $\pm 1$ coefficients) \\
 $\tau$ & $1$ & rounds (v4 cutover; was $2$) \\
 retries & $8$ ($R^*$), $16$ (mixed) & rejection attempts per round/salt \\
-proofs & $1273$ / $3385$ / $2841$ & $R^*$, mixed-in, mixed-out (bytes, v7) \\
+proofs & $1265$ / $3385$ / $2841$ & $R^*$, mixed-in, mixed-out (bytes, v8/v7) \\
 \bottomrule
 \end{tabular}
 \caption{Frozen parameters (v4/v6 cutover, 2026-10-10).}
@@ -102,24 +102,24 @@ each byte is functional-and-bound or enforced-zero (audit finding F24).
 
 \section{Protocols}
 
-$R^*$ per proof with caller salt $s$ (one round at v4):
+$R^*$ per proof with caller salt $s$ and fresh entropy $e$ (one round at v4):
 \begin{enumerate}
-\item Sample a uniform mask $r \in [-S,S]^{640}$ from the XOF stream
-  keyed by the salt and the attempt counter (BLAKE3 seek mode).
-\item Commit $t_1 = A\cdot r$ and $u = \langle r,r\rangle \pmod q$.
+\item Derive the mask base $m = H(\mathit{tag}\Vert w\Vert A,y\text{-digests}\Vert t\Vert \mathit{ctx}\Vert s\Vert e)$ (all-zero $e$ fails closed), then sample a uniform mask $r \in [-S,S]^{640}$ from the XOF stream keyed by $m$ and the attempt counter (BLAKE3 seek mode). The legacy salt-only path ($m = s$, gated behind the \texttt{legacy} feature) is byte-pinned for the Python differential only.
+\item Commit $t_1 = A\cdot r$ (digest $d = H(t_1)$ goes on the wire).
 \item Derive the challenge $c$ (sparse ternary, exactly $26$ nonzero
   $\pm 1$ entries: XOF output picks distinct positions, then signs) from
-  the transcript over $(\mathit{params},A,y,t,s,t_1,u)$.
+  the transcript over $(\mathit{params},A,y,t,s,t_1)$.
 \item Respond $z = r + c\star w$; accept iff $\lVert z\rVert_\infty \le S'$,
   else retry (at most $8$ attempts, else \textsf{SamplingExhausted}).
 \end{enumerate}
 The proof is
-$\mathit{version}\Vert d\Vert z\Vert u_0\,v_0\Vert s$ ($1273$ bytes,
-version $7$; $d = H(t_1)$ is the $32$ B mask-commitment digest, $v_0$
-canonically zero). The verifier re-derives the
+$\mathit{version}\Vert d\Vert z\Vert s$ ($1265$ bytes,
+version $8$; $d = H(t_1)$ is the $32$ B mask-commitment digest). The verifier re-derives the
 challenge from the digest, recomputes $t_1' = A\cdot z - c\star y$,
-and checks $H(t_1') = d$ plus the response bound,
-decoding canonicality, and the $v_0$ zero (v7 cutover: the $2304$ B
+and checks $H(t_1') = d$ plus the response bound and
+decoding canonicality (v8 cutover: no packing block — the $u_0$
+scalar is off the wire and out of the transcript, closing the SR-2
+joint-distribution leak; v7 cutover: the $2304$ B
 $t_1$ section is not sent — the digest check replaces the
 $A\cdot z = t_1 + c\star y$ equation, tautological under recompute;
 see \texttt{0l0\_chain/v7-digests.md}). The challenge space is
@@ -136,7 +136,10 @@ address and nullifier (\texttt{ypk}, \texttt{yn}). Caller salt search
 ($64$ transcript-bound salts
 $H(H(\mathit{ctx}\Vert\texttt{0xA1}/\texttt{0xA2}\Vert c_v\Vert c_m)\Vert\mathit{nonce})$)
 covers rejection sampling: miss
-$\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output).
+$\approx 2\times 10^{-7}$ (input) / $10^{-11}$ (output). Mixed masks
+are hedged like $R^*$ (witness, statement digests, $\mathit{ctx}$,
+salt, per-proof clock-mixed entropy); the chain always proves with
+$\mathit{ctx}$.
 
 The chain layer (\texttt{sq-chain}) assembles transfers
 ($1$--$8$ inputs, $1$--$8$ outputs, transparent fee) and validates
@@ -225,8 +228,12 @@ gap $2^{25+}$ for chain notes ($2^{25.6}$ address leg, in-house estimator).
 \noindent\textit{Sketch.} The uniformity claim is per-coefficient exact
 arithmetic, lifted jointly by independence. A former packing scalar
 $v = \langle r,c\star w\rangle$ was removed from the wire after variance
-analysis showed it encodes $\lVert cw\rVert_2$; its slot is canonically
-zero and enforced. \hfill $\square$
+analysis showed it encodes $\lVert cw\rVert_2$; v8 removes the remaining
+scalar $u = \langle r,r\rangle$ after least-squares recovered $640/640$
+witness coordinates from $1000$ real proofs (SR-2) — the joint $(z,u)$
+distribution is witness-dependent even though each marginal is not.
+Hedged masks are uniform under fresh caller entropy (all-zero refused);
+computational hiding otherwise rests on mask recovery as above. \hfill $\square$
 
 \section{Measured evidence (release, x86-64, i5-14400F)}
 
@@ -249,7 +256,7 @@ byte-identical proofs (6/6 $R^*$, 1/1 $R_{\mathrm{bin}}$, 2/2 $R_{\mathrm{mixed}
 full vectors plus 13/13, 8/8, 10/10 mutant agreement); tiny-model extractors
 recover witnesses on all 488 usable challenge pairs per relation with zero
 direct grinds (re-run post-v7);
-exhaustive single-bitflip sweeps (10,184 $R^*$, 26,120 constrained mixed-in,
+exhaustive single-bitflip sweeps (10,120 $R^*$, 26,120 constrained mixed-in,
 21,768 constrained mixed-out)
 all reject; libFuzzer 12.4M parse $+$ 132M mixed-parse runs clean on the
 v7 codec plus 75M tx-deserialize runs clean (0 crashes, corpora kept);

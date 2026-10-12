@@ -12,17 +12,15 @@
 //! 2. `‖z_j‖_∞ ≤ RESP_BOUND` (centered).
 //! 3. Decoding canonicality (packed-word ranges; digests need none).
 //!
-//! Packing scalars `(u_j, v_j)` are transcript-bound (they feed the
-//! challenge) and range-checked; the packing-sufficiency aggregation (an
-//! equation checkable without `w`) is the labeled P5-follow-up — see
-//! `docs/results.md`. Forgery without a satisfying witness must produce a
-//! 256-bit digest fixed point per attempt (ROM); knowledge soundness is
-//! the unchanged `2^-85.1` forking argument.
+//! v8: NO packing scalars on the wire (SR-2/D16 — `u` leaked an exact
+//! witness equation per proof). Forgery without a satisfying witness must
+//! produce a 256-bit digest fixed point per attempt (ROM); knowledge
+//! soundness is the unchanged `2^-85.1` forking argument.
 
 use crate::commit::{commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA};
 use crate::error::{Error, Result};
-use crate::params::{M_COLS, N_ROWS, PROOF_VERSION, Q, RESP_BOUND, TAU};
-use crate::proof::{decode_u32, decode_z_packed, round_off, Proof, CHAL_OFF, PACK_OFF};
+use crate::params::{M_COLS, N_ROWS, PROOF_VERSION, RESP_BOUND, TAU};
+use crate::proof::{decode_z_packed, round_off, Proof, CHAL_OFF};
 use crate::prover::{
     centered, digest_publics, expand_challenge, round_challenge, round_challenge_bin,
     round_challenge_ctx, Publics,
@@ -69,29 +67,15 @@ fn verify_path(
     if proof.version != PROOF_VERSION {
         return Err(Error::MalformedEncoding);
     }
-    // Pack `v` slot is canonically zero (the `v = ⟨r,c⋆w⟩` wire value was
-    // removed: unenforced zeros would be a malleability vector — flipping
-    // them changes no checked equation. Audit finding F24. No reserved
-    // tails exist to check (v6/v4 cutover removed them; the wire is exact).
-
-    for b in &proof.body[PACK_OFF + 4..PACK_OFF + 8] {
-        if *b != 0 {
-            return Err(Error::MalformedEncoding);
-        }
-    }
+    // v8: no pack block exists (SR-2/D16) — the salt immediately follows
+    // the last round. No reserved tails exist to check (v6/v4 cutover
+    // removed them; the wire is exact).
     let mut salt: [u8; 32] = [0; 32];
     salt.copy_from_slice(&proof.body[CHAL_OFF..CHAL_OFF + 32]);
     // Hoisted public transcript material + twisted-NTT matrix (hashed and
     // transformed once per call, not per round).
     let pubs: Publics = digest_publics(a, y);
     let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
-    // Packing scalars range-checked (`< Q`; equation-checked in follow-up).
-    for i in 0..2 * TAU {
-        let v: u32 = decode_u32(&proof.body[PACK_OFF + i * 4..PACK_OFF + (i + 1) * 4])?;
-        if v >= Q {
-            return Err(Error::MalformedEncoding);
-        }
-    }
     for j in 0..TAU {
         let inp: VerifyRound<'_> = VerifyRound {
             pubs: &pubs,
@@ -185,17 +169,14 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
         decode_z_packed(&inp.proof.body[zb..zb + crate::params::Z_PACKED_BYTES])?;
     // Re-derive the challenge from the proof's own digest (plus `t`,
     // plus `ctx` on the context-bound path).
-    let u: u32 = decode_u32(
-        &inp.proof.body[PACK_OFF + (2 * inp.round) * 4..PACK_OFF + (2 * inp.round + 1) * 4],
-    )?;
     let c_seed: [u8; 32] = if inp.bin {
-        round_challenge_bin(inp.pubs, inp.salt, inp.round, &digest, u, inp.ctx)
+        round_challenge_bin(inp.pubs, inp.salt, inp.round, &digest, inp.ctx)
             .map_err(|_| Error::VerificationFailed)?
     } else {
         match inp.ctx {
-            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &digest, u, c)
+            Some(c) => round_challenge_ctx(inp.pubs, inp.t, inp.salt, inp.round, &digest, c)
                 .map_err(|_| Error::VerificationFailed)?,
-            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &digest, u)
+            None => round_challenge(inp.pubs, inp.t, inp.salt, inp.round, &digest)
                 .map_err(|_| Error::VerificationFailed)?,
         }
     };
@@ -232,43 +213,9 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
-    #[cfg(feature = "legacy")]
-    use super::verify;
-    #[cfg(feature = "legacy")]
-    use crate::commit::{derive_matrix, Commitment, MatrixA};
-    #[cfg(feature = "legacy")]
-    use crate::params::M_COLS;
-    #[cfg(feature = "legacy")]
-    use crate::prover::{prove_with_u_bias, sample_witness_for};
-    #[cfg(feature = "legacy")]
-    use crate::ring::Poly;
-
-    /// P8 gap demonstration, retained by design (see `docs/extraction.md` §1):
-    /// the packing scalar `u` is transcript-bound but satisfies no verifier
-    /// equation — a proof whose `u` values are all biased by +1 (consistently,
-    /// through challenge re-derivation) still verifies whenever the linear
-    /// equations hold. Packing closes through extraction, not equations;
-    /// this test pins that architecture so nobody mistakes `(u, v)` for a
-    /// soundness anchor. Legacy-domain harness: runs under `legacy` only
-    /// (retired by the v8 `u`-removal, Phase B/D16).
-    #[test]
-    #[cfg(feature = "legacy")]
-    fn biased_packing_scalars_still_verify() {
-        let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
-        let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
-        // v3 acceptance ≈ 0.25/attempt: a fixed salt may exhaust. Scan a
-        // deterministic salt sequence for the first working one (frozen
-        // params ⇒ frozen choice); the band/gate tests measure the rate.
-        let mut found: bool = false;
-        for i in 0..200u32 {
-            let mut salt: [u8; 32] = [33; 32];
-            salt[..4].copy_from_slice(&i.to_le_bytes());
-            if let Ok(p) = prove_with_u_bias(&a, &w, &y, t, &salt, 1) {
-                assert!(verify(&a, &y, t, &p).is_ok());
-                found = true;
-                break;
-            }
-        }
-        assert!(found, "no working salt in 200 tries — sampler suspect");
-    }
+    // v8 retired the P8 packing-scalar gap demonstration with the `u`
+    // removal itself (SR-2/D16): there is no packing scalar left to bias.
+    // The retired OLS exhibit (640/640 coordinates from 1000 proofs) is
+    // recorded in `docs/redteam-log.md`; the wire-absence pin lives in
+    // `prover::tests::v8_wire_has_no_pack_block`.
 }

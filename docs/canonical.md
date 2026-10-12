@@ -18,9 +18,9 @@ running crypto.
 | C8 | salt: NO format rule (bound into challenges) | `VerificationFailed` on flip | `canonical::salt_is_bound_not_canonicalized` |
 | C9 | round-block stride exact (`ROUND_BYTES`) | reject on boundary flip | `canonical::round_block_boundary` (B3 swap retired at TAU=1) |
 | C10 | `t1` coefficients `< Q` | `MalformedEncoding` | `brutal::b9_decode_edges` |
-| C11 | pack scalars `< Q` (ALL 2·TAU slots) | `MalformedEncoding` | `canonical::pack_scalars_all_slots_range_checked` (+ `brutal::b9` for slot 0) |
+| C11 | pack block REMOVED (v8/SR-2 — no scalars exist) | n/a (absence pinned by `v8_wire_has_no_pack_block` + `salt_follows_z_bound_not_canonicalized`) |
 | C12 | `z` words in `[MIN,MAX]` | `MalformedEncoding` | `proof::z_pack_exhaustive_words` (32768/32768) |
-| C13 | body length == 1273 (slice entry) | `MalformedEncoding` | `brutal::b10_framing_lengths` |
+| C13 | body length == 1265 (slice entry) | `MalformedEncoding` | `brutal::b10_framing_lengths` |
 | C14 | transcript label ≤ 64, data ≤ 4096 | `TranscriptError` | `brutal::b11_api_limits`, `fuzz_in_tree` fuzz |
 | C15 | hash input: NO length cap (streaming root); XOF out ≤ 2048 | `InputTooLong` (XOF only) | `brutal::b11_api_limits` (+ `kat_hash` b3sum cross-check to 100 KiB) |
 | C16 | response words in range at encode | `InvalidParams` (prover-side) | `proof::z_pack_roundtrip_edges` |

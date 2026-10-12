@@ -15,7 +15,7 @@ dead ideas get dated memos, never silent rot.
 
 - **Proof engine** (`sq-pq` v0.5.1): `R*`/`R_bin`/`R_mixed` on one
   Lyubashevsky core over `R_q = Z_q[X]/(X^64+1)`; v7 digest cutover
-  (1273/3385/2841 B proofs — analysis in `0l0_chain/v7-digests.md`);
+  (1265/3385/2841 B proofs — analysis in `0l0_chain/v7-digests.md`);
   130/130 tests green dev+release; byte-identical Python second
   implementation (`tools/model.py`); Kani 11/11 harnesses
   (`docs/formal-bounds.md`); re-mutation rounds 1–5, 28/28 kills

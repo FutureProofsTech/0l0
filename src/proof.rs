@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Versioned proof wire format (v7: digests replace `t1`, 1273 B).
+//! Versioned proof wire format (v8: pack block removed, 1265 B).
 //!
 //! Body layout (round blocks: `H(t1)` digest; `z` 15-bit packed
 //! LSB-first coeff-major):
@@ -11,14 +11,14 @@
 //!          the verifier recomputes t1'_j = A·z_j − c_j⋆y and checks
 //!          the digest; see 0l0_chain/v7-digests.md)
 //!   z_j  : response, 640 coeffs × 15 bits (1200 B, no pad bits)
-//! pack (8 B): u0[4] v0[4], v0 canonically zero
-//! (the `v = ⟨r,c⋆w⟩` slots stay zero: its variance leaks `‖cw‖₂`)
 //! chal (32 B): master salt (no reserved tail)
 //! ```
-//! Total body `1272 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
+//! v8: NO packing block (SR-2/D16 — `u = ⟨r,r⟩` leaked an exact witness
+//! equation per proof; the `v` slot was already canonically zero).
+//! Total body `1264 B` + 1 version byte = [`PROOF_BYTES`]. Packed words
 //! outside `[Z_PACK_MIN, Z_PACK_MAX]` are non-canonical
-//! ([`Error::MalformedEncoding`]). v4 (3545 B, full `t1`) and earlier
-//! stopped verifying at the v7 cutover (version gate).
+//! ([`Error::MalformedEncoding`]). v7 (1273 B, with `u/v` pack) and
+//! earlier stopped verifying at the v8 cutover (version gate).
 
 use crate::error::{Error, Result};
 use crate::params::{
@@ -35,6 +35,11 @@ pub const fn round_off(j: usize) -> usize {
     j * ROUND_BYTES
 }
 /// Offset of the packing block inside the body.
+///
+/// v8: the pack block is removed ([`QUAD_OPEN_BYTES`] is 0), so this
+/// equals [`CHAL_OFF`] — the salt immediately follows the last round.
+/// Kept as a named constant so layout readers see where the pack block
+/// was (and any reintroduction must move both offsets deliberately).
 pub const PACK_OFF: usize = TAU * ROUND_BYTES;
 /// Offset of the challenge block inside the body.
 pub const CHAL_OFF: usize = TAU * ROUND_BYTES + QUAD_OPEN_BYTES;
@@ -44,7 +49,7 @@ const _: () = assert!(
     "layout fills body"
 );
 const _: () = assert!(ROUND_BYTES == 1232, "round layout");
-const _: () = assert!(PROOF_BYTES == 1273, "v7 wire size");
+const _: () = assert!(PROOF_BYTES == 1265, "v8 wire size");
 
 /// Versioned proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

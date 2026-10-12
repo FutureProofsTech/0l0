@@ -3,6 +3,12 @@
 Status: DESIGN (Phase 2 of the shrink program; Phase 1 leaf-refs shipped).
 Date: 2026-10-11.
 
+v8 follow-up (2026-10-12, SR-2/D16): R* moved to wire v8 (1265 B — the
+`u/v` packing block is gone and the challenge absorbs no packing
+scalars); `MIXED_VERSION` stays 7 (3385/2841 B). Versions no longer
+unify; the digest binding analysis below is unchanged (digests and the
+fixed-point barrier are untouched by v8).
+
 ## Problem
 
 Reference 2-in-2-out wire is 50,642 B (leaf-ref codec), of which 21,504 B

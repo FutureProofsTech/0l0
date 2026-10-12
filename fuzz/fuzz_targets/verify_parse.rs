@@ -14,7 +14,7 @@ fuzz_target!(|data: &[u8]| {
         // Must never panic: parse errors and verification failures are
         // both acceptable outcomes; only panics/hangs are bugs.
         if let Ok(p) = Proof::from_bytes(&raw) {
-            let _ = sq_pq::verifier::verify(&dummy_a(), &dummy_y(), 0, &p);
+            let _ = sq_pq::verifier::verify_ctx(&dummy_a(), &dummy_y(), 0, &p, b"fuzz-ctx");
         }
     } else if !data.is_empty() && data.len() <= 2048 {
         // Transcript absorb path with arbitrary labels/data splits.

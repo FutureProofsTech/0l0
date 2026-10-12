@@ -1,7 +1,7 @@
 # 0l0_chain TPS Estimate (measured v6, 2026-10-11)
 
-Base = MEASURED v7 release numbers (i5-14400F, frozen-vector single-salt
-draws): R* prove p50 282 µs / verify 121 µs (1273 B);
+Base = MEASURED v7/v8 release numbers (i5-14400F, frozen-vector single-salt
+draws): R* prove p50 282 µs / verify 121 µs (1265 B v8);
 `R_mixed` input prove ~2.7 ms / verify 512 µs (3385 B), output prove
 ~1.2 ms / verify 365 µs (2841 B).
 Reference 2-in-2-out tx wire = **29,522 B, codec-computed** (v7 digest

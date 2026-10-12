@@ -47,14 +47,14 @@ rounds; owner decision, 2026-10-10) or break SIS.
 Hiding-distance numbers are quantified (O3, closed marginal); the only
 analytic remainder is closed-form reduction constants (O2, out of scope).
 
-## 5. Wire (v7, `1273 B`)
+## 5. Wire (v8, `1265 B`)
 
-`version:u8 (=7)` + one round `H(t1)` digest (32 B) `‖ z (1200 B, 15-bit
-packed)` + packing block (`u0 v0`, 8 B, `v0` canonically zero) +
-challenge block (master salt, 32 B) = `1273 B` total (`PROOF_BYTES`,
-compile-time asserted; v7 deleted the 2304 B `t1` sections — the
-verifier recomputes `t1' = A·z − c⋆y` and checks the digest, see
-`0l0_chain/v7-digests.md`; the wire is exact).
+`version:u8 (=8)` + one round `H(t1)` digest (32 B) `‖ z (1200 B, 15-bit
+packed)` + challenge block (master salt, 32 B) = `1265 B` total
+(`PROOF_BYTES`, compile-time asserted; v8 deleted the 8 B `u/v` packing
+block — `u` leaked an exact witness equation per proof, SR-2; v7 deleted
+the 2304 B `t1` sections — the verifier recomputes `t1' = A·z − c⋆y`
+and checks the digest, see `0l0_chain/v7-digests.md`; the wire is exact).
 
 ## 6. Pre-registered hypotheses (v0.3 verdicts)
 

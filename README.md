@@ -99,7 +99,7 @@ validation) is worked in
 | Claim | Exhibit |
 |---|---|
 | Completeness | Roundtrips + 200-salt census bands |
-| Linear soundness (`2⁻⁸⁵` ROM) | 10,184-bitflip exhaustive sweep · 26,120-mutant mixed-in + 21,768 mixed-out sweeps · 20k-trial grinding game (0 accepts, v7 fixed-point barrier) |
+| Linear soundness (`2⁻⁸⁵` ROM) | 10,120-bitflip exhaustive sweep · 26,120-mutant mixed-in + 21,768 mixed-out sweeps · 20k-trial grinding game (0 accepts, digest fixed-point barrier) |
 | Extraction | Tiny-model extractors 488/488, zero grinds |
 | Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2 full vectors + 13/13 · 8/8 · 10/10 mutant agreement) |
 | Formal bounds | Kani 11/11 harnesses VERIFIED, incl. 2 compositional `i128`-accumulator proofs + 3 mixed amount-bound harnesses (`docs/formal-bounds.md`) |
@@ -130,7 +130,7 @@ validation) is worked in
 ## Verify it yourself
 
 ```sh
-cargo test                          # 130/130
+cargo test                          # 131/131
 (cd sq-chain && cargo test)         # 54/54, real proofs + file ledger included
 cargo clippy --all-targets && cargo fmt --check
 python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py

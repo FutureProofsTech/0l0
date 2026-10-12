@@ -53,7 +53,7 @@ fn check(raw: &[u8; PROOF_BYTES], a: &MatrixA, y: &Commitment, t: u32) -> Result
 }
 
 /// B1: exhaustive single-bitflip sweep — all `PROOF_BYTES` positions × all 8
-/// bits (30,856 mutants at TAU=1), every one must reject.
+/// bits (10,120 mutants at v8/TAU=1), every one must reject.
 #[test]
 fn b1_exhaustive_single_bitflip() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
@@ -122,26 +122,22 @@ fn b4_cross_proof_splice() {
 }
 
 /// B5: direct-grinding game — 20,000 fully random wire proofs (valid
-/// version byte, half with zeroed `v` slot so they reach the
-/// digest checks). Expectation: 0 accepts (each trial faces
-/// `2^-256`-scale digest fixed-point odds — the v7 binding barrier;
+/// version byte). Expectation: 0 accepts (each trial faces `2^-256`-scale
+/// digest fixed-point odds — the v7 binding barrier, unchanged in v8;
 /// knowledge soundness stays the `2^-85.1` forking argument). No reserved
-/// regions exist to zero (trimmed cutover — the wire is exact).
+/// regions exist to zero (trimmed cutover — the wire is exact; v8 removed
+/// the pack block too, so every non-version byte feeds equations).
 #[test]
 fn b5_grinding_random_wire() {
     let (a, _w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
     let mut s: u64 = 0x9712;
     let mut accepts: u32 = 0;
-    for i in 0..20000 {
+    for _ in 0..20000 {
         let mut raw: [u8; PROOF_BYTES] = [0; PROOF_BYTES];
         for b in &mut raw {
             *b = u8::try_from(splitmix(&mut s) % 256).expect("byte");
         }
         raw[0] = PROOF_VERSION;
-        if i % 2 == 0 {
-            // Zero the `v` slot to force evaluation of every check.
-            raw[1 + PACK_OFF + 4..1 + PACK_OFF + 8].copy_from_slice(&[0; 4]);
-        }
         if check(&raw, &a, &y, t).is_ok() {
             accepts += 1;
         }
@@ -225,9 +221,8 @@ fn b8_mask_diversity() {
     eprintln!("B8 mask diversity: {diff}/1200 z-bytes differ");
 }
 
-/// B9: decode edges — non-canonical `t1` coefficient (`= Q`) and maximal
-/// pack scalar (`0xFFFFFFFF`) must fail at parse/verify with
-/// `MalformedEncoding`.
+/// B9: decode edges — non-canonical `t1` digest bytes and salt-region
+/// corruption must fail at parse/verify with the pinned kinds.
 #[test]
 fn b9_decode_edges() {
     let (a, w, y, t): (MatrixA, [Poly; M_COLS], Commitment, u32) = setup();
@@ -245,14 +240,17 @@ fn b9_decode_edges() {
             .and_then(|r| r),
         Err(Error::VerificationFailed)
     );
-    // Pack scalar `u0 = 0xFFFFFFFF ≥ Q`.
+    // v8: no pack block (SR-2/D16) — the bytes after `z` are the salt,
+    // which is challenge-bound, not range-checked. Corrupting them fails
+    // the recompute check with `VerificationFailed` (same kind as the
+    // digest corruption above — the salt feeds derivation, not parsing).
     let mut ubad: [u8; PROOF_BYTES] = p;
     ubad[1 + PACK_OFF..1 + PACK_OFF + 4].copy_from_slice(&[0xFF; 4]);
     assert_eq!(
         Proof::from_bytes(&ubad)
             .map(|pp| verify_ctx(&a, &y, t, &pp, CTX))
             .and_then(|r| r),
-        Err(Error::MalformedEncoding)
+        Err(Error::VerificationFailed)
     );
 }
 

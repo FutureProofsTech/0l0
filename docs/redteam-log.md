@@ -84,3 +84,28 @@ soundness `2^-85` ROM (owner decision). Deltas: B1 re-runs at
 B10 lengths 0/3544/3546/2048; grinding floor per-round unchanged
 (`≥ 2^85`), total now `2^-85` for one round. Mixed sweep: 74,248/74,248
 constrained mutants reject + O-RANGE tripwire (see `rmixed.md`).
+
+## v8 cutover note (2026-10-12, pack-block removal + hedged deployment path)
+
+SR-1/SR-1b (public-salt masks) and SR-2 (`u` joint-distribution leak)
+verified live against this codebase, then fixed — exhibits retired into
+this log (code preserved in git history):
+- SR-1: one legacy salt-mask proof yielded the full 640-trit witness in
+  0.01 s from body bytes alone
+  (`sr1_public_salt_recovers_witness_unhedged_only`; hedged path
+  resisted). Worse than the report: the chain's mixed provers also used
+  public-salt masks with deterministic salts — now hedged
+  (`*_ctx_hedged`, `ctx` required, all-zero entropy refused).
+- SR-2: `‖z‖² − u = 2⟨z,c⋆w⟩ − ‖c⋆w‖²` held exactly on 1000/1000 real
+  proofs; OLS on stacked adjoint rows recovered 640/640 coordinates
+  from 1000 proofs (`sr2_packing_scalar_equation_and_ols`, retired by
+  the fix it motivated).
+Deltas: R* 1273 → 1265 B (v8, `u/v` pack block gone, challenges drop the
+`u` absorb); B1 re-runs at 10,120/10,120 reject; B5 drops the `v`-slot
+zeroing (no pack block); B9 second half re-pinned to the salt kind
+(`VerificationFailed`, bound-not-canonicalized); canonical C5–C7/C11
+retired with the block (salt-kind rule + `v8_wire_has_no_pack_block`
+pin); differentials re-run byte-identical on v8 (6/6 R*, 1/1 bin,
+mutant agreement 11/11 + 8/8). Mixed wire unchanged (3385/2841 B,
+sweeps 26,120 + 21,768 intact); mixed `u` scalars kept, filed as the
+Stage-2 follow-up (R*-only analysis so far).

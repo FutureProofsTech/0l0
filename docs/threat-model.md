@@ -8,7 +8,8 @@
 4. Grind Fiat-Shamir (omit/bind fields for favorable challenges).
 5. Replay a proof under different `(y, t)` or ring params.
 6. Distinguish witnesses across proofs (ZK break: response statistics,
-   packing-scalar variance (CLOSED — `v` removed), rejection-rate,
+   packing-scalar joint distribution (CLOSED — `v` removed, then `u`
+   removed in v8/SR-2), rejection-rate,
    salt reuse across proofs).
 7. Swap `A` (weak matrix) or downgrade `version`.
 8. Replay a proof under a different chain context (NEW in Phase 1:
@@ -21,10 +22,12 @@
 Strict version check (v3 only — v1/v2 rejected at parse), canonical
 parsing (no trailing bytes, coefficients `< q`), transcript binding of
 *all* public inputs including the frozen `(D, Q, β, B)` params block and
-proof `version`, Ajtai + response + packing openings, challenge
+proof `version`, Ajtai-digest + response openings (v8: no packing
+openings exist), challenge
 recomputation. Canonical deployment matrix `nums_matrix()` (NUMS,
-Phase 1.5). Hedged prover entry points (Phase 1.6). Context-bound entry
-points (Phase 1.7). Official BLAKE3 seek-mode XOF (O5 closed, KAT-pinned).
+Phase 1.5). Hedged context-bound prover entry points ONLY in production
+(WS3/D18 — the salt-mask legacy API is feature-gated for the
+differential, never deployed). Official BLAKE3 seek-mode XOF (O5 closed, KAT-pinned).
 
 ## Assumptions (explicit, not proven here)
 

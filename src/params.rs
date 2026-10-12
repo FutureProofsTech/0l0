@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE.
 
-//! Frozen v0.3 parameters for `R*` (Phase 1.2 hardening).
+//! Frozen v8 parameters for `R*` (Phase 1.2 hardening + WS3 + v8 `u`-removal).
 //!
 //! Relation: short `w ∈ R_q^m` with `A·w = y`, `‖w‖_∞ ≤ BETA`,
 //! `‖w‖_2 ≤ B_NORM`, and one quadratic packing check `⟨w,w⟩ = T`.
 //! v3 changes from v2 (`docs/phase1.md` §1.2): `N_ROWS 4→9`, `M_COLS 8→10`
 //! (unique-SVP regime on both lattice legs), `MASK/RESP_BOUND → 13000/12972`
 //! (15-bit packing), `CHAL_WEIGHT 16→26` (grind `≈2^-170` ROM).
+//! v8 changes from v7 (SR-2/D16): the packing scalar `u = ⟨r,r⟩` is OFF
+//! the wire and out of the transcript (it leaked an exact witness equation
+//! per proof — OLS recovered 640/640 coordinates from 1000 proofs).
 //! See `docs/params-rationale.md` for why each value was chosen.
 
 /// Ring degree: `R_q = Z_q[X]/(X^D + 1)`, power of two for NTT.
@@ -50,12 +53,12 @@ pub const TAU: usize = 1;
 
 /// Proof-size budget (bytes, wire, versioned). Target: `≤ 10 KB` envelope.
 ///
-/// Body layout per round: mask commitment `t1` ([`COMMIT_BYTES`]) +
-/// response `z` ([`Z_BYTES`]); then one packing block ([`QUAD_OPEN_BYTES`]:
-/// scalars `u = ⟨r,r⟩`, `v = ⟨r,c⋆w⟩` + reserved) and one challenge block
-/// ([`CHALLENGE_BYTES`]: master salt + reserved; challenge seeds re-derive
-/// from the transcript).
-pub const PROOF_VERSION: u8 = 7;
+/// Body layout per round: mask-commitment digest ([`T1_DIGEST_BYTES`]) +
+/// response `z` ([`Z_PACKED_BYTES`]); then the challenge block
+/// ([`CHALLENGE_BYTES`]: master salt; challenge seeds re-derive
+/// from the transcript). v8: NO packing block (SR-2/D16 — the `u/v`
+/// scalars are off the wire entirely, not zeroed).
+pub const PROOF_VERSION: u8 = 8;
 /// Ajtai commitment opening (`N_ROWS` ring elements).
 pub const COMMIT_BYTES: usize = N_ROWS * D * 4;
 /// Response block per repetition, v1 unpacked (`M_COLS` ring elements).
@@ -77,12 +80,14 @@ pub const Z_PACKED_BYTES: usize = 1200;
 pub const Z_PACK_MIN: u32 = PACK_OFFSET - RESP_BOUND;
 /// See [`Z_PACK_MIN`].
 pub const Z_PACK_MAX: u32 = PACK_OFFSET + RESP_BOUND;
-/// Packing block: exactly the `2·TAU` `u/v` scalars.
+/// Packing block: REMOVED in v8 (SR-2/D16).
 ///
-/// No reserved tail (TAU=1 cutover removed 280 B of zeros — unenforced
-/// zeros are a malleability vector per audit finding F24, and enforced
-/// zeros are dead weight; future extensions bump the version instead).
-pub const QUAD_OPEN_BYTES: usize = 2 * TAU * 4;
+/// The `u = ⟨r,r⟩` scalar leaked an exact witness equation per proof and
+/// the `v` slot was already canonically zero — unenforced values malleate,
+/// enforced zeros bloat (audit finding F24). No pack block exists on the
+/// wire; the challenge absorbs no packing scalars. Future extensions bump
+/// the version instead.
+pub const QUAD_OPEN_BYTES: usize = 0;
 /// Challenge block: master salt only (32 B reserved tail removed, same
 /// cutover — challenge seeds re-derive from the transcript).
 pub const CHALLENGE_BYTES: usize = 32;
@@ -90,7 +95,7 @@ pub const CHALLENGE_BYTES: usize = 32;
 /// the verifier recomputes `t1' = A·z − c⋆y` and checks the digest;
 /// see `0l0_chain/v7-digests.md`). Any 32 B valid (no canonicality trap).
 pub const T1_DIGEST_BYTES: usize = 32;
-/// Total wire bytes: 1 version byte + `TAU` rounds + packing + challenge.
+/// Total wire bytes: 1 version byte + `TAU` rounds + challenge.
 /// Must stay `≤ 10240` (10 KB envelope) with margin.
 pub const PROOF_BYTES: usize =
     1 + TAU * (T1_DIGEST_BYTES + Z_PACKED_BYTES) + QUAD_OPEN_BYTES + CHALLENGE_BYTES;
