@@ -77,3 +77,15 @@ stays at 0.47, far under bar.
 All far below the |t| = 10 bar (pre-fix early-exit shapes scored in the
 hundreds). Full `prove()` latency is EXCLUDED by design (accepted
 residual R1 — the attempt-count channel trips any such test; see R1).
+
+## Secret wiping (SR-8 decision, 2026-10-12)
+
+`prove_round`/`prove_path` hold `w`, `r`, `cw` and seeds on the stack
+with no explicit wiping. Decision: ACCEPTED RISK (no code change).
+Rationale: `forbid(unsafe_code)` forbids the volatile-write primitives
+reliable wiping needs (a safe-Rust overwrite optimizes to nothing under
+the compiler's dead-store elimination — a wipe that may not happen is
+worse than an honest non-wipe); the secret lifetime is one prove call
+(stack reuse is the OS/allocator's, out of scope for the threat model,
+which assumes no memory-disclosure oracle). Revisit if the crate ever
+admits `unsafe` or targets hardware with cold-boot exposure.

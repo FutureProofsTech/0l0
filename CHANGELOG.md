@@ -1,5 +1,24 @@
 # Changelog (`0l0`)
 
+## Unreleased — side-channel reduction + testnet-0 paper trail (WS4/WS2/WS1.1)
+
+- `inner_prod` reduces via exact branchless Barrett (`|acc| < 2^40`,
+  20k-case differential vs `%` pinned by `barrett_reduction_matches_remainder`);
+  out-of-bound inputs stay total via `%` (documented non-constant-time —
+  no production secrets reach it). `check_relation` drops its
+  witness-side `%` (the sum is `< Q` by the preceding infinity gate;
+  only the public-`t` remainder stands).
+- Wiping decision recorded in `docs/ct-audit.md` (accepted risk under
+  `forbid(unsafe_code)`); TAU-width checks obsolete with the v8 pack
+  removal; `sample_polys` carries no `expect` (reviewer erratum,
+  verified); SpendKey keeps `Debug`/`Clone`/`Copy` by triage (no logging
+  paths, documented in `keys.rs`).
+- Paper trail: Path-A range acceptance memo (`docs/range-acceptance.md`,
+  owner sign-off pending), Sage lattice-estimator input brief
+  (`docs/lattice-estimator-brief.md`, external run specified),
+  plain-words verifier section in `docs/negative-results.md` (SR-5),
+  retired SR-2/SR-1 exhibits recorded in `docs/redteam-log.md`.
+
 ## Unreleased — chain-bound nullifiers (SR-6/D17)
 
 - Serial matrix derives from `H(seed ‖ chain_id)`: the same key yields

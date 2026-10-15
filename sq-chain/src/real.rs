@@ -17,7 +17,7 @@
 //!   (cross-chain / cross-tx replay fails verification).
 //! - salts are `H(ctx ‖ tag ‖ cv ‖ cm)` (deterministic per note body —
 //!   test-stable); mask bases additionally bind the witness, the full
-//!   statement, `ctx`, the salt, and per-proof [`chain_entropy`] (hedged
+//!   statement, `ctx`, the salt, and per-proof `chain_entropy` (hedged
 //!   deployment path — re-proofs of the same body at different times use
 //!   different masks).
 //!

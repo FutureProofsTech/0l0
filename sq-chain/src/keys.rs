@@ -23,6 +23,13 @@ pub const ADDR_POLYS: usize = 3;
 pub const ADDR_MATRIX_SEED: &[u8] = b"0l0-chain/address/v0";
 
 /// Spending key: ternary coefficients only.
+///
+/// `Debug`/`Clone`/`Copy` are retained deliberately (test assertions need
+/// `Debug`, wallet moves need `Copy`): keys are NEVER logged anywhere
+/// in-tree (grep `eprintln!`/`println!`/`format!` — no key material), so the
+/// residual risk is a secret in a failing-test dump only (WS3.6 triage:
+/// removal churn outweighs the gain; compile-fail checks unavailable
+/// zero-dep).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpendKey(pub [Poly; SK_POLYS]);
 

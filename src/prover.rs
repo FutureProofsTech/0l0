@@ -128,7 +128,10 @@ pub fn check_relation(a: &MatrixA, w: &[Poly; M_COLS], y: &Commitment, t: u32) -
     if sum_sq > b2 {
         return false;
     }
-    (sum_sq % u64::from(Q)) as u32 == t % Q
+    // `sum_sq ≤ 640 < Q` (the infinity gate above ran first), so no
+    // reduction is needed on the witness-derived side — the only `%`
+    // left is on the public `t` (timing on public inputs is not a leak).
+    (sum_sq as u32) == t % Q
 }
 
 /// Prove knowledge of `w` for `(a, y, t)` with caller salt.
@@ -402,7 +405,12 @@ pub(crate) fn expand_challenge(seed: &[u8; 32]) -> Poly {
 
 /// Centered inner product `⟨a,b⟩ mod Q` over all coefficients.
 ///
-/// Accumulator is `i128` (terms `≤ 2^32` in v0.1 call sites, sum `≪ 2^127`).
+/// Accumulator is `i128` (exact for every reduced input — see the Kani
+/// step harness below). Reduction is an exact branchless Barrett pass
+/// while `|acc| < 2^40` (every in-tree accumulation is `≤ 2^11` — the
+/// bound holds by orders of magnitude); beyond it the function stays
+/// total via `%` (correct, but NOT constant-time — no production secret
+/// may flow through out-of-bound inputs).
 #[must_use]
 pub fn inner_prod(a: &[Poly; M_COLS], b: &[Poly; M_COLS]) -> u32 {
     let mut acc: i128 = 0;
@@ -411,12 +419,47 @@ pub fn inner_prod(a: &[Poly; M_COLS], b: &[Poly; M_COLS]) -> u32 {
             acc += i128::from(centered(*x)) * i128::from(centered(*y));
         }
     }
-    let q: i128 = i128::from(Q);
-    let mut r: i128 = acc % q;
-    if r < 0 {
-        r += q;
+    if acc > -(1i128 << 40) && acc < (1i128 << 40) {
+        reduce_bounded(acc)
+    } else {
+        let q: i128 = i128::from(Q);
+        let mut r: i128 = acc % q;
+        if r < 0 {
+            r += q;
+        }
+        r as u32 // `< Q < 2^32`, exact
     }
-    r as u32
+}
+
+/// Barrett constant `µ = ⌊2^64 / Q⌋` for [`reduce_bounded`].
+const BARRETT_MU: u64 = ((1u128 << 64) / (Q as u128)) as u64;
+
+/// Reduce `|v| < 2^40` modulo `Q` into `[0, Q)` with fixed-width integer
+/// ops only (no `%`, no data-dependent branches).
+///
+/// With `µ = ⌊2^64/Q⌋`, `q̂ = ⌊|v|·µ/2^64⌋` satisfies `q−2 ≤ q̂ ≤ q`
+/// against the true quotient `q` (standard Barrett error bound, wide
+/// open here since `|v| ≪ 2^64`), so `r = |v| − q̂·Q ∈ [0, 3Q)` with no
+/// underflow, and two unconditional subtract-`Q`-if-`≥Q` fixups land
+/// exactly in `[0, Q)`. The sign folds back branchlessly; the
+/// `r = 0 ∧ v < 0` edge (which would yield `Q`) is cleared back to 0.
+fn reduce_bounded(v: i128) -> u32 {
+    // Branchless absolute value (`v >> 127` is all-1s iff negative).
+    let sign: i128 = v >> 127;
+    let mag: u64 = ((v ^ sign) - sign) as u64; // `|v| < 2^40`, exact
+    let qhat: u64 = ((u128::from(mag) * (u128::from(BARRETT_MU))) >> 64) as u64;
+    let q64: u64 = u64::from(Q);
+    // `qhat ≤ q`: no underflow. Products fit `u64` (`qhat ≤ 2^10`).
+    let mut r: u64 = mag - qhat * q64;
+    r -= q64 * u64::from(r >= q64);
+    r -= q64 * u64::from(r >= q64);
+    // Reapply the sign branchlessly: `neg ? Q − r : r`, then clear a `Q`
+    // from the `r = 0 ∧ neg` edge back to 0 (`Q − r` never underflows:
+    // `r < Q` after the fixups).
+    let neg: u64 = (sign as u64) & 1;
+    let mut out: u64 = r * (1 - neg) + (q64 - r) * neg;
+    out -= q64 * u64::from(out == q64);
+    out as u32 // `< Q < 2^32`, exact
 }
 
 /// Accept iff every response coefficient is within `±bound` (centered).
@@ -1451,6 +1494,41 @@ mod tests {
     // is inapplicable. The exhibit measured 640/640 coordinates recovered
     // from 1000 real proofs (recorded in `docs/redteam-log.md`); the code
     // is preserved in git history.
+
+    /// SR-8/WS4: the branchless Barrett reduction agrees with `%`
+    /// semantics on 20k structured cases spanning the `±2^40` bound
+    /// (edges, exact multiples of `Q`, random magnitudes and signs).
+    #[test]
+    fn barrett_reduction_matches_remainder() {
+        use super::reduce_bounded;
+        let q: i128 = i128::from(Q);
+        let mut cases: Vec<i128> = vec![0, 1, -1, q - 1, q, q + 1, -q, -(q + 1)];
+        // Exact multiples and near-multiples of `Q` across magnitudes.
+        for k in [2, 3, 1000, 1 << 10] {
+            let m: i128 = q * k;
+            cases.extend([m, m + 1, m - 1, -m, -m + 1, -m - 1]);
+        }
+        // Bound edges.
+        cases.extend([(1i128 << 40) - 1, -((1i128 << 40) - 1), (1i128 << 40) - 2]);
+        // Deterministic pseudo-random magnitudes and signs (splitmix).
+        let mut s: u64 = 0xBA22;
+        for _ in 0..20_000 {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x: u64 = s;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^= x >> 31;
+            let mag: i128 = i128::from(x % ((1u64 << 40) - 1));
+            cases.push(if s & 1 == 0 { mag } else { -mag });
+        }
+        for v in cases {
+            let mut want: i128 = v % q;
+            if want < 0 {
+                want += q;
+            }
+            assert_eq!(reduce_bounded(v), want as u32, "barrett mismatch at {v}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
