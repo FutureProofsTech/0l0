@@ -1,5 +1,18 @@
 # Changelog (`0l0`)
 
+## Unreleased — chain-bound nullifiers (SR-6/D17)
+
+- Serial matrix derives from `H(seed ‖ chain_id)`: the same key yields
+  different serials on different chains (cross-network collision class
+  closed). The linear serial is still not a PRF — key relations stay
+  visible through public serials, so one key owns at most one note
+  (wallet API enforces fresh-key-per-note); `serial_id` is domain-tagged.
+- `serial_matrix`/`nullifier` take `chain_id` (the real prover/verifier
+  extract it from `ctx`, fail closed on short contexts); derivation
+  failure returns an error instead of panicking; matrices memoized per
+  chain (capped cache). Matrix derivation hoisted out of the
+  salt-search loop (was re-expanded per nonce).
+
 ## Unreleased — v8 pack-block removal (SR-2/D16) + hedged deployment path (WS3/D18/D19)
 
 - R* wire 1273 → 1265 B (`PROOF_VERSION` 8): the `u/v` packing block is

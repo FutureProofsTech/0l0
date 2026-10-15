@@ -167,7 +167,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger) {
         cv: fund.cv,
         cm: fund.cm,
         pk: alice_addr,
-        nullifier: nullifier(&alice_key).expect("serial"),
+        nullifier: nullifier(&alice_key, &cid).expect("serial"),
         amount: fund.amount,
     };
     let o1_stmt: OutputStatement = OutputStatement {
@@ -410,11 +410,12 @@ fn label_commitment_mismatch_refused() {
     let alice_key: SpendKey = wallet.spend_key(alice_idx).expect("spend");
     let alice_addr: Address = address_of(&alice_key).expect("addr");
     let note: Note = make_note(100, &alice_addr, 31);
+    let cid: [u8; 32] = [0xC0; 32];
     let stmt: InputStatement = InputStatement {
         cv: note.cv,
         cm: note.cm,
         pk: alice_addr,
-        nullifier: nullifier(&alice_key).expect("serial"),
+        nullifier: nullifier(&alice_key, &cid).expect("serial"),
         amount: 70,
     };
     assert_eq!(
@@ -426,7 +427,7 @@ fn label_commitment_mismatch_refused() {
                 bits: note.bits,
                 rhom: note.rhom,
             },
-            b"ctx",
+            &build_ctx(&cid, &[0; 32]),
         ),
         Err(RealError::StatementMismatch)
     );
@@ -510,11 +511,12 @@ fn mismatched_commitments_refuse() {
     let rhom = sample_note_rand(&[12; 32]);
     let cv = commit_value(100, &rcv).expect("cv");
     let cm = commit_note(70, &alice_addr, &rhom).expect("cm");
+    let cid: [u8; 32] = [0xC0; 32];
     let stmt: InputStatement = InputStatement {
         cv,
         cm,
         pk: alice_addr,
-        nullifier: nullifier(&alice_key).expect("serial"),
+        nullifier: nullifier(&alice_key, &cid).expect("serial"),
         amount: 100,
     };
     assert_eq!(
@@ -526,7 +528,7 @@ fn mismatched_commitments_refuse() {
                 bits: decompose_amount(100).expect("bits"),
                 rhom,
             },
-            b"ctx",
+            &build_ctx(&cid, &[0; 32]),
         ),
         Err(RealError::StatementMismatch)
     );
@@ -557,11 +559,12 @@ fn wide_randomness_fails_closed_at_prove_time() {
     let amount: u32 = 100;
     let cv: Commitment = commit_value(amount, &wide).expect("cv");
     let cm: Commitment = commit_note(amount, &alice_addr, &wide).expect("cm");
+    let cid: [u8; 32] = [0xC0; 32];
     let stmt: InputStatement = InputStatement {
         cv,
         cm,
         pk: alice_addr,
-        nullifier: nullifier(&alice_key).expect("serial"),
+        nullifier: nullifier(&alice_key, &cid).expect("serial"),
         amount,
     };
     let err: RealError = MixedProver
@@ -573,7 +576,7 @@ fn wide_randomness_fails_closed_at_prove_time() {
                 bits: decompose_amount(amount).expect("bits"),
                 rhom: wide,
             },
-            b"ctx",
+            &build_ctx(&cid, &[0; 32]),
         )
         .expect_err("wide randomness must not prove");
     assert_eq!(err, RealError::Relation);
@@ -599,11 +602,12 @@ fn oversize_amount_refused() {
         assert!(commit_value(amount, &rcv).is_err());
         assert!(commit_note(amount, &bob_addr, &rhom).is_err());
         // And the prover refuses a hand-built over-range statement.
+        let cid: [u8; 32] = [0xC0; 32];
         let stmt: InputStatement = InputStatement {
             cv: [[0; 64]; 9],
             cm: [[0; 64]; 9],
             pk: alice_addr,
-            nullifier: nullifier(&alice_key).expect("serial"),
+            nullifier: nullifier(&alice_key, &cid).expect("serial"),
             amount,
         };
         assert_eq!(
@@ -615,7 +619,7 @@ fn oversize_amount_refused() {
                     bits: [0; 64],
                     rhom,
                 },
-                b"ctx",
+                &build_ctx(&cid, &[0; 32]),
             ),
             Err(RealError::Relation)
         );

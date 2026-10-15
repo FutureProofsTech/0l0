@@ -56,6 +56,7 @@ use crate::proof::{
     InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
     TransferVerifier,
 };
+use crate::tx::ctx_chain_id;
 
 /// Prover-side salt-search budget (see module docs).
 pub const SALT_SEARCH: u8 = 64;
@@ -79,6 +80,9 @@ pub enum RealError {
     /// Proof rejected by `R_mixed` verification (wrong statement, ctx, or
     /// a forged/mutated body).
     RejectedProof,
+    /// Chain matrices failed to derive (unreachable for the frozen sizes;
+    /// fail closed, never panic).
+    ChainMatrix,
 }
 
 impl core::fmt::Display for RealError {
@@ -89,15 +93,18 @@ impl core::fmt::Display for RealError {
 
 /// Chain input-note equation matrices (NUMS — same seeds as the statement
 /// layer, so `commit_value`/`commit_note`/addresses/serials verify as-is).
-#[must_use]
-pub fn mixed_mats_in() -> MixedMatsIn {
-    MixedMatsIn {
+///
+/// # Errors
+/// * [`RealError::ChainMatrix`] if the chain-bound serial matrix fails to
+///   derive (unreachable sizes).
+pub fn mixed_mats_in(chain_id: &[u8]) -> Result<MixedMatsIn, RealError> {
+    Ok(MixedMatsIn {
         a_v: value_matrix(),
         a_m: note_matrix(),
         a_pk: addr_link_matrix(),
         a_p: addr_matrix(),
-        a_n: serial_matrix(),
-    }
+        a_n: serial_matrix(chain_id).map_err(|_| RealError::ChainMatrix)?,
+    })
 }
 
 /// Chain output-note equation matrices.
@@ -164,6 +171,8 @@ impl TransferProver for MixedProver {
         openings: &InputRandomness,
         ctx: &[u8],
     ) -> Result<Vec<u8>, RealError> {
+        // Chain-bound serials: short `ctx` is a caller bug — fail closed.
+        let cid: [u8; 32] = ctx_chain_id(ctx).ok_or(RealError::Relation)?;
         let bits: [u32; 64] = decompose_amount(stmt.amount).map_err(|_| RealError::Relation)?;
         if openings.bits != bits {
             return Err(RealError::StatementMismatch);
@@ -172,7 +181,7 @@ impl TransferProver for MixedProver {
         if pk != stmt.pk {
             return Err(RealError::StatementMismatch);
         }
-        let serial = nullifier(sk).map_err(|_| RealError::Relation)?;
+        let serial = nullifier(sk, &cid).map_err(|_| RealError::Relation)?;
         if serial != stmt.nullifier {
             return Err(RealError::StatementMismatch);
         }
@@ -197,7 +206,10 @@ impl TransferProver for MixedProver {
             pk: pk.0,
             n: serial.0,
         };
-        if !check_relation_mixed_in(&mixed_mats_in(), &witness, &statement) {
+        // Hoisted: the NUMS matrices re-expand kilobytes of XOF per
+        // derivation — derive once, search salts against the same mats.
+        let mats: MixedMatsIn = mixed_mats_in(&cid)?;
+        if !check_relation_mixed_in(&mats, &witness, &statement) {
             return Err(RealError::Relation);
         }
         let base: [u8; 32] = prove_salt(0xA1, ctx, &stmt.cv, &stmt.cm);
@@ -207,14 +219,7 @@ impl TransferProver for MixedProver {
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
             let entropy: [u8; 32] = chain_entropy(0xA1, nonce, ctx);
-            match prove_mixed_in_hedged(
-                &mixed_mats_in(),
-                &witness,
-                &statement,
-                &salt,
-                ctx,
-                &entropy,
-            ) {
+            match prove_mixed_in_hedged(&mats, &witness, &statement, &salt, ctx, &entropy) {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
                 Err(_) => return Err(RealError::Proving),
@@ -253,7 +258,9 @@ impl TransferProver for MixedProver {
             cm: stmt.cm,
             recipient: stmt.recipient.0,
         };
-        if !check_relation_mixed_out(&mixed_mats_out(), &witness, &statement) {
+        // Hoisted: derive once, search salts against the same mats.
+        let mats: MixedMatsOut = mixed_mats_out();
+        if !check_relation_mixed_out(&mats, &witness, &statement) {
             return Err(RealError::Relation);
         }
         let base: [u8; 32] = prove_salt(0xA2, ctx, &stmt.cv, &stmt.cm);
@@ -263,14 +270,7 @@ impl TransferProver for MixedProver {
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
             let entropy: [u8; 32] = chain_entropy(0xA2, nonce, ctx);
-            match prove_mixed_out_hedged(
-                &mixed_mats_out(),
-                &witness,
-                &statement,
-                &salt,
-                ctx,
-                &entropy,
-            ) {
+            match prove_mixed_out_hedged(&mats, &witness, &statement, &salt, ctx, &entropy) {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
                 Err(_) => return Err(RealError::Proving),
@@ -292,6 +292,8 @@ impl TransferVerifier for MixedVerifier {
         proof: &[u8],
         ctx: &[u8],
     ) -> Result<(), RealError> {
+        // Chain-bound serials: short `ctx` is a caller bug — fail closed.
+        let cid: [u8; 32] = ctx_chain_id(ctx).ok_or(RealError::Relation)?;
         let p: MixedProofIn =
             MixedProofIn::from_slice(proof).map_err(|_| RealError::MalformedProof)?;
         let s: MixedStmtIn = MixedStmtIn {
@@ -300,7 +302,8 @@ impl TransferVerifier for MixedVerifier {
             pk: stmt.pk.0,
             n: stmt.nullifier.0,
         };
-        verify_mixed_in(&mixed_mats_in(), &s, &p, Some(ctx)).map_err(|_| RealError::RejectedProof)
+        verify_mixed_in(&mixed_mats_in(&cid)?, &s, &p, Some(ctx))
+            .map_err(|_| RealError::RejectedProof)
     }
 
     fn verify_output(

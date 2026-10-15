@@ -38,6 +38,20 @@ pub fn build_ctx(cid: &[u8; 32], htx: &[u8; 32]) -> Vec<u8> {
     ctx
 }
 
+/// Extract the chain id (`cid`, first 32 B) from a chain context.
+///
+/// Returns `None` when `ctx` is shorter than 32 B (fail closed — callers
+/// must reject, never default to a wrong chain).
+#[must_use]
+pub fn ctx_chain_id(ctx: &[u8]) -> Option<[u8; 32]> {
+    if ctx.len() < 32 {
+        return None;
+    }
+    let mut cid: [u8; 32] = [0; 32];
+    cid.copy_from_slice(&ctx[..32]);
+    Some(cid)
+}
+
 /// Hash of the public tx body (everything EXCEPT the proofs — proofs bind
 /// `htx` through `ctx`, so hashing proofs into `htx` would be circular).
 #[must_use]

@@ -23,8 +23,8 @@ use sq_chain::proof::{
     TransferVerifier,
 };
 use sq_chain::tx::{
-    build_ctx, tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord, TransferTx, TxInput,
-    TxOutput, ValidationError,
+    build_ctx, ctx_chain_id, tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord,
+    TransferTx, TxInput, TxOutput, ValidationError,
 };
 use sq_chain::wallet::Wallet;
 use sq_chain::{MAX_AMOUNT, MAX_IN};
@@ -73,11 +73,13 @@ impl TransferProver for Oracle {
         stmt: &InputStatement,
         sk: &SpendKey,
         r: &InputRandomness,
-        _ctx: &[u8],
+        ctx: &[u8],
     ) -> Result<Vec<u8>, OracleError> {
         // Oracle bundle (TESTS ONLY — secrets in clear, see module docs).
+        // Mirrors production: chain-bound serials from the ctx chain id.
+        let cid: [u8; 32] = ctx_chain_id(ctx).ok_or(OracleError)?;
         let pk: Address = address_of(sk).map_err(|_| OracleError)?;
-        let n: Serial = nullifier(sk).map_err(|_| OracleError)?;
+        let n: Serial = nullifier(sk, &cid).map_err(|_| OracleError)?;
         assert_eq!(pk, stmt.pk);
         assert_eq!(
             commit_value(stmt.amount, &r.rcv).map_err(|_| OracleError)?,
@@ -171,8 +173,9 @@ impl TransferVerifier for Oracle {
         &self,
         stmt: &InputStatement,
         proof: &[u8],
-        _ctx: &[u8],
+        ctx: &[u8],
     ) -> Result<(), OracleError> {
+        let cid: [u8; 32] = ctx_chain_id(ctx).ok_or(OracleError)?;
         let mut pos: usize = 0;
         if proof.first() != Some(&0x0B) {
             return Err(OracleError);
@@ -200,7 +203,7 @@ impl TransferVerifier for Oracle {
         if commit_note(a, &pk, &rhom).map_err(|_| OracleError)? != stmt.cm {
             return Err(OracleError);
         }
-        if nullifier(&sk).map_err(|_| OracleError)? != stmt.nullifier {
+        if nullifier(&sk, &cid).map_err(|_| OracleError)? != stmt.nullifier {
             return Err(OracleError);
         }
         Ok(())
@@ -378,7 +381,7 @@ fn build_valid_tx() -> (TransferTx, TestLedger, Wallet) {
         cv: fund.cv,
         cm: fund.cm,
         pk: alice_addr,
-        nullifier: nullifier(&alice_key).expect("serial"),
+        nullifier: nullifier(&alice_key, &cid).expect("serial"),
         amount: fund.amount,
     };
     let in_rand: InputRandomness = InputRandomness {
@@ -652,7 +655,7 @@ fn max_shape_transfer_validates() {
     for (k, fund) in funds.iter().enumerate() {
         tx.inputs.push(TxInput {
             leaf: note_leaf(&flat_cm(&fund.cm)),
-            nullifier: nullifier(&in_keys[k]).expect("serial"),
+            nullifier: nullifier(&in_keys[k], &cid).expect("serial"),
             amount: fund.amount,
             path: paths[k].clone(),
             proof: Vec::new(),
@@ -678,7 +681,7 @@ fn max_shape_transfer_validates() {
             cv: fund.cv,
             cm: fund.cm,
             pk: in_addrs[k],
-            nullifier: nullifier(&in_keys[k]).expect("serial"),
+            nullifier: nullifier(&in_keys[k], &cid).expect("serial"),
             amount: fund.amount,
         };
         tx.inputs[k].proof = oracle
@@ -786,7 +789,7 @@ fn solved_delta_inflation_rejects() {
         root: ledger.root(),
         inputs: vec![TxInput {
             leaf: fund_leaf,
-            nullifier: nullifier(&alice_key).expect("serial"),
+            nullifier: nullifier(&alice_key, &cid).expect("serial"),
             amount: fund.amount,
             path: fund_path,
             proof: Vec::new(),
@@ -864,7 +867,7 @@ fn prove_inflated_tx(
         cv: fund.cv,
         cm: fund.cm,
         pk: address_of(alice_key).expect("addr"),
-        nullifier: nullifier(alice_key).expect("serial"),
+        nullifier: nullifier(alice_key, cid).expect("serial"),
         amount: fund.amount,
     };
     tx.inputs[0].proof = oracle
