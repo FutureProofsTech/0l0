@@ -1,16 +1,25 @@
 # Changelog (`0l0`)
 
-## Unreleased — strict gates default in v9 core
+## Unreleased — strict gates default across active v9
 
-- `sq-pq-core` now denies the full strict clippy set by default:
+- `sq-pq-core` denies the full strict clippy set at the crate root:
   all/pedantic/nursery/cargo, no_std/no_alloc, no indexing/slicing,
   no expect/unwrap/panic, no as/casts, inline/exhaustive.
+- `src/v9/mod.rs` applies the same set to the `mixed`/`transfer`
+  facade; `sq-chain/src/v9.rs` applies it to the active chain module
+  (std/alloc isolation excluded because the ledger is std by design).
 - Rewrote BLAKE3 compression, NTT, commitment/Gaussian elimination,
-  pack/unpack and transcript paths to `.get()`/iterators.
-- Core strict errors: 136 → **0**; tests/Kani/proptest green.
+  mixed/transfer wire pack/unpack, samplers and chain statement code to
+  `.get()`/iterators/checked conversions. Zero production indexing,
+  slicing, `expect`, `as`/casts, panic, missing-inline or exhaustive
+  structs remain in active v9.
+- Exported v9 structs are `#[non_exhaustive]` with constructors; all
+  in-tree call sites updated.
+- Strict errors: core 136 → **0**, v9 facade 243 → **0**, chain v9
+  64 → **0**. `tools/strict_v9.sh` now checks the default attributes.
+- Root 144, core 21, chain 64 tests green; Kani 3/3; proptest 3.
 - Five fixed-array kernels retain a narrow function-level
   `many_single_char_names` style allow; test code exempt for std/panic.
-- Facade 243 and chain 64 remain before project-wide default.
 
 ## Unreleased — v9 core strict-lint pass
 

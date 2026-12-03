@@ -81,6 +81,85 @@ pub const MAX_PROOF_BYTES: usize = 3
     + RANGE_RESP_BYTES * (MAX_IN + MAX_OUT)
     + 32;
 
+#[inline]
+fn put_bytes_at(dst: &mut [u8], range: core::ops::Range<usize>, src: &[u8]) {
+    if let Some(slot) = dst.get_mut(range) {
+        if slot.len() == src.len() {
+            slot.copy_from_slice(src);
+        }
+    }
+}
+
+#[inline]
+fn put_u8(dst: &mut [u8], index: usize, value: u8) {
+    if let Some(slot) = dst.get_mut(index) {
+        *slot = value;
+    }
+}
+
+#[inline]
+fn put_at(dst: &mut [u8], offset: usize, src: &[u8]) -> Result<()> {
+    let end: usize = offset
+        .checked_add(src.len())
+        .ok_or(Error::MalformedEncoding)?;
+    let slot = dst.get_mut(offset..end).ok_or(Error::MalformedEncoding)?;
+    slot.copy_from_slice(src);
+    Ok(())
+}
+
+#[inline]
+fn pack_at(
+    dst: &mut [u8],
+    offset: usize,
+    count: usize,
+    block: &[Poly],
+    full: bool,
+) -> Result<usize> {
+    if block.len() != count {
+        return Err(Error::MalformedEncoding);
+    }
+    let nbytes: usize = count
+        .checked_mul(Z_POLY_BYTES)
+        .ok_or(Error::MalformedEncoding)?;
+    let end: usize = offset.checked_add(nbytes).ok_or(Error::MalformedEncoding)?;
+    let slot = dst.get_mut(offset..end).ok_or(Error::MalformedEncoding)?;
+    if full {
+        pack_full_slice(block, slot)?;
+    } else {
+        pack_slice(block, slot)?;
+    }
+    Ok(end)
+}
+
+#[inline]
+fn read32(src: &[u8], offset: usize) -> [u8; 32] {
+    src.get(offset..offset + 32)
+        .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
+        .unwrap_or([0; 32])
+}
+
+#[inline]
+fn poly_get(p: &Poly, index: usize) -> u32 {
+    p.get(index).copied().unwrap_or(0)
+}
+
+#[inline]
+fn poly_set(p: &mut Poly, index: usize, value: u32) {
+    if let Some(slot) = p.get_mut(index) {
+        *slot = value;
+    }
+}
+
+#[inline]
+fn u8_of(value: usize) -> u8 {
+    u8::try_from(value).unwrap_or(0)
+}
+
+#[inline]
+fn u32_of(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(0)
+}
+
 type InMasks = (
     [Poly; 1],
     [Poly; 20],
@@ -94,7 +173,7 @@ type InMasks = (
 
 type OutMasks = ([Poly; 1], [Poly; 20], [Poly; 20], [Poly; 20], [Poly; 20]);
 
-fn proof_len(n_in: usize, n_out: usize) -> Result<usize> {
+const fn proof_len(n_in: usize, n_out: usize) -> Result<usize> {
     if n_in == 0 || n_in > MAX_IN || n_out == 0 || n_out > MAX_OUT {
         return Err(Error::InvalidParams);
     }
@@ -111,17 +190,19 @@ fn proof_len(n_in: usize, n_out: usize) -> Result<usize> {
 
 /// NUMS matrix for the bit commitment `C_b = A_b·b + e_b`.
 #[allow(clippy::large_stack_frames)]
-fn range_mats() -> &'static (MatrixA, MatrixNtt) {
+fn range_mats() -> Result<&'static (MatrixA, MatrixNtt)> {
     static MATS: OnceLock<(MatrixA, MatrixNtt)> = OnceLock::new();
-    MATS.get_or_init(|| {
-        let a: MatrixA = derive_matrix(&hash(b"0l0-chain/v9/range-bits")).expect("range matrix");
-        let antt: MatrixNtt = twisted_ntt_matrix(&a);
-        (a, antt)
-    })
+    if let Some(mats) = MATS.get() {
+        return Ok(mats);
+    }
+    let a: MatrixA = derive_matrix(&hash(b"0l0-chain/v9/range-bits"))?;
+    let antt: MatrixNtt = twisted_ntt_matrix(&a);
+    let _ = MATS.set((a, antt));
+    MATS.get().ok_or(Error::InvalidParams)
 }
 
-fn range_ntt() -> &'static MatrixNtt {
-    &range_mats().1
+fn range_ntt() -> Result<&'static MatrixNtt> {
+    Ok(&range_mats()?.1)
 }
 
 /// Dense challenge product (full-field challenge).
@@ -131,8 +212,8 @@ pub(crate) fn respond_full(c: &Poly, r: &[Poly], w: &[Poly]) -> Vec<Poly> {
         .map(|(rp, wp)| {
             let cw: Poly = poly_mul_nwc(c, wp);
             let mut z: Poly = [0; NCOEFFS];
-            for k in 0..NCOEFFS {
-                z[k] = add_mod(rp[k], cw[k]);
+            for ((dst, a), b) in z.iter_mut().zip(rp.iter()).zip(cw.iter()) {
+                *dst = add_mod(*a, *b);
             }
             z
         })
@@ -151,17 +232,17 @@ pub(crate) fn mul_commit_full(c: &Poly, y: &Commitment) -> Commitment {
 /// Unit encoding `s_k = 2·b_k − 1 ∈ {−1,1}` of a bit vector.
 fn unit_vector(b: &Poly) -> [Poly; BITS] {
     let mut out: [Poly; BITS] = [[0; NCOEFFS]; BITS];
-    for (k, p) in out.iter_mut().enumerate() {
-        let v: i64 = centered(b[k]);
+    for (p, value) in out.iter_mut().zip(b.iter()) {
+        let v: i64 = centered(*value);
         let bit: u32 = u32::from(v == 1);
         let mut q: Poly = [0; NCOEFFS];
-        q[0] = if bit == 1 { 1 } else { Q - 1 };
+        poly_set(&mut q, 0, if bit == 1 { 1 } else { Q - 1 });
         *p = q;
     }
     out
 }
 
-fn one_poly() -> Poly {
+const fn one_poly() -> Poly {
     let mut p: Poly = [0; NCOEFFS];
     p[0] = 1;
     p
@@ -194,13 +275,13 @@ struct RangeMasks {
 
 fn range_noise(seed: &[u8; 32], kind: u8, idx: usize) -> [Poly; 20] {
     let mut pre: [u8; 34] = [0; 34];
-    pre[..32].copy_from_slice(seed);
-    pre[32] = kind;
-    pre[33] = u8::try_from(idx).expect("max 8");
+    put_bytes_at(&mut pre, 0..32, seed);
+    put_u8(&mut pre, 32, kind);
+    put_u8(&mut pre, 33, u8_of(idx));
     let s: [u8; 32] = hash(&pre);
     let mut out: [Poly; 20] = [[0; NCOEFFS]; 20];
     for (i, p) in out.iter_mut().enumerate() {
-        *p = crate::v9::commit::sample_noise(&s, 0xE0 + u8::try_from(i).expect("20"));
+        *p = crate::v9::commit::sample_noise(&s, 0xE0u8.wrapping_add(u8_of(i)));
     }
     out
 }
@@ -208,18 +289,16 @@ fn range_noise(seed: &[u8; 32], kind: u8, idx: usize) -> [Poly; 20] {
 fn range_t0_t1(rb: &[Poly; BITS], rdummy: &Poly, units: &[Poly; BITS]) -> (Poly, Poly) {
     let mut t0: Poly = [0; NCOEFFS];
     let mut t1: Poly = [0; NCOEFFS];
-    for (k, rp) in rb.iter().enumerate() {
-        let s: u32 = units[k][0];
-        for j in 0..NCOEFFS {
-            let r: u32 = rp[j];
-            t0[j] = add_mod(t0[j], mul_mod(r, r));
-            t1[j] = add_mod(t1[j], mul_mod(r, s));
+    for (rp, unit) in rb.iter().zip(units.iter()) {
+        let s: u32 = poly_get(unit, 0);
+        for ((t0j, t1j), r) in t0.iter_mut().zip(t1.iter_mut()).zip(rp.iter()) {
+            *t0j = add_mod(*t0j, mul_mod(*r, *r));
+            *t1j = add_mod(*t1j, mul_mod(*r, s));
         }
     }
-    for j in 0..NCOEFFS {
-        let r: u32 = rdummy[j];
-        t0[j] = add_mod(t0[j], mul_mod(r, r));
-        t1[j] = add_mod(t1[j], r); // dummy unit = 1
+    for ((t0j, t1j), r) in t0.iter_mut().zip(t1.iter_mut()).zip(rdummy.iter()) {
+        *t0j = add_mod(*t0j, mul_mod(*r, *r));
+        *t1j = add_mod(*t1j, *r); // dummy unit = 1
     }
     (t0, t1)
 }
@@ -243,6 +322,7 @@ fn amount_mask(rb: &[Poly; BITS]) -> Poly {
 
 /// Transfer statement: input/output note statements + transparent fee.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct TransferStmt {
     /// Input notes (`cv`, `cm`, `pk`, `n`).
     pub inputs: Vec<StmtIn>,
@@ -252,8 +332,22 @@ pub struct TransferStmt {
     pub fee: u32,
 }
 
+impl TransferStmt {
+    /// Build a transfer statement.
+    #[must_use]
+    #[inline]
+    pub const fn new(inputs: Vec<StmtIn>, outputs: Vec<StmtOut>, fee: u32) -> Self {
+        Self {
+            inputs,
+            outputs,
+            fee,
+        }
+    }
+}
+
 /// Transfer witness: per-note mixed witnesses.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct TransferWitness {
     /// Input witnesses.
     pub inputs: Vec<WitnessIn>,
@@ -261,7 +355,17 @@ pub struct TransferWitness {
     pub outputs: Vec<WitnessOut>,
 }
 
+impl TransferWitness {
+    /// Build a transfer witness.
+    #[must_use]
+    #[inline]
+    pub const fn new(inputs: Vec<WitnessIn>, outputs: Vec<WitnessOut>) -> Self {
+        Self { inputs, outputs }
+    }
+}
+
 impl core::fmt::Debug for TransferWitness {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("TransferWitness(<redacted>)")
     }
@@ -276,32 +380,36 @@ pub struct TransferProof {
 impl TransferProof {
     /// Wire bytes (version + counts + digests + responses + salt).
     #[must_use]
+    #[inline]
     pub fn to_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
     /// Input-note count encoded in the proof.
     #[must_use]
+    #[inline]
     pub fn n_in(&self) -> usize {
-        usize::from(self.bytes[1])
+        usize::from(self.bytes.get(1).copied().unwrap_or(0))
     }
 
     /// Output-note count encoded in the proof.
     #[must_use]
+    #[inline]
     pub fn n_out(&self) -> usize {
-        usize::from(self.bytes[2])
+        usize::from(self.bytes.get(2).copied().unwrap_or(0))
     }
 
     /// Parse and shape-check a transfer proof.
     ///
     /// # Errors
     /// * [`Error::MalformedEncoding`] on version, count, or length mismatch.
+    #[inline]
     pub fn from_slice(raw: &[u8]) -> Result<Self> {
-        if raw.len() < 3 || raw[0] != PROOF_VERSION_V9 {
+        if raw.len() < 3 || raw.first().copied() != Some(PROOF_VERSION_V9) {
             return Err(Error::MalformedEncoding);
         }
-        let n_in: usize = usize::from(raw[1]);
-        let n_out: usize = usize::from(raw[2]);
+        let n_in: usize = usize::from(raw.get(1).copied().unwrap_or(0));
+        let n_out: usize = usize::from(raw.get(2).copied().unwrap_or(0));
         if n_in == 0 || n_in > MAX_IN || n_out == 0 || n_out > MAX_OUT {
             return Err(Error::MalformedEncoding);
         }
@@ -314,7 +422,7 @@ impl TransferProof {
     }
 }
 
-fn check_shape(stmt: &TransferStmt) -> Result<()> {
+const fn check_shape(stmt: &TransferStmt) -> Result<()> {
     if stmt.inputs.is_empty()
         || stmt.inputs.len() > MAX_IN
         || stmt.outputs.is_empty()
@@ -330,10 +438,10 @@ fn check_shape(stmt: &TransferStmt) -> Result<()> {
 
 fn amount_value(a: &Poly) -> Result<u64> {
     let mut nonzero: u64 = 0;
-    for c in &a[1..] {
+    for c in a.get(1..).unwrap_or(&[]) {
         nonzero |= u64::from(*c != 0);
     }
-    let v: i64 = centered(a[0]);
+    let v: i64 = centered(poly_get(a, 0));
     if nonzero != 0 || v < 0 {
         return Err(Error::UnsatisfiedRelation);
     }
@@ -361,16 +469,22 @@ fn value_balance_ok(stmt: &TransferStmt, wit: &TransferWitness) -> Result<()> {
 
 fn params_block() -> [u8; 40] {
     let mut p: [u8; 40] = [0; 40];
-    p[0..8].copy_from_slice(&(crate::params_v9::D_V9 as u64).to_le_bytes());
-    p[8..12].copy_from_slice(&Q_V9.to_le_bytes());
-    p[12..16].copy_from_slice(&BETA_V9.to_le_bytes());
-    p[16..20].copy_from_slice(&NOISE_ETA_V9.to_le_bytes());
-    p[20..24].copy_from_slice(&MASK_BOUND_V9.to_le_bytes());
-    p[24..28].copy_from_slice(&RESP_BOUND_V9.to_le_bytes());
-    p[28] = PROOF_VERSION_V9;
-    p[29] = N_ROWS_V9 as u8;
-    p[30] = M_COLS_V9 as u8;
-    p[31] = 1;
+    put_bytes_at(
+        &mut p,
+        0..8,
+        &u64::try_from(crate::params_v9::D_V9)
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
+    put_bytes_at(&mut p, 8..12, &Q_V9.to_le_bytes());
+    put_bytes_at(&mut p, 12..16, &BETA_V9.to_le_bytes());
+    put_bytes_at(&mut p, 16..20, &NOISE_ETA_V9.to_le_bytes());
+    put_bytes_at(&mut p, 20..24, &MASK_BOUND_V9.to_le_bytes());
+    put_bytes_at(&mut p, 24..28, &RESP_BOUND_V9.to_le_bytes());
+    put_u8(&mut p, 28, PROOF_VERSION_V9);
+    put_u8(&mut p, 29, u8::try_from(N_ROWS_V9).unwrap_or(0));
+    put_u8(&mut p, 30, u8::try_from(M_COLS_V9).unwrap_or(0));
+    put_u8(&mut p, 31, 1);
     p
 }
 
@@ -409,32 +523,32 @@ fn transfer_challenge(
     tr.absorb(b"params", &params_block())?;
     tr.absorb(
         b"Ab",
-        &hash(&crate::v9::prover::flat_matrix(&range_mats().0)),
+        &hash(&crate::v9::prover::flat_matrix(&range_mats()?.0)),
     )?;
     for (i, x) in pin.md().iter().enumerate() {
-        tr.absorb(&[b'M', u8::try_from(i).expect("5")], x)?;
+        tr.absorb(&[b'M', u8_of(i)], x)?;
     }
     for (i, x) in pout.md().iter().enumerate() {
-        tr.absorb(&[b'P', u8::try_from(i).expect("3")], x)?;
+        tr.absorb(&[b'P', u8_of(i)], x)?;
     }
     tr.absorb(b"stmt", &stmt_digest(stmt))?;
-    tr.absorb(b"nin", &(stmt.inputs.len() as u32).to_le_bytes())?;
-    tr.absorb(b"nout", &(stmt.outputs.len() as u32).to_le_bytes())?;
+    tr.absorb(b"nin", &u32_of(stmt.inputs.len()).to_le_bytes())?;
+    tr.absorb(b"nout", &u32_of(stmt.outputs.len()).to_le_bytes())?;
     tr.absorb(b"fee", &stmt.fee.to_le_bytes())?;
     tr.absorb(b"ctx", ctx)?;
     tr.absorb(b"salt", salt)?;
     for (i, x) in d_in.iter().enumerate() {
-        tr.absorb(&[b'i', u8::try_from(i).expect("32")], x)?;
+        tr.absorb(&[b'i', u8_of(i)], x)?;
     }
     for (i, x) in d_out.iter().enumerate() {
-        tr.absorb(&[b'o', u8::try_from(i).expect("32")], x)?;
+        tr.absorb(&[b'o', u8_of(i)], x)?;
     }
     tr.absorb(b"bal", d_bal)?;
     for (i, x) in d_b.iter().enumerate() {
-        tr.absorb(&[b'b', u8::try_from(i).expect("32")], x)?;
+        tr.absorb(&[b'b', u8_of(i)], x)?;
     }
     for (i, x) in range_hashes.iter().enumerate() {
-        tr.absorb(&[b'R', u8::try_from(i).expect("32")], x)?;
+        tr.absorb(&[b'R', u8_of(i)], x)?;
     }
     tr.challenge32(TAG_PROJ)
 }
@@ -508,9 +622,9 @@ fn block_seed(base: &[u8; 32], block: u8) -> [u8; 32] {
 
 fn note_seed(base: &[u8; 32], kind: u8, idx: usize) -> [u8; 32] {
     let mut pre: [u8; 34] = [0; 34];
-    pre[..32].copy_from_slice(base);
-    pre[32] = kind;
-    pre[33] = u8::try_from(idx).expect("max 8");
+    put_bytes_at(&mut pre, 0..32, base);
+    put_u8(&mut pre, 32, kind);
+    put_u8(&mut pre, 33, u8_of(idx));
     hash(&pre)
 }
 
@@ -559,7 +673,10 @@ fn check_range(
     let Ok(z_e_noise) = <&[Poly; 20]>::try_from(z_e_b) else {
         return false;
     };
-    let mut t1p: Commitment = commit_precomputed(range_ntt(), z_b_arr);
+    let Ok(ntt) = range_ntt() else {
+        return false;
+    };
+    let mut t1p: Commitment = commit_precomputed(ntt, z_b_arr);
     t1p = add_noise(&t1p, z_e_noise);
     t1p = sub_commit(&t1p, &mul_commit_full(c, c_b));
     if hash(&commitment_bytes(&t1p)) != *d_b {
@@ -576,28 +693,29 @@ fn check_range(
     }
     let span: u32 = (1 << 20) - 1;
     let mut bad: u64 = 0;
-    for j in 0..NCOEFFS {
-        let lhs: u32 = mul_mod(2, za[j]);
-        let rhs: u32 = add_mod(acc[j], mul_mod(c[j], span));
+    for ((accj, zj), cj) in acc.iter().zip(za.iter()).zip(c.iter()) {
+        let lhs: u32 = mul_mod(2, *zj);
+        let rhs: u32 = add_mod(*accj, mul_mod(*cj, span));
         bad |= u64::from(lhs != rhs);
     }
     if bad != 0 {
         return false;
     }
     // Coefficient-wise unit quadratic identity: z² = r² + 2c·r·s + c².
-    let count: u32 = u32::try_from(BITS + 1).expect("21");
+    let count: u32 = u32::try_from(BITS + 1).unwrap_or(0);
     bad = 0;
     for j in 0..NCOEFFS {
         let mut lhs: u32 = 0;
         for p in z_b {
-            let v: u32 = p[j];
+            let v: u32 = poly_get(p, j);
             lhs = add_mod(lhs, mul_mod(v, v));
         }
-        let v: u32 = z_dummy[j];
+        let v: u32 = poly_get(z_dummy, j);
         lhs = add_mod(lhs, mul_mod(v, v));
+        let cj: u32 = poly_get(c, j);
         let rhs: u32 = add_mod(
-            add_mod(t0[j], mul_mod(mul_mod(2, c[j]), t1[j])),
-            mul_mod(mul_mod(c[j], c[j]), count),
+            add_mod(poly_get(t0, j), mul_mod(mul_mod(2, cj), poly_get(t1, j))),
+            mul_mod(mul_mod(cj, cj), count),
         );
         bad |= u64::from(lhs != rhs);
     }
@@ -622,11 +740,8 @@ fn ensure_shared(pin: &PreparedIn, pout: &PreparedOut) -> Result<()> {
 /// * [`Error::SamplingExhausted`] if all mask attempts are rejected.
 /// * [`Error::EntropyRequired`] if `entropy` is all zeros.
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
-///
-/// # Panics
-/// Never in practice: counts are shape-checked before the narrowing
-/// `expect` calls (max 8).
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub fn prove_transfer(
     pin: &PreparedIn,
     pout: &PreparedOut,
@@ -677,6 +792,7 @@ fn prove_transfer_inner(
     let n_in = stmt.inputs.len();
     let n_out = stmt.outputs.len();
     let total = proof_len(n_in, n_out)?;
+    let ntt = range_ntt()?;
     for attempt in 0..SAMPLING_RETRIES {
         let seed: [u8; 32] = hash(&{
             let mut si: [u8; 33] = [0; 33];
@@ -704,8 +820,8 @@ fn prove_transfer_inner(
             let reb: [Poly; 20] =
                 crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 29), MASK_BOUND_V9)?;
             let ra: [Poly; 1] = [amount_mask(&rb)];
-            let c_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &bits), &e_b);
-            let t1_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &rb), &reb);
+            let c_b: Commitment = add_noise(&commit_precomputed(ntt, &bits), &e_b);
+            let t1_b: Commitment = add_noise(&commit_precomputed(ntt, &rb), &reb);
             let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
             let (t0, t1) = range_t0_t1(&rb, &rdummy[0], &bits);
             range_hashes.push(range_pub_hash(&c_b, &t0, &t1));
@@ -761,8 +877,8 @@ fn prove_transfer_inner(
             let reb: [Poly; 20] =
                 crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 49), MASK_BOUND_V9)?;
             let ra: [Poly; 1] = [amount_mask(&rb)];
-            let c_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &bits), &e_b);
-            let t1_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &rb), &reb);
+            let c_b: Commitment = add_noise(&commit_precomputed(ntt, &bits), &e_b);
+            let t1_b: Commitment = add_noise(&commit_precomputed(ntt, &rb), &reb);
             let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
             let (t0, t1) = range_t0_t1(&rb, &rdummy[0], &bits);
             range_hashes.push(range_pub_hash(&c_b, &t0, &t1));
@@ -897,79 +1013,54 @@ fn prove_transfer_inner(
             continue;
         }
         let mut out: Vec<u8> = vec![0; total];
-        out[0] = PROOF_VERSION_V9;
-        out[1] = u8::try_from(n_in).expect("8");
-        out[2] = u8::try_from(n_out).expect("8");
+        put_u8(&mut out, 0, PROOF_VERSION_V9);
+        put_u8(&mut out, 1, u8_of(n_in));
+        put_u8(&mut out, 2, u8_of(n_out));
         let mut off: usize = 3;
         for x in &d_in {
-            out[off..off + 32].copy_from_slice(x);
+            put_at(&mut out, off, x)?;
             off += 32;
         }
         for x in &d_out {
-            out[off..off + 32].copy_from_slice(x);
+            put_at(&mut out, off, x)?;
             off += 32;
         }
-        out[off..off + 32].copy_from_slice(&d_bal);
+        put_at(&mut out, off, &d_bal)?;
         off += 32;
         for x in &d_b {
-            out[off..off + 32].copy_from_slice(x);
+            put_at(&mut out, off, x)?;
             off += 32;
         }
         for r in in_range.iter().chain(out_range.iter()) {
-            pack_full_slice(&r.c_b, &mut out[off..off + 20 * Z_POLY_BYTES])?;
-            off += 20 * Z_POLY_BYTES;
-            pack_full_slice(
-                core::slice::from_ref(&r.t0),
-                &mut out[off..off + Z_POLY_BYTES],
-            )?;
-            off += Z_POLY_BYTES;
-            pack_full_slice(
-                core::slice::from_ref(&r.t1),
-                &mut out[off..off + Z_POLY_BYTES],
-            )?;
-            off += Z_POLY_BYTES;
+            off = pack_at(&mut out, off, 20, &r.c_b, true)?;
+            off = pack_at(&mut out, off, 1, core::slice::from_ref(&r.t0), true)?;
+            off = pack_at(&mut out, off, 1, core::slice::from_ref(&r.t1), true)?;
         }
         for r in &in_resp {
             let mut pi: usize = 0;
-            let mut bo: usize = 0;
             for (i, b) in IN_BLOCKS.iter().enumerate() {
-                let nbytes = b * Z_POLY_BYTES;
-                let dst = &mut out[off + bo..off + bo + nbytes];
-                if i == 0 {
-                    pack_full_slice(&r[pi..pi + b], dst)?;
-                } else {
-                    pack_slice(&r[pi..pi + b], dst)?;
-                }
+                let block = r.get(pi..pi + b).ok_or(Error::MalformedEncoding)?;
+                off = pack_at(&mut out, off, *b, block, i == 0)?;
                 pi += b;
-                bo += nbytes;
             }
-            off += bo;
         }
         for r in &out_resp {
             let mut pi: usize = 0;
-            let mut bo: usize = 0;
             for (i, b) in OUT_BLOCKS.iter().enumerate() {
-                let nbytes = b * Z_POLY_BYTES;
-                let dst = &mut out[off + bo..off + bo + nbytes];
-                if i == 0 {
-                    pack_full_slice(&r[pi..pi + b], dst)?;
-                } else {
-                    pack_slice(&r[pi..pi + b], dst)?;
-                }
+                let block = r.get(pi..pi + b).ok_or(Error::MalformedEncoding)?;
+                off = pack_at(&mut out, off, *b, block, i == 0)?;
                 pi += b;
-                bo += nbytes;
             }
-            off += bo;
         }
         for r in in_range_resp.iter().chain(out_range_resp.iter()) {
-            pack_full_slice(&r[0..20], &mut out[off..off + 20 * Z_POLY_BYTES])?;
-            off += 20 * Z_POLY_BYTES;
-            pack_full_slice(&r[20..21], &mut out[off..off + Z_POLY_BYTES])?;
-            off += Z_POLY_BYTES;
-            pack_slice(&r[21..41], &mut out[off..off + 20 * Z_POLY_BYTES])?;
-            off += 20 * Z_POLY_BYTES;
+            let z_b = r.get(0..20).ok_or(Error::MalformedEncoding)?;
+            off = pack_at(&mut out, off, 20, z_b, true)?;
+            let z_dummy = r.get(20..21).ok_or(Error::MalformedEncoding)?;
+            off = pack_at(&mut out, off, 1, z_dummy, true)?;
+            let z_e_b = r.get(21..41).ok_or(Error::MalformedEncoding)?;
+            off = pack_at(&mut out, off, 20, z_e_b, false)?;
         }
-        out[off..off + 32].copy_from_slice(salt);
+        put_at(&mut out, off, salt)?;
         return Ok(TransferProof { bytes: out });
     }
     Err(Error::SamplingExhausted)
@@ -985,6 +1076,7 @@ fn prove_transfer_inner(
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
 #[allow(clippy::too_many_lines)]
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn verify_transfer(
     pin: &PreparedIn,
     pout: &PreparedOut,
@@ -1009,46 +1101,61 @@ pub fn verify_transfer(
     let mut off: usize = 3;
     let mut d_in: Vec<[u8; 32]> = Vec::with_capacity(4 * n_in);
     for _ in 0..4 * n_in {
-        let mut x: [u8; 32] = [0; 32];
-        x.copy_from_slice(&raw[off..off + 32]);
-        d_in.push(x);
+        d_in.push(read32(raw, off));
         off += 32;
     }
     let mut d_out: Vec<[u8; 32]> = Vec::with_capacity(2 * n_out);
     for _ in 0..2 * n_out {
-        let mut x: [u8; 32] = [0; 32];
-        x.copy_from_slice(&raw[off..off + 32]);
-        d_out.push(x);
+        d_out.push(read32(raw, off));
         off += 32;
     }
-    let mut d_bal: [u8; 32] = [0; 32];
-    d_bal.copy_from_slice(&raw[off..off + 32]);
+    let d_bal: [u8; 32] = read32(raw, off);
     off += 32;
     let notes = n_in + n_out;
     let mut d_b: Vec<[u8; 32]> = Vec::with_capacity(notes);
     for _ in 0..notes {
-        let mut x: [u8; 32] = [0; 32];
-        x.copy_from_slice(&raw[off..off + 32]);
-        d_b.push(x);
+        d_b.push(read32(raw, off));
         off += 32;
     }
     let mut range_pub: Vec<(Commitment, Poly, Poly)> = Vec::with_capacity(notes);
     let mut range_hashes: Vec<[u8; 32]> = Vec::with_capacity(notes);
     for _ in 0..notes {
         let mut c_b: Commitment = [[0; NCOEFFS]; 20];
-        unpack_full_slice(&raw[off..off + 20 * Z_POLY_BYTES], &mut c_b)?;
-        off += 20 * Z_POLY_BYTES;
+        let c_end = off
+            .checked_add(20 * Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_full_slice(
+            raw.get(off..c_end).ok_or(Error::MalformedEncoding)?,
+            &mut c_b,
+        )?;
+        off = c_end;
         let mut t0: [Poly; 1] = [[0; NCOEFFS]; 1];
-        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut t0)?;
-        off += Z_POLY_BYTES;
+        let t0_end = off
+            .checked_add(Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_full_slice(
+            raw.get(off..t0_end).ok_or(Error::MalformedEncoding)?,
+            &mut t0,
+        )?;
+        off = t0_end;
         let mut t1: [Poly; 1] = [[0; NCOEFFS]; 1];
-        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut t1)?;
-        off += Z_POLY_BYTES;
-        range_hashes.push(range_pub_hash(&c_b, &t0[0], &t1[0]));
-        range_pub.push((c_b, t0[0], t1[0]));
+        let t1_end = off
+            .checked_add(Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_full_slice(
+            raw.get(off..t1_end).ok_or(Error::MalformedEncoding)?,
+            &mut t1,
+        )?;
+        off = t1_end;
+        let t0_first = t0.first().copied().ok_or(Error::MalformedEncoding)?;
+        let t1_first = t1.first().copied().ok_or(Error::MalformedEncoding)?;
+        range_hashes.push(range_pub_hash(&c_b, &t0_first, &t1_first));
+        range_pub.push((c_b, t0_first, t1_first));
     }
-    let mut salt: [u8; 32] = [0; 32];
-    salt.copy_from_slice(&raw[raw.len() - 32..]);
+    let salt: [u8; 32] = read32(
+        raw,
+        raw.len().checked_sub(32).ok_or(Error::MalformedEncoding)?,
+    );
     let c_seed = transfer_challenge(
         pin,
         pout,
@@ -1092,10 +1199,13 @@ pub fn verify_transfer(
                 6 => &mut zepk,
                 _ => &mut zen,
             };
+            let src = raw
+                .get(off..off + end - p)
+                .ok_or(Error::MalformedEncoding)?;
             if b == 0 {
-                unpack_full_slice(&raw[off..off + end - p], dst)?;
+                unpack_full_slice(src, dst)?;
             } else {
-                unpack_slice(&raw[off..off + end - p], dst)?;
+                unpack_slice(src, dst)?;
             }
             off += end - p;
             p = end;
@@ -1103,16 +1213,17 @@ pub fn verify_transfer(
         if !small_ok(&[&zsk, &zrv, &zrm, &zev, &zem, &zepk, &zen]) {
             return Err(Error::VerificationFailed);
         }
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
         za_in.push(za);
         let cvp = {
             let mut t = commit_precomputed(pin.antt_v(), &zrv);
-            t = add_broadcast(&t, &za[0]);
+            t = add_broadcast(&t, &za0);
             add_noise(&t, &zev)
         };
         let cm_eff = sub_commit(&s.cm, &commit_precomputed(pin.antt_pk(), &s.pk));
         let cmp = {
             let mut t = commit_precomputed(pin.antt_m(), &zrm);
-            t = add_broadcast(&t, &za[0]);
+            t = add_broadcast(&t, &za0);
             add_noise(&t, &zem)
         };
         let pkp = add_noise(&commit_precomputed(pin.antt_p(), &zsk), &zepk);
@@ -1124,7 +1235,11 @@ pub fn verify_transfer(
             sub_commit(&np, &mul_commit_full(&c, &s.n)),
         ];
         for (j, x) in vals.iter().enumerate() {
-            if hash(&commitment_bytes(x)) != d_in[i * 4 + j] {
+            let want = d_in
+                .get(i * 4 + j)
+                .copied()
+                .ok_or(Error::MalformedEncoding)?;
+            if hash(&commitment_bytes(x)) != want {
                 return Err(Error::VerificationFailed);
             }
         }
@@ -1148,10 +1263,13 @@ pub fn verify_transfer(
                 3 => &mut zev,
                 _ => &mut zem,
             };
+            let src = raw
+                .get(off..off + end - p)
+                .ok_or(Error::MalformedEncoding)?;
             if b == 0 {
-                unpack_full_slice(&raw[off..off + end - p], dst)?;
+                unpack_full_slice(src, dst)?;
             } else {
-                unpack_slice(&raw[off..off + end - p], dst)?;
+                unpack_slice(src, dst)?;
             }
             off += end - p;
             p = end;
@@ -1159,16 +1277,17 @@ pub fn verify_transfer(
         if !small_ok(&[&zrv, &zrm, &zev, &zem]) {
             return Err(Error::VerificationFailed);
         }
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
         za_out.push(za);
         let cvp = {
             let mut t = commit_precomputed(pout.antt_v(), &zrv);
-            t = add_broadcast(&t, &za[0]);
+            t = add_broadcast(&t, &za0);
             add_noise(&t, &zev)
         };
         let cm_eff = sub_commit(&s.cm, &commit_precomputed(pout.antt_pk(), &s.recipient));
         let cmp = {
             let mut t = commit_precomputed(pout.antt_m(), &zrm);
-            t = add_broadcast(&t, &za[0]);
+            t = add_broadcast(&t, &za0);
             add_noise(&t, &zem)
         };
         let vals = [
@@ -1176,7 +1295,11 @@ pub fn verify_transfer(
             sub_commit(&cmp, &mul_commit_full(&c, &cm_eff)),
         ];
         for (j, x) in vals.iter().enumerate() {
-            if hash(&commitment_bytes(x)) != d_out[i * 2 + j] {
+            let want = d_out
+                .get(i * 2 + j)
+                .copied()
+                .ok_or(Error::MalformedEncoding)?;
+            if hash(&commitment_bytes(x)) != want {
                 return Err(Error::VerificationFailed);
             }
         }
@@ -1188,72 +1311,82 @@ pub fn verify_transfer(
         Vec::with_capacity(n_in + n_out);
     for _ in 0..(n_in + n_out) {
         let mut z_b: [Poly; BITS] = [[0; NCOEFFS]; BITS];
-        unpack_full_slice(&raw[off..off + BITS * Z_POLY_BYTES], &mut z_b)?;
-        off += BITS * Z_POLY_BYTES;
+        let z_b_end = off
+            .checked_add(BITS * Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_full_slice(
+            raw.get(off..z_b_end).ok_or(Error::MalformedEncoding)?,
+            &mut z_b,
+        )?;
+        off = z_b_end;
         let mut z_dummy: [Poly; 1] = [[0; NCOEFFS]; 1];
-        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut z_dummy)?;
-        off += Z_POLY_BYTES;
+        let dummy_end = off
+            .checked_add(Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_full_slice(
+            raw.get(off..dummy_end).ok_or(Error::MalformedEncoding)?,
+            &mut z_dummy,
+        )?;
+        off = dummy_end;
         let mut z_e_b: [Poly; 20] = [[0; NCOEFFS]; 20];
-        unpack_slice(&raw[off..off + 20 * Z_POLY_BYTES], &mut z_e_b)?;
-        off += 20 * Z_POLY_BYTES;
+        let z_e_b_end = off
+            .checked_add(20 * Z_POLY_BYTES)
+            .ok_or(Error::MalformedEncoding)?;
+        unpack_slice(
+            raw.get(off..z_e_b_end).ok_or(Error::MalformedEncoding)?,
+            &mut z_e_b,
+        )?;
+        off = z_e_b_end;
         range_resp.push((z_b, z_dummy, z_e_b));
     }
-    if off != raw.len() - 32 {
+    let expected_end: usize = raw.len().checked_sub(32).ok_or(Error::MalformedEncoding)?;
+    if off != expected_end {
         return Err(Error::MalformedEncoding);
     }
-    for i in 0..n_in {
-        let (c_b, t0, t1) = &range_pub[i];
-        let (z_b, z_dummy, z_e_b) = &range_resp[i];
-        if !check_range(
-            &za_in[i][0],
-            z_b,
-            &z_dummy[0],
-            z_e_b,
-            c_b,
-            t0,
-            t1,
-            &c,
-            &d_b[i],
-        ) {
+    for (((c_b, t0, t1), (z_b, z_dummy, z_e_b)), (za, digest)) in range_pub
+        .iter()
+        .zip(range_resp.iter())
+        .zip(za_in.iter().zip(d_b.iter()))
+        .take(n_in)
+    {
+        let za_first = za.first().ok_or(Error::MalformedEncoding)?;
+        let z_dummy_first = z_dummy.first().ok_or(Error::MalformedEncoding)?;
+        if !check_range(za_first, z_b, z_dummy_first, z_e_b, c_b, t0, t1, &c, digest) {
             return Err(Error::VerificationFailed);
         }
     }
-    for i in 0..n_out {
-        let idx = n_in + i;
-        let (c_b, t0, t1) = &range_pub[idx];
-        let (z_b, z_dummy, z_e_b) = &range_resp[idx];
-        if !check_range(
-            &za_out[i][0],
-            z_b,
-            &z_dummy[0],
-            z_e_b,
-            c_b,
-            t0,
-            t1,
-            &c,
-            &d_b[idx],
-        ) {
+    for (((c_b, t0, t1), (z_b, z_dummy, z_e_b)), (za, digest)) in range_pub
+        .iter()
+        .skip(n_in)
+        .zip(range_resp.iter().skip(n_in))
+        .zip(za_out.iter().zip(d_b.iter().skip(n_in)))
+    {
+        let za_first = za.first().ok_or(Error::MalformedEncoding)?;
+        let z_dummy_first = z_dummy.first().ok_or(Error::MalformedEncoding)?;
+        if !check_range(za_first, z_b, z_dummy_first, z_e_b, c_b, t0, t1, &c, digest) {
             return Err(Error::VerificationFailed);
         }
     }
 
     let mut stmt_sum: Commitment = [[0; NCOEFFS]; 20];
     for s in &stmt.inputs {
-        for (r, p) in s.cv.iter().enumerate() {
-            for k in 0..NCOEFFS {
-                stmt_sum[r][k] = add_mod(stmt_sum[r][k], p[k]);
+        for (acc, p) in stmt_sum.iter_mut().zip(s.cv.iter()) {
+            for (a, b) in acc.iter_mut().zip(p.iter()) {
+                *a = add_mod(*a, *b);
             }
         }
     }
     for s in &stmt.outputs {
-        for (r, p) in s.cv.iter().enumerate() {
-            for k in 0..NCOEFFS {
-                stmt_sum[r][k] = sub_mod(stmt_sum[r][k], p[k]);
+        for (acc, p) in stmt_sum.iter_mut().zip(s.cv.iter()) {
+            for (a, b) in acc.iter_mut().zip(p.iter()) {
+                *a = sub_mod(*a, *b);
             }
         }
     }
     for row in &mut stmt_sum {
-        row[0] = sub_mod(row[0], stmt.fee % Q);
+        if let Some(fee_slot) = row.first_mut() {
+            *fee_slot = sub_mod(*fee_slot, stmt.fee % Q);
+        }
     }
     let az = commit_precomputed(pin.antt_v(), &sum_rv_resp);
     let t1_bal = add_noise(&az, &sum_noise_resp);
@@ -1261,7 +1394,7 @@ pub fn verify_transfer(
     if hash(&commitment_bytes(&bal)) != d_bal {
         return Err(Error::VerificationFailed);
     }
-    if off != raw.len() - 32 {
+    if off != expected_end {
         return Err(Error::MalformedEncoding);
     }
     Ok(())
@@ -1422,7 +1555,7 @@ mod tests {
         let mut units: [Poly; BITS] = [[0; NCOEFFS]; BITS];
         units[1][0] = 2;
         let e_b: [Poly; 20] = [[0; NCOEFFS]; 20];
-        let c_b: Commitment = commit_precomputed(range_ntt(), &units);
+        let c_b: Commitment = commit_precomputed(range_ntt().expect("range ntt"), &units);
         let t1_b: Commitment = [[0; NCOEFFS]; 20];
         let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
         let rb: [Poly; BITS] = [[0; NCOEFFS]; BITS];

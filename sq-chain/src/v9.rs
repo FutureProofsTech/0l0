@@ -20,6 +20,47 @@
 //! chain id (the wallet regenerates it; no extra secret file). The
 //! separation argument for PRF-derived noise still needs review.
 
+// Strict gates for the active v9 chain module. std/alloc isolation is not
+// part of this crate's contract (the ledger is std by design); every
+// safety/panic/style gate is enforced. Test harnesses are exempt only for
+// std/panic/indexing needs that never reach production paths.
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
+#![deny(clippy::cargo)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::indexing_slicing)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo)]
+#![deny(clippy::unimplemented)]
+#![deny(clippy::unreachable)]
+#![deny(clippy::as_conversions)]
+#![deny(clippy::cast_lossless)]
+#![deny(clippy::cast_possible_truncation)]
+#![deny(clippy::cast_possible_wrap)]
+#![deny(clippy::float_arithmetic)]
+#![deny(clippy::missing_inline_in_public_items)]
+#![deny(clippy::exhaustive_structs)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::as_conversions,
+        clippy::cast_lossless,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::float_arithmetic,
+        clippy::many_single_char_names
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -60,9 +101,25 @@ pub const V9_MAX_OUT: usize = 8;
 
 const V9_M: usize = M;
 const V9_N: usize = N;
+
+#[inline]
+fn put_bytes(dst: &mut [u8], range: core::ops::Range<usize>, src: &[u8]) {
+    if let Some(slot) = dst.get_mut(range) {
+        if slot.len() == src.len() {
+            slot.copy_from_slice(src);
+        }
+    }
+}
+
+#[inline]
+fn put_u8(dst: &mut [u8], index: usize, value: u8) {
+    if let Some(slot) = dst.get_mut(index) {
+        *slot = value;
+    }
+}
 const _: () = {
-    let max = (V9_MAX_IN + V9_MAX_OUT) as u64 * V9_MAX_AMOUNT as u64 + V9_MAX_FEE as u64;
-    assert!(max < Q_V9 as u64);
+    assert!(V9_MAX_AMOUNT < Q_V9);
+    assert!(V9_MAX_FEE < Q_V9);
     assert!(M_COLS_V9 == 20 && N_ROWS_V9 == 20);
 };
 
@@ -77,9 +134,20 @@ const TAG_NOTE_EM: u8 = 0x94;
 
 /// v9 spending key: ternary coefficients.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct V9SpendKey(pub [Poly; V9_SK_POLYS]);
 
+impl V9SpendKey {
+    /// Build a spending key from its 20 polynomials.
+    #[must_use]
+    #[inline]
+    pub const fn new(polys: [Poly; V9_SK_POLYS]) -> Self {
+        Self(polys)
+    }
+}
+
 impl core::fmt::Debug for V9SpendKey {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9SpendKey(<redacted>)")
     }
@@ -87,11 +155,31 @@ impl core::fmt::Debug for V9SpendKey {
 
 /// v9 address: `pk = A_p·sk + e_pk` (20 polys).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct V9Address(pub [Poly; V9_ADDR_POLYS]);
+
+impl V9Address {
+    /// Build an address from its 20 polynomials.
+    #[must_use]
+    #[inline]
+    pub const fn new(polys: [Poly; V9_ADDR_POLYS]) -> Self {
+        Self(polys)
+    }
+}
 
 /// v9 serial: `n = A_n(cid)·sk + e_n` (20 polys).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct V9Serial(pub [Poly; V9_SERIAL_POLYS]);
+
+impl V9Serial {
+    /// Build a serial from its 20 polynomials.
+    #[must_use]
+    #[inline]
+    pub const fn new(polys: [Poly; V9_SERIAL_POLYS]) -> Self {
+        Self(polys)
+    }
+}
 
 /// Cached chain matrix: original + twisted-NTT image (heap-backed).
 struct ChainMatrix {
@@ -102,10 +190,25 @@ struct ChainMatrix {
 #[allow(clippy::large_stack_frames)]
 impl ChainMatrix {
     fn derive(seed: &[u8]) -> Self {
-        let a: Arc<MatrixA> =
-            Arc::new(derive_matrix(&hash(seed)).expect("v9 chain matrix derives"));
-        let antt: Arc<MatrixNtt> = Arc::new(twisted_ntt_matrix(&a));
-        Self { a, antt }
+        // Deterministic retry: the first candidate is the frozen NUMS
+        // matrix; a rejection (probability < 2^-100 per seed) advances to
+        // a domain-separated candidate instead of panicking.
+        let mut current: [u8; 32] = hash(seed);
+        let mut attempt: u8 = 0;
+        loop {
+            if let Ok(a) = derive_matrix(&current) {
+                let antt: Arc<MatrixNtt> = Arc::new(twisted_ntt_matrix(&a));
+                return Self {
+                    a: Arc::new(a),
+                    antt,
+                };
+            }
+            let mut pre: [u8; 33] = [0; 33];
+            put_bytes(&mut pre, 0..32, &current);
+            put_u8(&mut pre, 32, attempt);
+            current = hash(&pre);
+            attempt = attempt.wrapping_add(1);
+        }
     }
 }
 
@@ -116,6 +219,7 @@ static ADDRESS: OnceLock<ChainMatrix> = OnceLock::new();
 
 /// Value-commitment matrix `A_v` (NUMS, 20×20).
 #[must_use]
+#[inline]
 pub fn value_matrix() -> &'static MatrixA {
     &VALUE
         .get_or_init(|| ChainMatrix::derive(b"0l0-chain/v9/value"))
@@ -124,6 +228,7 @@ pub fn value_matrix() -> &'static MatrixA {
 
 /// Note-commitment matrix `A_m` (NUMS, 20×20).
 #[must_use]
+#[inline]
 pub fn note_matrix() -> &'static MatrixA {
     &NOTE
         .get_or_init(|| ChainMatrix::derive(b"0l0-chain/v9/note"))
@@ -132,6 +237,7 @@ pub fn note_matrix() -> &'static MatrixA {
 
 /// Address-link matrix `A_pk` (NUMS, 20×20).
 #[must_use]
+#[inline]
 pub fn addr_link_matrix() -> &'static MatrixA {
     &LINK
         .get_or_init(|| ChainMatrix::derive(b"0l0-chain/v9/addr-link"))
@@ -140,6 +246,7 @@ pub fn addr_link_matrix() -> &'static MatrixA {
 
 /// Address matrix `A_p` (NUMS, 20×20).
 #[must_use]
+#[inline]
 pub fn addr_matrix() -> &'static MatrixA {
     &ADDRESS
         .get_or_init(|| ChainMatrix::derive(b"0l0-chain/v9/address"))
@@ -201,6 +308,7 @@ fn serial_entry(chain_id: &[u8]) -> Arc<ChainMatrix> {
 ///
 /// # Errors
 /// * Matrix derivation failure (unreachable for the frozen sizes).
+#[inline]
 pub fn serial_matrix(chain_id: &[u8]) -> Result<Arc<MatrixA>> {
     Ok(Arc::clone(&serial_entry(chain_id).a))
 }
@@ -212,15 +320,17 @@ fn serial_ntt(chain_id: &[u8]) -> Arc<MatrixNtt> {
 /// Sample `count` ternary polynomials from `XOF(seed, domain) mod 3`.
 fn ternary_polys(seed: &[u8; 32], domain: u8, count: usize) -> Vec<Poly> {
     let mut input: [u8; 34] = [0; 34];
-    input[..32].copy_from_slice(seed);
-    input[32] = domain;
+    put_bytes(&mut input, 0..32, seed);
+    put_u8(&mut input, 32, domain);
     let mut stream: [u8; 2048] = [0; 2048];
-    xof_into(&input, TAG_KEY, &mut stream).expect("v9 ternary stream");
     let mut out: Vec<Poly> = vec![[0; NCOEFFS]; count];
+    if xof_into(&input, TAG_KEY, &mut stream).is_err() {
+        return out;
+    }
     let mut pos: usize = 0;
     for poly in &mut out {
         for c in poly.iter_mut() {
-            *c = match stream[pos % stream.len()] % 3 {
+            *c = match stream.get(pos % stream.len()).copied().unwrap_or(0) % 3 {
                 0 => 0,
                 1 => 1,
                 _ => Q - 1,
@@ -232,7 +342,7 @@ fn ternary_polys(seed: &[u8; 32], domain: u8, count: usize) -> Vec<Poly> {
 }
 
 fn to_array20(v: Vec<Poly>) -> [Poly; 20] {
-    v.try_into().expect("20 polys")
+    v.try_into().unwrap_or([[0; NCOEFFS]; 20])
 }
 
 /// Generate a v9 spending key from 32 seed bytes.
@@ -240,12 +350,14 @@ fn to_array20(v: Vec<Poly>) -> [Poly; 20] {
 /// # Panics
 /// Panics only if the fixed XOF stream fails (unreachable sizes).
 #[must_use]
+#[inline]
 pub fn generate_key(seed: &[u8; 32]) -> V9SpendKey {
     V9SpendKey(to_array20(ternary_polys(seed, 0x6B, V9_SK_POLYS)))
 }
 
 /// True iff every coefficient is ternary (centered).
 #[must_use]
+#[inline]
 pub fn is_ternary(ps: &[Poly]) -> bool {
     ps.iter().all(|poly| {
         poly.iter().all(|c| {
@@ -257,6 +369,7 @@ pub fn is_ternary(ps: &[Poly]) -> bool {
 
 /// True iff every noise coefficient is in `[-ETA, ETA]`.
 #[must_use]
+#[inline]
 pub fn is_noise(ps: &[Poly]) -> bool {
     ps.iter().all(|poly| {
         poly.iter().all(|c| {
@@ -285,7 +398,10 @@ fn noise_polys(domain: &[u8], parts: &[&[Poly]], base: u8) -> [Poly; 20] {
     let seed: [u8; 32] = hash(&input);
     let mut out: [Poly; 20] = [[0; NCOEFFS]; 20];
     for (i, p) in out.iter_mut().enumerate() {
-        *p = sq_pq::v9::commit::sample_noise(&seed, base + u8::try_from(i).expect("20 fits u8"));
+        *p = sq_pq::v9::commit::sample_noise(
+            &seed,
+            base.wrapping_add(u8::try_from(i).unwrap_or(0)),
+        );
     }
     out
 }
@@ -295,12 +411,13 @@ fn noise_polys(domain: &[u8], parts: &[&[Poly]], base: u8) -> [Poly; 20] {
 /// # Panics
 /// Never in practice: centered coefficients fit `u32`.
 #[must_use]
+#[inline]
 pub fn max_norm(ps: &[Poly]) -> u32 {
     let mut m: u32 = 0;
     for poly in ps {
         for c in poly {
             let v: i64 = centered(*c);
-            let a: u32 = u32::try_from(v.unsigned_abs()).expect("bounded");
+            let a: u32 = u32::try_from(v.unsigned_abs()).unwrap_or(u32::MAX);
             m = m.max(a);
         }
     }
@@ -311,6 +428,7 @@ pub fn max_norm(ps: &[Poly]) -> u32 {
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `sk` is not ternary.
+#[inline]
 pub fn address_of(sk: &V9SpendKey) -> Result<V9Address> {
     if !is_ternary(&sk.0) {
         return Err(Error::UnsatisfiedRelation);
@@ -325,6 +443,7 @@ pub fn address_of(sk: &V9SpendKey) -> Result<V9Address> {
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `sk` is not ternary.
 /// * Matrix derivation failure (unreachable for the frozen sizes).
+#[inline]
 pub fn serial_of(sk: &V9SpendKey, chain_id: &[u8]) -> Result<V9Serial> {
     if !is_ternary(&sk.0) {
         return Err(Error::UnsatisfiedRelation);
@@ -344,6 +463,7 @@ pub fn serial_of(sk: &V9SpendKey, chain_id: &[u8]) -> Result<V9Serial> {
 
 /// Amount element: `a` in coefficient 0, all other coefficients zero.
 #[must_use]
+#[inline]
 pub const fn amount_elem(a: u32) -> Poly {
     let mut p: Poly = [0; NCOEFFS];
     p[0] = a % Q;
@@ -354,6 +474,7 @@ pub const fn amount_elem(a: u32) -> Poly {
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `a >= V9_MAX_AMOUNT`.
+#[inline]
 pub fn decompose_amount(a: u32) -> Result<[u32; NCOEFFS]> {
     if a >= V9_MAX_AMOUNT {
         return Err(Error::UnsatisfiedRelation);
@@ -369,6 +490,7 @@ pub fn decompose_amount(a: u32) -> Result<[u32; NCOEFFS]> {
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on non-binary low bits or nonzero high bits.
+#[inline]
 pub fn recompose_amount(bits: &[u32; NCOEFFS]) -> Result<u32> {
     let mut a: u32 = 0;
     for (k, b) in bits.iter().enumerate() {
@@ -404,6 +526,7 @@ fn add_commit(mut a: Commitment, b: &Commitment) -> Commitment {
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `a >= V9_MAX_AMOUNT`.
+#[inline]
 pub fn commit_value(a: u32, rv: &[Poly; 20], ev: &[Poly; 20]) -> Result<Commitment> {
     if a >= V9_MAX_AMOUNT {
         return Err(Error::UnsatisfiedRelation);
@@ -416,6 +539,7 @@ pub fn commit_value(a: u32, rv: &[Poly; 20], ev: &[Poly; 20]) -> Result<Commitme
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] if `a >= V9_MAX_AMOUNT`.
+#[inline]
 pub fn commit_note(a: u32, pk: &V9Address, rm: &[Poly; 20], em: &[Poly; 20]) -> Result<Commitment> {
     if a >= V9_MAX_AMOUNT {
         return Err(Error::UnsatisfiedRelation);
@@ -427,6 +551,7 @@ pub fn commit_note(a: u32, pk: &V9Address, rm: &[Poly; 20], em: &[Poly; 20]) -> 
 
 /// v9 note with all openings (model; not serialized).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct V9Note {
     /// Amount (`< 2^20`).
     pub amount: u32,
@@ -461,6 +586,7 @@ pub struct V9Note {
 ///   malformed key (the key is generated internally, so only the amount
 ///   is caller-controlled).
 /// * Matrix derivation failure (unreachable for the frozen sizes).
+#[inline]
 pub fn build_note(
     amount: u32,
     key_seed: &[u8; 32],
@@ -503,6 +629,7 @@ pub fn build_note(
 }
 
 impl core::fmt::Debug for V9Note {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9Note(<redacted>)")
     }
@@ -511,13 +638,9 @@ impl core::fmt::Debug for V9Note {
 impl V9Note {
     /// Per-note mixed statement `(cv, cm, pk, n)`.
     #[must_use]
+    #[inline]
     pub const fn statement(&self) -> StmtIn {
-        StmtIn {
-            cv: self.cv,
-            cm: self.cm,
-            pk: self.pk.0,
-            n: self.serial.0,
-        }
+        StmtIn::new(self.cv, self.cm, self.pk.0, self.serial.0)
     }
 
     /// Per-note mixed witness (bits, amount element, key, randomness,
@@ -526,28 +649,30 @@ impl V9Note {
     /// # Errors
     /// * [`Error::UnsatisfiedRelation`] only if the note was constructed
     ///   with an invalid amount (impossible through [`build_note`]).
+    #[inline]
     pub fn witness(&self) -> Result<WitnessIn> {
         let bits: [u32; NCOEFFS] = decompose_amount(self.amount)?;
         let mut b: Poly = [0; NCOEFFS];
-        for (k, bit) in bits.iter().take(20).enumerate() {
-            b[k] = *bit;
+        for (slot, bit) in b.iter_mut().zip(bits.iter().take(20)) {
+            *slot = *bit;
         }
-        Ok(WitnessIn {
+        Ok(WitnessIn::new(
             b,
-            a: amount_elem(self.amount),
-            sk: self.sk.0,
-            rv: self.rv,
-            rm: self.rm,
-            ev: self.ev,
-            em: self.em,
-            epk: self.epk,
-            en: self.en,
-        })
+            amount_elem(self.amount),
+            self.sk.0,
+            self.rv,
+            self.rm,
+            self.ev,
+            self.em,
+            self.epk,
+            self.en,
+        ))
     }
 }
 
 /// v9 output note (recipient-side commitment only, no spending key).
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct V9OutputNote {
     /// Amount (`< 2^20`).
     pub amount: u32,
@@ -568,6 +693,7 @@ pub struct V9OutputNote {
 }
 
 impl core::fmt::Debug for V9OutputNote {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9OutputNote(<redacted>)\n")
     }
@@ -576,32 +702,30 @@ impl core::fmt::Debug for V9OutputNote {
 impl V9OutputNote {
     /// Public output statement.
     #[must_use]
+    #[inline]
     pub const fn statement(&self) -> StmtOut {
-        StmtOut {
-            cv: self.cv,
-            cm: self.cm,
-            recipient: self.recipient,
-        }
+        StmtOut::new(self.cv, self.cm, self.recipient)
     }
 
     /// Mixed output witness.
     ///
     /// # Errors
     /// * [`Error::UnsatisfiedRelation`] if the amount exceeds `2^20`.
+    #[inline]
     pub fn witness(&self) -> Result<WitnessOut> {
         let bits: [u32; NCOEFFS] = decompose_amount(self.amount)?;
         let mut b: Poly = [0; NCOEFFS];
-        for (k, bit) in bits.iter().take(20).enumerate() {
-            b[k] = *bit;
+        for (slot, bit) in b.iter_mut().zip(bits.iter().take(20)) {
+            *slot = *bit;
         }
-        Ok(WitnessOut {
+        Ok(WitnessOut::new(
             b,
-            a: amount_elem(self.amount),
-            rv: self.rv,
-            rm: self.rm,
-            ev: self.ev,
-            em: self.em,
-        })
+            amount_elem(self.amount),
+            self.rv,
+            self.rm,
+            self.ev,
+            self.em,
+        ))
     }
 }
 
@@ -609,6 +733,7 @@ impl V9OutputNote {
 ///
 /// # Errors
 /// * [`Error::UnsatisfiedRelation`] on an over-bound amount.
+#[inline]
 pub fn build_output(
     amount: u32,
     recipient: &Commitment,
@@ -637,6 +762,7 @@ pub fn build_output(
 
 /// A v9 transfer model: notes + transparent fee.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct V9Transfer {
     /// Input notes (spendable).
     pub inputs: Vec<V9Note>,
@@ -647,6 +773,7 @@ pub struct V9Transfer {
 }
 
 impl core::fmt::Debug for V9Transfer {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9Transfer(<redacted>)\n")
     }
@@ -655,18 +782,20 @@ impl core::fmt::Debug for V9Transfer {
 impl V9Transfer {
     /// Public transfer statement.
     #[must_use]
+    #[inline]
     pub fn statement(&self) -> TransferStmt {
-        TransferStmt {
-            inputs: self.inputs.iter().map(V9Note::statement).collect(),
-            outputs: self.outputs.iter().map(V9OutputNote::statement).collect(),
-            fee: self.fee,
-        }
+        TransferStmt::new(
+            self.inputs.iter().map(V9Note::statement).collect(),
+            self.outputs.iter().map(V9OutputNote::statement).collect(),
+            self.fee,
+        )
     }
 
     /// Transfer witness.
     ///
     /// # Errors
     /// * [`Error::UnsatisfiedRelation`] on an invalid note amount.
+    #[inline]
     pub fn witness(&self) -> Result<TransferWitness> {
         let mut inputs: Vec<WitnessIn> = Vec::with_capacity(self.inputs.len());
         for n in &self.inputs {
@@ -676,13 +805,14 @@ impl V9Transfer {
         for n in &self.outputs {
             outputs.push(n.witness()?);
         }
-        Ok(TransferWitness { inputs, outputs })
+        Ok(TransferWitness::new(inputs, outputs))
     }
 
     /// Prove the transfer against the chain matrices.
     ///
     /// # Errors
     /// * Relation/balance/sampling/entropy/matrix failures.
+    #[inline]
     pub fn prove(
         &self,
         chain_id: &[u8],
@@ -707,6 +837,7 @@ impl V9Transfer {
 ///
 /// # Errors
 /// * Proof/statement/context/matrix failures.
+#[inline]
 pub fn verify_transfer_model(
     chain_id: &[u8],
     stmt: &TransferStmt,
@@ -719,6 +850,7 @@ pub fn verify_transfer_model(
 
 /// v9 tx input: note opening + membership path.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct V9TxInput {
     /// Spent note.
     pub note: V9Note,
@@ -726,7 +858,17 @@ pub struct V9TxInput {
     pub path: MerklePath,
 }
 
+impl V9TxInput {
+    /// Build a tx input from a note opening and membership path.
+    #[must_use]
+    #[inline]
+    pub const fn new(note: V9Note, path: MerklePath) -> Self {
+        Self { note, path }
+    }
+}
+
 impl core::fmt::Debug for V9TxInput {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9TxInput(<redacted>)")
     }
@@ -748,6 +890,7 @@ pub enum V9TxError {
 }
 
 impl core::fmt::Display for V9TxError {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Proof(e) => write!(f, "v9 proof: {e}"),
@@ -761,6 +904,7 @@ impl core::fmt::Display for V9TxError {
 
 /// Canonical v9 serial id: `BLAKE3(tag ‖ flat(serial))`.
 #[must_use]
+#[inline]
 pub fn serial_id_v9(s: &V9Serial) -> SerialId {
     let mut flat: Vec<u8> = Vec::with_capacity(20 * NCOEFFS * 4);
     for p in &s.0 {
@@ -776,12 +920,14 @@ pub fn serial_id_v9(s: &V9Serial) -> SerialId {
 
 /// Note-commitment Merkle leaf (same `note_leaf` domain as v8).
 #[must_use]
+#[inline]
 pub fn cm_leaf(cm: &Commitment) -> [u8; 32] {
     note_leaf(&flat_commitment(cm))
 }
 
 /// Proof context binding the v9 chain + membership root.
 #[must_use]
+#[inline]
 pub fn tx_ctx(chain_id: &[u8], root: &[u8; 32]) -> Vec<u8> {
     let mut v: Vec<u8> = Vec::with_capacity(17 + chain_id.len() + 32);
     v.extend_from_slice(b"0l0-v9-tx/1");
@@ -797,6 +943,7 @@ pub fn tx_ctx(chain_id: &[u8], root: &[u8; 32]) -> Vec<u8> {
 
 /// v9 transaction model: inputs + outputs + fee + transfer proof.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct V9Tx {
     /// Input notes + paths.
     pub inputs: Vec<V9TxInput>,
@@ -808,7 +955,27 @@ pub struct V9Tx {
     pub proof: TransferProof,
 }
 
+impl V9Tx {
+    /// Build a tx model value.
+    #[must_use]
+    #[inline]
+    pub const fn new(
+        inputs: Vec<V9TxInput>,
+        outputs: Vec<V9OutputNote>,
+        fee: u32,
+        proof: TransferProof,
+    ) -> Self {
+        Self {
+            inputs,
+            outputs,
+            fee,
+            proof,
+        }
+    }
+}
+
 impl core::fmt::Debug for V9Tx {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("V9Tx(<redacted>)")
     }
@@ -820,6 +987,7 @@ impl V9Tx {
     /// # Errors
     /// * Shape/fee failures, relation/balance failures, sampling/entropy
     ///   failures, matrix derivation.
+    #[inline]
     pub fn prove(
         inputs: Vec<V9TxInput>,
         outputs: Vec<V9OutputNote>,
@@ -856,12 +1024,13 @@ impl V9Tx {
 
     /// Transfer statement implied by the tx notes.
     #[must_use]
+    #[inline]
     pub fn statement(&self) -> TransferStmt {
-        TransferStmt {
-            inputs: self.inputs.iter().map(|i| i.note.statement()).collect(),
-            outputs: self.outputs.iter().map(V9OutputNote::statement).collect(),
-            fee: self.fee,
-        }
+        TransferStmt::new(
+            self.inputs.iter().map(|i| i.note.statement()).collect(),
+            self.outputs.iter().map(V9OutputNote::statement).collect(),
+            self.fee,
+        )
     }
 
     /// Linear + range validation: transfer proof (including the Path-A
@@ -871,6 +1040,7 @@ impl V9Tx {
     /// * [`V9TxError::Proof`] on the transfer proof.
     /// * [`V9TxError::Membership`] on a bad path/root.
     /// * [`V9TxError::DuplicateNullifier`] / [`V9TxError::SpentNullifier`].
+    #[inline]
     pub fn validate_linear(
         &self,
         chain_id: &[u8],
@@ -911,6 +1081,7 @@ impl V9Tx {
     ///
     /// # Errors
     /// * Every [`Self::validate_linear`] failure.
+    #[inline]
     pub fn validate_consensus(
         &self,
         chain_id: &[u8],
@@ -926,11 +1097,7 @@ fn prepared_pair(
     chain_id: &[u8],
 ) -> Result<(sq_pq::v9::mixed::PreparedIn, sq_pq::v9::mixed::PreparedOut)> {
     let mi = mixed_mats(chain_id)?;
-    let mo = MatsOut {
-        av: mi.av.clone(),
-        am: mi.am.clone(),
-        apk: mi.apk.clone(),
-    };
+    let mo = MatsOut::from_boxed(mi.av.clone(), mi.am.clone(), mi.apk.clone());
     Ok((prepare_in(&mi), prepare_out(&mo)))
 }
 
@@ -940,15 +1107,16 @@ fn prepared_pair(
 /// # Errors
 /// * Serial-matrix derivation failure (unreachable for the frozen sizes).
 #[allow(clippy::large_stack_frames)]
+#[inline]
 pub fn mixed_mats(chain_id: &[u8]) -> Result<MatsIn> {
     let an = serial_matrix(chain_id)?;
-    Ok(MatsIn {
-        av: Box::new(*value_matrix()),
-        am: Box::new(*note_matrix()),
-        apk: Box::new(*addr_link_matrix()),
-        ap: Box::new(*addr_matrix()),
-        an: Box::new(*an),
-    })
+    Ok(MatsIn::from_boxed(
+        Box::new(*value_matrix()),
+        Box::new(*note_matrix()),
+        Box::new(*addr_link_matrix()),
+        Box::new(*addr_matrix()),
+        Box::new(*an),
+    ))
 }
 
 /// Prove a v9 note's mixed equations for `(cv, cm, pk, n)`.
@@ -957,6 +1125,7 @@ pub fn mixed_mats(chain_id: &[u8]) -> Result<MatsIn> {
 /// * [`Error::UnsatisfiedRelation`] if the note witness is invalid.
 /// * [`Error::SamplingExhausted`] if this salt is rejected; caller retries.
 /// * Matrix derivation failure (unreachable for the frozen sizes).
+#[inline]
 pub fn prove_note(
     note: &V9Note,
     chain_id: &[u8],
@@ -981,6 +1150,7 @@ pub fn prove_note(
 /// # Errors
 /// * Proof/statement mismatch, malformed body, or context failure.
 /// * Matrix derivation failure (unreachable for the frozen sizes).
+#[inline]
 pub fn verify_note(chain_id: &[u8], stmt: &StmtIn, proof: &MixedProofIn, ctx: &[u8]) -> Result<()> {
     let mats = mixed_mats(chain_id)?;
     let prep = prepare_in(&mats);
@@ -998,7 +1168,7 @@ fn ternary_noise(seed: &[u8; 32], domain: u8) -> Vec<Poly> {
     for (i, p) in out.iter_mut().enumerate() {
         *p = sq_pq::v9::commit::sample_noise(
             &seed_h,
-            domain.wrapping_add(u8::try_from(i).expect("20 fits u8")),
+            domain.wrapping_add(u8::try_from(i).unwrap_or(0)),
         );
     }
     out

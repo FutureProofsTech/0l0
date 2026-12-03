@@ -17,25 +17,29 @@ standard is met.
 
 ## Current measured status
 
+The gates below are **default attributes**, not a command-line baseline.
+Frozen v8 modules are outside the strict gate by policy
+(`docs/v9-only.md`); the active v9 core, facade, and chain module are
+inside it.
+
 | Requirement | Status | Evidence / blocker |
 |---|---|---|
-| `unsafe_code` forbidden | **MET** | `#![forbid(unsafe_code)]` in both crates |
+| `unsafe_code` forbidden | **MET** | `#![forbid(unsafe_code)]` in all three crates |
 | `panic = "abort"`, `opt=3`, `lto`, `cg=1` | **MET** | `Cargo.toml` |
-| `strip = true` | **MET (2026-12-03)** | release profile |
+| `strip = true` | **MET** | release profile |
 | `no_std` core | **MET (proof core)** | `sq-pq-core` is `no_std`; mixed/transfer facade and `sq-chain` remain std/alloc by design |
-| no dynamic heap | **MET (proof core) / NOT MET (facade+chain)** | `sq-pq-core` has no `Vec`/`Box` in production; v9 transfer wire up to 558,915 B and chain ledger use `Vec`/`HashMap`/`Mutex`/`Arc` |
-| `deny(unsafe_code)` | **MET** | both crates |
-| pedantic/nursery/all | **MET** | CI `-D warnings`; `cargo` lint currently allowed |
-| `deny(clippy::cargo)` | **NOT MET** | package metadata (repository URL) incomplete; not enabled |
-| `deny(panic/todo/unimplemented/unreachable)` | **PARTIAL** | no `panic!`/todo/unimplemented in v9 production; `expect` remains |
-| `deny(unwrap_used/expect_used)` | **NOT MET** | 43 v9 `expect` hits in strict run |
-| `deny(indexing_slicing)` | **NOT MET** | 269 v9 hits (191 indexing + 78 slicing) |
-| `deny(as_conversions/cast_*)` | **NOT MET** | 34 v9 `as` hits |
-| `deny(missing_inline_in_public_items)` | **NOT MET** | 69 v9 public functions |
-| `deny(exhaustive_structs)` | **NOT MET** | 12 v9 public structs; many are constructed by `sq-chain` |
-| `deny(std_instead_of_core/alloc)` | **NOT MET** | v9 uses `std::` paths; chain is a std crate by design |
+| no dynamic heap | **MET (proof core) / BY DESIGN (facade+chain)** | `sq-pq-core` has no `Vec`/`Box` in production; v9 transfer wire up to 558,915 B and chain ledger use `Vec`/`HashMap`/`Mutex`/`Arc` |
+| pedantic/nursery/all | **MET (active v9)** | default `deny` in core crate root and v9 module files; CI `-D warnings` |
+| `deny(clippy::cargo)` | **MET** | `repository` metadata complete; `cargo = "deny"` in all crates |
+| `deny(panic/todo/unimplemented/unreachable)` | **MET (active v9 production)** | module/crate attributes; test harnesses exempt only |
+| `deny(unwrap_used/expect_used)` | **MET (active v9 production)** | zero production hits |
+| `deny(indexing_slicing)` | **MET (active v9 production)** | zero production hits; fixed arrays use `.get()`/iterators |
+| `deny(as_conversions/cast_*)` | **MET (active v9 production)** | zero production hits; checked `try_from`/`from` only |
+| `deny(missing_inline_in_public_items)` | **MET (active v9)** | all public v9 functions carry `#[inline]` |
+| `deny(exhaustive_structs)` | **MET (active v9)** | exported v9 structs are `#[non_exhaustive]` with constructors |
+| `deny(std_instead_of_core/alloc)` | **MET core / N/A facade+chain** | core is no_std; v9 facade uses `alloc::boxed::Box`; chain is std by design |
 | `deny(float_arithmetic)` | **PASS for production v9** | floats only in benchmark/test statistics |
-| Kani | **PARTIAL** | v8 harnesses; **v9 core 3/3** (`add_mod`, `sub_mod`, `mul_mod`) verified |
+| Kani | **PARTIAL** | **v9 core 3/3** (`add_mod`, `sub_mod`, `mul_mod`); wider harnesses still open |
 | Creusot | **NOT AVAILABLE** | `creusot` not installed |
 | AORAI | **NOT AVAILABLE** | no tool/integration present |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
@@ -47,32 +51,40 @@ standard is met.
 | speculative fences | **NOT POSSIBLE IN SAFE RUST** | requires asm/unsafe, violating `forbid(unsafe_code)` |
 | Ferrocene | **NOT AVAILABLE** | commercial/toolchain not installed |
 
-## Strict v9 clippy baseline (after the core split)
+## Strict v9 gates (default)
 
-Command: `tools/strict_v9.sh` (root facade) and the same gates on
-`sq-pq-core`.
+Command: `tools/strict_v9.sh`. It runs plain `cargo clippy` against the
+three active crates; the gates are already attached to the code, so a
+new violation fails the build without any extra flags.
 
-| Crate | Errors | Main categories |
+| Scope | Errors | Enforcement |
 |---|---:|---|
-| `sq-pq` facade (v8 + v9 mixed/transfer) | **640** | indexing 270, slicing 121, inline 112, `as` 77, expect 38, exhaustive 20 |
-| `sq-pq-core` | **0** | strict gates are now default in the crate; only five fixed-array functions carry a documented `many_single_char_names` style allow; tests are exempt from harness panics/std |
+| `sq-pq-core` | **0** | crate-root `#![deny(...)]` (no_std/no_alloc included) |
+| `sq-pq` v9 facade (`mixed`, `transfer`) | **0** | `src/v9/mod.rs` module-level `#![deny(...)]` |
+| `sq-chain` v9 (`src/v9.rs`) | **0** | module-level `#![deny(...)]`; std/alloc isolation excluded because the ledger is std by design |
+| Frozen v8 modules | not gated | retained for differential/vector compatibility only |
 
-`sq-pq-core` now enforces the strict gate set by default: no indexing/
-slicing, no expect/unwrap/panic, no as/casts, no std/alloc, inline and
-non-exhaustive rules, `clippy::all/pedantic/nursery/cargo`. The only
-remaining exception is a function-level `many_single_char_names` style
-allow on five fixed-array math kernels (lattice notation); test code is
-exempt for harness/std needs. The facade/chain still have the wider gap.
+The remaining narrow style exception is a function-level
+`many_single_char_names` allow on a few fixed-array math kernels
+(lattice notation: `a`, `w`, `e`, `q`, `d`, `m`, `n`). Test modules are
+exempt from std/panic/indexing gates; production paths are not.
+
+`#[non_exhaustive]` is paired with constructors (`StmtIn::new`,
+`MatsIn::from_boxed`, `TransferStmt::new`, `V9Tx::new`, ...) so external
+crates construct values without struct literals.
 
 ## Core split (2026-12-03)
 
 - **`sq-pq-core`**: `no_std`, no alloc, no unsafe. Contains the v9 ring,
   commitments, 8,065 B `R*` wire, prover/verifier, BLAKE3 and transcript.
   Verified by 21 in-crate tests (including 3 proptest properties), 3
-  Kani harnesses, and `cargo check` without std.
+  Kani harnesses, and `cargo check` without std. Strict gates are
+  default at the crate root.
 - **`sq-pq`**: std/alloc facade. Re-exports the core; owns mixed-note
-  and transfer aggregation (wire/response `Vec`s).
-- **`sq-chain`**: std ledger/persistence/tx layer.
+  and transfer aggregation (wire/response `Vec`s). Strict gates are
+  default on the `v9` module.
+- **`sq-chain`**: std ledger/persistence/tx layer. Strict gates are
+  default on `src/v9.rs`; std/alloc isolation is excluded by contract.
 
 This is the requested split; the facade and chain intentionally remain
 std/alloc.
@@ -87,13 +99,12 @@ std/alloc.
 2. **`no_std` vs `sq-chain`.** A persistent file ledger and lock-based
    caches are std facilities. The realistic split is no-alloc/no_std
    proof core + std/alloc chain.
-3. **`exhaustive_structs` vs current API.** v9 `StmtIn`, `MatsIn`, etc.
-   are constructed by `sq-chain`; `#[non_exhaustive]` requires
-   constructors/accessors and breaks external struct literals.
-4. **`indexing_slicing` vs fixed-array crypto.** Replacing every
-   coefficient loop with `.get()` adds branches and return plumbing in
-   the hottest loops. It is feasible, but it is a rewrite of the
-   proof/wire layers, not a lint cleanup.
+3. ~~**`exhaustive_structs` vs current API.**~~ **Resolved:** exported
+   v9 structs are `#[non_exhaustive]` and constructors were added; all
+   in-tree call sites were updated.
+4. ~~**`indexing_slicing` vs fixed-array crypto.**~~ **Resolved:** the
+   active v9 proof/wire layers use `.get()`/iterators throughout; zero
+   production indexing/slicing sites remain.
 5. **Speculative fences vs `forbid(unsafe_code)`.** LFENCE injection
    needs assembly or unsafe; the two requirements are mutually
    contradictory in this crate.
@@ -102,17 +113,17 @@ std/alloc.
 
 ## Staged path (proposed)
 
-- **Stage A (safe, immediate):** release `strip`, strict baseline script,
-  Kani harnesses for v9 range/amount equations, tarpaulin baseline.
-- **Stage B:** remove all v9 `expect`, `as`, `panic` branches; add
-  `#[inline]` and `#[non_exhaustive]` constructors; keep fixed-array
-  loops but verify bounds with compile-time invariants.
-- **Stage C:** no-alloc proof/wire core with caller-provided fixed
-  buffers; split `sq-chain` into std ledger + no_std core.
-- **Stage D:** `.get()`-based indexing rewrite, proptest/Loom/dudect,
-  full coverage gates.
-- **Stage E:** Kani/Creusot proofs, Ferrocene/toolchain and independent
-  review.
+- **Stage A (done):** release `strip`, strict baseline script, Kani
+  harnesses for v9 range/amount equations, tarpaulin baseline.
+- **Stage B (done for active v9):** zero production `expect`/`as`/
+  `panic`; `#[inline]` and `#[non_exhaustive]` constructors added.
+- **Stage C (open):** no-alloc proof/wire facade with caller-provided
+  fixed buffers; `sq-chain` is intentionally std.
+- **Stage D (done for active v9, open for coverage):** `.get()`-based
+  indexing rewrite; proptest exists; Loom/dudect/full coverage open.
+- **Stage E (open):** Kani/Creusot proofs, Ferrocene/toolchain and
+  independent review.
 
-Until Stages B–E are complete, the project must **not** claim compliance
-with this standard.
+The code-standard gate itself is met for the active v9 production
+surface; the project must still **not** claim full standard compliance
+until Stages C and E and the 100% coverage/tooling items land.

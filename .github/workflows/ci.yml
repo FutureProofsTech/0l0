@@ -36,6 +36,8 @@ jobs:
       - run: cargo test --locked
       - run: cargo test --release --locked
       - run: cargo clippy --all-targets --locked
+      - name: strict v9 gates (default attrs)
+        run: ./tools/strict_v9.sh
       - run: cargo fmt --check
       - run: cargo doc --no-deps --locked # intra-doc links rotted silently before
       - name: v9 no_std core

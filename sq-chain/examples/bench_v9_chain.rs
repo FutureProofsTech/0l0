@@ -36,10 +36,7 @@ fn run() {
     let mut tree = MerkleTree::new();
     let idx = tree.insert(cm_leaf(&in0.cm)).expect("leaf");
     let root = tree.root();
-    let inputs = vec![V9TxInput {
-        note: in0,
-        path: tree.path(idx).expect("path"),
-    }];
+    let inputs = vec![V9TxInput::new(in0, tree.path(idx).expect("path"))];
     let outputs = vec![out0, out1];
     let entropy: [u8; 32] = [0xE4; 32];
     let mut salts: Vec<[u8; 32]> = Vec::new();

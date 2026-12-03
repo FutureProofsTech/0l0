@@ -70,15 +70,7 @@ fn make_input(mi: &sq_pq::v9::mixed::MatsIn, seed: &[u8; 32], amount: u32) -> (W
     );
     let link = commit(&mi.apk, &s.pk);
     let cm = add_comm(cm0, &link);
-    (
-        w,
-        StmtIn {
-            cv,
-            cm,
-            pk: s.pk,
-            n: s.n,
-        },
-    )
+    (w, StmtIn::new(cv, cm, s.pk, s.n))
 }
 
 fn make_output(
@@ -112,14 +104,7 @@ fn make_output(
     );
     let link = commit(&mo.apk, recipient);
     let cm = add_comm(cm0, &link);
-    (
-        w,
-        StmtOut {
-            cv,
-            cm,
-            recipient: *recipient,
-        },
-    )
+    (w, StmtOut::new(cv, cm, *recipient))
 }
 
 fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
@@ -132,11 +117,7 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
 #[allow(clippy::large_stack_frames)]
 fn main() {
     let mi = derive_mats_in(&[11; 32]).expect("mats");
-    let mo = MatsOut {
-        av: mi.av.clone(),
-        am: mi.am.clone(),
-        apk: mi.apk.clone(),
-    };
+    let mo = MatsOut::from_boxed(mi.av.clone(), mi.am.clone(), mi.apk.clone());
     let pin = prepare_in(&mi);
     let pout = prepare_out(&mo);
     let (wi0, si0) = make_input(&mi, &[41; 32], 600);
@@ -144,15 +125,8 @@ fn main() {
     let recipient = si0.pk;
     let (wo0, so0) = make_output(&mo, &recipient, &[43; 32], 500);
     let (wo1, so1) = make_output(&mo, &recipient, &[44; 32], 493);
-    let stmt = TransferStmt {
-        inputs: vec![si0, si1],
-        outputs: vec![so0, so1],
-        fee: 7,
-    };
-    let wit = TransferWitness {
-        inputs: vec![wi0, wi1],
-        outputs: vec![wo0, wo1],
-    };
+    let stmt = TransferStmt::new(vec![si0, si1], vec![so0, so1], 7);
+    let wit = TransferWitness::new(vec![wi0, wi1], vec![wo0, wo1]);
     let mut salts: Vec<[u8; 32]> = Vec::new();
     for i in 0..2000u32 {
         let mut salt: [u8; 32] = [0x61; 32];
@@ -193,15 +167,8 @@ fn main() {
     let recipient = si.pk;
     let (wo0, so0) = make_output(&mo, &recipient, &[52; 32], 500);
     let (wo1, so1) = make_output(&mo, &recipient, &[53; 32], 493);
-    let stmt1 = TransferStmt {
-        inputs: vec![si],
-        outputs: vec![so0, so1],
-        fee: 7,
-    };
-    let wit_1x2 = TransferWitness {
-        inputs: vec![wi],
-        outputs: vec![wo0, wo1],
-    };
+    let stmt1 = TransferStmt::new(vec![si], vec![so0, so1], 7);
+    let wit_1x2 = TransferWitness::new(vec![wi], vec![wo0, wo1]);
     let mut salts1: Vec<[u8; 32]> = Vec::new();
     for i in 0..2000u32 {
         let mut salt: [u8; 32] = [0x62; 32];
@@ -258,15 +225,8 @@ fn main() {
         outs_wit.push(w);
         outs_stmt.push(st);
     }
-    let stmt8 = TransferStmt {
-        inputs: ins_stmt,
-        outputs: outs_stmt,
-        fee: 8,
-    };
-    let wit8 = TransferWitness {
-        inputs: ins_wit,
-        outputs: outs_wit,
-    };
+    let stmt8 = TransferStmt::new(ins_stmt, outs_stmt, 8);
+    let wit8 = TransferWitness::new(ins_wit, outs_wit);
     let mut p8 = None;
     for i in 0..40u32 {
         let mut salt: [u8; 32] = [0x63; 32];

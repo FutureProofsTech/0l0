@@ -24,7 +24,7 @@
 //! for value-bearing notes until Path A (or B1) lands and re-adds the
 //! bit block with a checked predicate.
 
-use std::boxed::Box;
+use alloc::boxed::Box;
 
 use crate::error::{Error, Result};
 use crate::hash::{hash, xof_into};
@@ -87,8 +87,65 @@ const OUT_OFF: [usize; 6] = [
     DIG_OUT + 81 * Z_POLY_BYTES,
 ];
 
+#[inline]
+fn put_bytes(dst: &mut [u8], range: core::ops::Range<usize>, src: &[u8]) {
+    if let Some(slot) = dst.get_mut(range) {
+        if slot.len() == src.len() {
+            slot.copy_from_slice(src);
+        }
+    }
+}
+
+#[inline]
+fn put_u8(dst: &mut [u8], index: usize, value: u8) {
+    if let Some(slot) = dst.get_mut(index) {
+        *slot = value;
+    }
+}
+
+#[inline]
+fn read4(src: &[u8], offset: usize) -> [u8; 4] {
+    src.get(offset..offset + 4)
+        .and_then(|raw| <[u8; 4]>::try_from(raw).ok())
+        .unwrap_or([0; 4])
+}
+
+#[inline]
+fn read32(src: &[u8], offset: usize) -> [u8; 32] {
+    src.get(offset..offset + 32)
+        .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
+        .unwrap_or([0; 32])
+}
+
+#[inline]
+fn poly_get(p: &Poly, index: usize) -> u32 {
+    p.get(index).copied().unwrap_or(0)
+}
+
+#[inline]
+fn poly_set(p: &mut Poly, index: usize, value: u32) {
+    if let Some(slot) = p.get_mut(index) {
+        *slot = value;
+    }
+}
+
+#[inline]
+fn off_pair(table: &[usize], index: usize) -> Result<(usize, usize)> {
+    table
+        .get(index)
+        .copied()
+        .zip(table.get(index + 1).copied())
+        .ok_or(Error::MalformedEncoding)
+}
+
+#[inline]
+fn u8_of(value: usize) -> u8 {
+    u8::try_from(value).unwrap_or(0)
+}
+
 /// Chain matrices for input notes (square, invertible).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MatsIn {
     /// Value-commitment matrix.
     pub av: Box<MatrixA>,
@@ -102,8 +159,30 @@ pub struct MatsIn {
     pub an: Box<MatrixA>,
 }
 
+impl MatsIn {
+    /// Build from boxed matrices.
+    #[must_use]
+    #[inline]
+    pub const fn from_boxed(
+        av: Box<MatrixA>,
+        am: Box<MatrixA>,
+        apk: Box<MatrixA>,
+        ap: Box<MatrixA>,
+        an: Box<MatrixA>,
+    ) -> Self {
+        Self {
+            av,
+            am,
+            apk,
+            ap,
+            an,
+        }
+    }
+}
+
 /// Chain matrices for output notes.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct MatsOut {
     /// Value-commitment matrix.
     pub av: Box<MatrixA>,
@@ -111,6 +190,15 @@ pub struct MatsOut {
     pub am: Box<MatrixA>,
     /// Address-link matrix.
     pub apk: Box<MatrixA>,
+}
+
+impl MatsOut {
+    /// Build from boxed matrices.
+    #[must_use]
+    #[inline]
+    pub const fn from_boxed(av: Box<MatrixA>, am: Box<MatrixA>, apk: Box<MatrixA>) -> Self {
+        Self { av, am, apk }
+    }
 }
 
 /// Precomputed input matrices: NTT images + transcript digests + the
@@ -136,38 +224,38 @@ pub struct PreparedOut {
 
 #[allow(dead_code)]
 impl PreparedIn {
-    pub(crate) fn antt_v(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_v(&self) -> &MatrixNtt {
         &self.antt_av
     }
-    pub(crate) fn antt_m(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_m(&self) -> &MatrixNtt {
         &self.antt_am
     }
-    pub(crate) fn antt_pk(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_pk(&self) -> &MatrixNtt {
         &self.antt_apk
     }
-    pub(crate) fn antt_p(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_p(&self) -> &MatrixNtt {
         &self.antt_ap
     }
-    pub(crate) fn antt_n(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_n(&self) -> &MatrixNtt {
         &self.antt_an
     }
-    pub(crate) fn md(&self) -> &[[u8; 32]; 5] {
+    pub(crate) const fn md(&self) -> &[[u8; 32]; 5] {
         &self.md
     }
 }
 
 #[allow(dead_code)]
 impl PreparedOut {
-    pub(crate) fn antt_v(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_v(&self) -> &MatrixNtt {
         &self.antt_av
     }
-    pub(crate) fn antt_m(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_m(&self) -> &MatrixNtt {
         &self.antt_am
     }
-    pub(crate) fn antt_pk(&self) -> &MatrixNtt {
+    pub(crate) const fn antt_pk(&self) -> &MatrixNtt {
         &self.antt_apk
     }
-    pub(crate) fn md(&self) -> &[[u8; 32]; 3] {
+    pub(crate) const fn md(&self) -> &[[u8; 32]; 3] {
         &self.md
     }
 }
@@ -175,6 +263,7 @@ impl PreparedOut {
 /// Hoist matrix NTTs and digests for the input verifier/prover.
 #[must_use]
 #[allow(clippy::large_stack_frames)]
+#[inline]
 pub fn prepare_in(m: &MatsIn) -> PreparedIn {
     PreparedIn {
         antt_av: Box::new(twisted_ntt_matrix(&m.av)),
@@ -189,6 +278,7 @@ pub fn prepare_in(m: &MatsIn) -> PreparedIn {
 /// Hoist matrix NTTs and digests for the output verifier/prover.
 #[must_use]
 #[allow(clippy::large_stack_frames)]
+#[inline]
 pub fn prepare_out(m: &MatsOut) -> PreparedOut {
     PreparedOut {
         antt_av: Box::new(twisted_ntt_matrix(&m.av)),
@@ -200,8 +290,8 @@ pub fn prepare_out(m: &MatsOut) -> PreparedOut {
 
 fn sub_seed(seed: &[u8; 32], tag: u8) -> [u8; 32] {
     let mut pre: [u8; 33] = [0; 33];
-    pre[..32].copy_from_slice(seed);
-    pre[32] = tag;
+    put_bytes(&mut pre, 0..32, seed);
+    put_u8(&mut pre, 32, tag);
     hash(&pre)
 }
 
@@ -210,6 +300,7 @@ fn sub_seed(seed: &[u8; 32], tag: u8) -> [u8; 32] {
 /// # Errors
 /// * Propagates matrix-derivation failure.
 #[allow(clippy::large_stack_frames)]
+#[inline]
 pub fn derive_mats_in(seed: &[u8; 32]) -> Result<MatsIn> {
     Ok(MatsIn {
         av: Box::new(derive_matrix(&sub_seed(seed, 1))?),
@@ -225,6 +316,7 @@ pub fn derive_mats_in(seed: &[u8; 32]) -> Result<MatsIn> {
 /// # Errors
 /// * Propagates matrix-derivation failure.
 #[allow(clippy::large_stack_frames)]
+#[inline]
 pub fn derive_mats_out(seed: &[u8; 32]) -> Result<MatsOut> {
     Ok(MatsOut {
         av: Box::new(derive_matrix(&sub_seed(seed, 11))?),
@@ -235,6 +327,7 @@ pub fn derive_mats_out(seed: &[u8; 32]) -> Result<MatsOut> {
 
 /// Input-note witness blocks.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WitnessIn {
     /// Amount bits (first 20 coefficients binary, rest zero).
     pub b: Poly,
@@ -256,7 +349,38 @@ pub struct WitnessIn {
     pub en: [Poly; 20],
 }
 
+impl WitnessIn {
+    /// Build from witness blocks.
+    #[must_use]
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub const fn new(
+        b: Poly,
+        a: Poly,
+        sk: [Poly; 20],
+        rv: [Poly; 20],
+        rm: [Poly; 20],
+        ev: [Poly; 20],
+        em: [Poly; 20],
+        epk: [Poly; 20],
+        en: [Poly; 20],
+    ) -> Self {
+        Self {
+            b,
+            a,
+            sk,
+            rv,
+            rm,
+            ev,
+            em,
+            epk,
+            en,
+        }
+    }
+}
+
 impl core::fmt::Debug for WitnessIn {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("WitnessIn(<redacted>)")
     }
@@ -264,6 +388,7 @@ impl core::fmt::Debug for WitnessIn {
 
 /// Output-note witness blocks.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WitnessOut {
     /// Amount bits.
     pub b: Poly,
@@ -279,7 +404,31 @@ pub struct WitnessOut {
     pub em: [Poly; 20],
 }
 
+impl WitnessOut {
+    /// Build from witness blocks.
+    #[must_use]
+    #[inline]
+    pub const fn new(
+        b: Poly,
+        a: Poly,
+        rv: [Poly; 20],
+        rm: [Poly; 20],
+        ev: [Poly; 20],
+        em: [Poly; 20],
+    ) -> Self {
+        Self {
+            b,
+            a,
+            rv,
+            rm,
+            ev,
+            em,
+        }
+    }
+}
+
 impl core::fmt::Debug for WitnessOut {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("WitnessOut(<redacted>)")
     }
@@ -287,6 +436,7 @@ impl core::fmt::Debug for WitnessOut {
 
 /// Input-note statement.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StmtIn {
     /// Value commitment.
     pub cv: Commitment,
@@ -298,8 +448,18 @@ pub struct StmtIn {
     pub n: Commitment,
 }
 
+impl StmtIn {
+    /// Build an input-note statement.
+    #[must_use]
+    #[inline]
+    pub const fn new(cv: Commitment, cm: Commitment, pk: Commitment, n: Commitment) -> Self {
+        Self { cv, cm, pk, n }
+    }
+}
+
 /// Output-note statement.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct StmtOut {
     /// Value commitment.
     pub cv: Commitment,
@@ -309,8 +469,18 @@ pub struct StmtOut {
     pub recipient: Commitment,
 }
 
+impl StmtOut {
+    /// Build an output-note statement.
+    #[must_use]
+    #[inline]
+    pub const fn new(cv: Commitment, cm: Commitment, recipient: Commitment) -> Self {
+        Self { cv, cm, recipient }
+    }
+}
+
 /// Input proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MixedProofIn {
     /// Version.
     pub version: u8,
@@ -318,8 +488,18 @@ pub struct MixedProofIn {
     pub body: [u8; M_IN_BYTES - 1],
 }
 
+impl MixedProofIn {
+    /// Build from a version byte and body.
+    #[must_use]
+    #[inline]
+    pub const fn new(version: u8, body: [u8; M_IN_BYTES - 1]) -> Self {
+        Self { version, body }
+    }
+}
+
 /// Output proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MixedProofOut {
     /// Version.
     pub version: u8,
@@ -327,14 +507,24 @@ pub struct MixedProofOut {
     pub body: [u8; M_OUT_BYTES - 1],
 }
 
+impl MixedProofOut {
+    /// Build from a version byte and body.
+    #[must_use]
+    #[inline]
+    pub const fn new(version: u8, body: [u8; M_OUT_BYTES - 1]) -> Self {
+        Self { version, body }
+    }
+}
+
 impl MixedProofIn {
     /// Serialize.
     #[must_use]
     #[allow(clippy::large_stack_arrays)]
+    #[inline]
     pub fn to_bytes(&self) -> [u8; M_IN_BYTES] {
         let mut out: [u8; M_IN_BYTES] = [0; M_IN_BYTES];
-        out[0] = self.version;
-        out[1..].copy_from_slice(&self.body);
+        put_u8(&mut out, 0, self.version);
+        put_bytes(&mut out, 1..M_IN_BYTES, &self.body);
         out
     }
     /// Parse.
@@ -342,14 +532,16 @@ impl MixedProofIn {
     /// # Errors
     /// * [`Error::MalformedEncoding`] on length/version mismatch.
     #[allow(clippy::large_stack_arrays)]
+    #[inline]
     pub fn from_slice(raw: &[u8]) -> Result<Self> {
-        if raw.len() != M_IN_BYTES || raw[0] != PROOF_VERSION_V9 {
+        if raw.len() != M_IN_BYTES || raw.first().copied() != Some(PROOF_VERSION_V9) {
             return Err(Error::MalformedEncoding);
         }
         let mut body: [u8; M_IN_BYTES - 1] = [0; M_IN_BYTES - 1];
-        body.copy_from_slice(&raw[1..]);
+        let body_len: usize = body.len();
+        put_bytes(&mut body, 0..body_len, raw.get(1..).unwrap_or(&[]));
         Ok(Self {
-            version: raw[0],
+            version: raw.first().copied().unwrap_or(0),
             body,
         })
     }
@@ -359,10 +551,11 @@ impl MixedProofOut {
     /// Serialize.
     #[must_use]
     #[allow(clippy::large_stack_arrays)]
+    #[inline]
     pub fn to_bytes(&self) -> [u8; M_OUT_BYTES] {
         let mut out: [u8; M_OUT_BYTES] = [0; M_OUT_BYTES];
-        out[0] = self.version;
-        out[1..].copy_from_slice(&self.body);
+        put_u8(&mut out, 0, self.version);
+        put_bytes(&mut out, 1..M_OUT_BYTES, &self.body);
         out
     }
     /// Parse.
@@ -370,14 +563,16 @@ impl MixedProofOut {
     /// # Errors
     /// * [`Error::MalformedEncoding`] on length/version mismatch.
     #[allow(clippy::large_stack_arrays)]
+    #[inline]
     pub fn from_slice(raw: &[u8]) -> Result<Self> {
-        if raw.len() != M_OUT_BYTES || raw[0] != PROOF_VERSION_V9 {
+        if raw.len() != M_OUT_BYTES || raw.first().copied() != Some(PROOF_VERSION_V9) {
             return Err(Error::MalformedEncoding);
         }
         let mut body: [u8; M_OUT_BYTES - 1] = [0; M_OUT_BYTES - 1];
-        body.copy_from_slice(&raw[1..]);
+        let body_len: usize = body.len();
+        put_bytes(&mut body, 0..body_len, raw.get(1..).unwrap_or(&[]));
         Ok(Self {
-            version: raw[0],
+            version: raw.first().copied().unwrap_or(0),
             body,
         })
     }
@@ -447,11 +642,11 @@ fn check_bits_amount(b: &Poly, a: &Poly) -> bool {
             return false;
         }
     }
-    let amount: i64 = centered(a[0]);
-    if amount < 0 || amount as u64 != sum {
+    let amount: i64 = centered(poly_get(a, 0));
+    if amount < 0 || u64::try_from(amount).unwrap_or(u64::MAX) != sum {
         return false;
     }
-    a[1..].iter().all(|c| *c == 0)
+    a.get(1..).unwrap_or(&[]).iter().all(|c| *c == 0)
 }
 
 fn noisy(ep: &[Poly]) -> bool {
@@ -481,6 +676,7 @@ fn ternary(ps: &[Poly]) -> bool {
 /// Check the input-note relation.
 #[must_use]
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn check_relation_in(m: &MatsIn, w: &WitnessIn, s: &StmtIn) -> bool {
     if !check_bits_amount(&w.b, &w.a)
         || !ternary(&w.sk)
@@ -520,6 +716,7 @@ pub fn check_relation_in(m: &MatsIn, w: &WitnessIn, s: &StmtIn) -> bool {
 /// Check the input-note relation with hoisted matrices.
 #[must_use]
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn check_relation_in_prepared(prep: &PreparedIn, w: &WitnessIn, s: &StmtIn) -> bool {
     if !check_bits_amount(&w.b, &w.a)
         || !ternary(&w.sk)
@@ -559,6 +756,7 @@ pub fn check_relation_in_prepared(prep: &PreparedIn, w: &WitnessIn, s: &StmtIn) 
 /// Check the output-note relation with hoisted matrices.
 #[must_use]
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn check_relation_out_prepared(prep: &PreparedOut, w: &WitnessOut, s: &StmtOut) -> bool {
     if !check_bits_amount(&w.b, &w.a)
         || !ternary(&w.rv)
@@ -587,6 +785,7 @@ pub fn check_relation_out_prepared(prep: &PreparedOut, w: &WitnessOut, s: &StmtO
 /// Check the output-note relation.
 #[must_use]
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn check_relation_out(m: &MatsOut, w: &WitnessOut, s: &StmtOut) -> bool {
     if !check_bits_amount(&w.b, &w.a)
         || !ternary(&w.rv)
@@ -614,18 +813,24 @@ pub fn check_relation_out(m: &MatsOut, w: &WitnessOut, s: &StmtOut) -> bool {
 
 fn params_block() -> [u8; 40] {
     let mut p: [u8; 40] = [0; 40];
-    p[0..8].copy_from_slice(&(crate::params_v9::D_V9 as u64).to_le_bytes());
-    p[8..12].copy_from_slice(&Q_V9.to_le_bytes());
-    p[12..16].copy_from_slice(&BETA_V9.to_le_bytes());
-    p[16..20].copy_from_slice(&NOISE_ETA_V9.to_le_bytes());
-    p[20..24].copy_from_slice(&MASK_BOUND_V9.to_le_bytes());
-    p[24..28].copy_from_slice(&RESP_BOUND_V9.to_le_bytes());
-    p[28] = PROOF_VERSION_V9;
-    p[29] = N_ROWS_V9 as u8;
-    p[30] = M_COLS_V9 as u8;
+    put_bytes(
+        &mut p,
+        0..8,
+        &u64::try_from(crate::params_v9::D_V9)
+            .unwrap_or(0)
+            .to_le_bytes(),
+    );
+    put_bytes(&mut p, 8..12, &Q_V9.to_le_bytes());
+    put_bytes(&mut p, 12..16, &BETA_V9.to_le_bytes());
+    put_bytes(&mut p, 16..20, &NOISE_ETA_V9.to_le_bytes());
+    put_bytes(&mut p, 20..24, &MASK_BOUND_V9.to_le_bytes());
+    put_bytes(&mut p, 24..28, &RESP_BOUND_V9.to_le_bytes());
+    put_u8(&mut p, 28, PROOF_VERSION_V9);
+    put_u8(&mut p, 29, u8::try_from(N_ROWS_V9).unwrap_or(0));
+    put_u8(&mut p, 30, u8::try_from(M_COLS_V9).unwrap_or(0));
     // Amount-response mode: 1 = full-field canonical words (perfect
     // hiding of the 20-bit amount), 0 reserved for the old bounded mode.
-    p[31] = 1;
+    put_u8(&mut p, 31, 1);
     p
 }
 
@@ -661,7 +866,7 @@ fn challenge_in(
     let mut tr: Transcript = Transcript::new(b"sq-pq/v9/R*-mixed");
     tr.absorb(b"params", &params_block())?;
     for (i, x) in md.iter().enumerate() {
-        tr.absorb(&[b'M', b'0' + i as u8], x)?;
+        tr.absorb(&[b'M', b'0'.wrapping_add(u8_of(i))], x)?;
     }
     tr.absorb(b"cv", &hash(&commitment_bytes(&s.cv)))?;
     tr.absorb(b"cm", &hash(&commitment_bytes(&s.cm)))?;
@@ -669,10 +874,10 @@ fn challenge_in(
     tr.absorb(b"n", &hash(&commitment_bytes(&s.n)))?;
     tr.absorb(b"ctx", ctx)?;
     tr.absorb(b"salt", salt)?;
-    tr.absorb(b"t1cv", &d[0])?;
-    tr.absorb(b"t1cm", &d[1])?;
-    tr.absorb(b"t1pk", &d[2])?;
-    tr.absorb(b"t1n", &d[3])?;
+    let labels: [&[u8]; 4] = [b"t1cv", b"t1cm", b"t1pk", b"t1n"];
+    for (label, digest) in labels.iter().zip(d.iter()) {
+        tr.absorb(label, digest)?;
+    }
     tr.challenge32(TAG_PROJ)
 }
 
@@ -686,15 +891,17 @@ fn challenge_out(
     let mut tr: Transcript = Transcript::new(b"sq-pq/v9/R*-mixed");
     tr.absorb(b"params", &params_block())?;
     for (i, x) in md.iter().enumerate() {
-        tr.absorb(&[b'M', b'0' + i as u8], x)?;
+        tr.absorb(&[b'M', b'0'.wrapping_add(u8_of(i))], x)?;
     }
     tr.absorb(b"cv", &hash(&commitment_bytes(&s.cv)))?;
     tr.absorb(b"cm", &hash(&commitment_bytes(&s.cm)))?;
     tr.absorb(b"rc", &hash(&commitment_bytes(&s.recipient)))?;
     tr.absorb(b"ctx", ctx)?;
     tr.absorb(b"salt", salt)?;
-    tr.absorb(b"t1cv", &d[0])?;
-    tr.absorb(b"t1cm", &d[1])?;
+    let labels: [&[u8]; 2] = [b"t1cv", b"t1cm"];
+    for (label, digest) in labels.iter().zip(d.iter()) {
+        tr.absorb(label, digest)?;
+    }
     tr.challenge32(TAG_PROJ)
 }
 
@@ -798,12 +1005,7 @@ pub(crate) fn sample_full<const NN: usize>(seed: &[u8; 32]) -> Result<[[u32; NCO
                 if cursor + 4 > stream.len() {
                     return Err(Error::SamplingExhausted);
                 }
-                let v: u32 = u32::from_le_bytes([
-                    stream[cursor],
-                    stream[cursor + 1],
-                    stream[cursor + 2],
-                    stream[cursor + 3],
-                ]);
+                let v: u32 = u32::from_le_bytes(read4(&stream, cursor));
                 cursor += 4;
                 if u64::from(v) < rej {
                     *dst = v % Q;
@@ -828,8 +1030,8 @@ pub(crate) fn respond(c: &Poly, r: &[Poly], s: &[Poly]) -> Vec<Poly> {
         .map(|(rp, sp)| {
             let cs = poly_mul_sparse(c, sp);
             let mut z: Poly = [0; NCOEFFS];
-            for k in 0..NCOEFFS {
-                z[k] = add_mod(rp[k], cs[k]);
+            for ((dst, a), b) in z.iter_mut().zip(rp.iter()).zip(cs.iter()) {
+                *dst = add_mod(*a, *b);
             }
             z
         })
@@ -842,6 +1044,7 @@ pub(crate) fn respond(c: &Poly, r: &[Poly], s: &[Poly]) -> Vec<Poly> {
 /// * [`Error::UnsatisfiedRelation`] / [`Error::SamplingExhausted`] /
 ///   [`Error::EntropyRequired`] / [`Error::TranscriptError`].
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub fn prove_in(
     m: &MatsIn,
     w: &WitnessIn,
@@ -859,6 +1062,7 @@ pub fn prove_in(
 /// Same contract as [`prove_in`].
 #[allow(clippy::large_stack_arrays)]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[inline]
 pub fn prove_in_prepared(
     prep: &PreparedIn,
     w: &WitnessIn,
@@ -939,16 +1143,24 @@ pub fn prove_in_prepared(
             continue;
         }
         let mut body: [u8; M_IN_BYTES - 1] = [0; M_IN_BYTES - 1];
-        body[..DIG_IN].copy_from_slice(&d.concat());
+        for (slot, digest) in body.as_chunks_mut::<32>().0.iter_mut().zip(d.iter()) {
+            slot.copy_from_slice(digest);
+        }
         let blocks: [&[Poly]; 8] = [&za, &zsk, &zrv, &zrm, &zev, &zem, &zepk, &zen];
         for (i, b) in blocks.iter().enumerate() {
+            let (start, end) = off_pair(&IN_OFF, i)?;
+            let dst = body.get_mut(start..end).ok_or(Error::MalformedEncoding)?;
             if i == 0 {
-                pack_full_slice(b, &mut body[IN_OFF[i]..IN_OFF[i + 1]])?;
+                pack_full_slice(b, dst)?;
             } else {
-                pack_slice(b, &mut body[IN_OFF[i]..IN_OFF[i + 1]])?;
+                pack_slice(b, dst)?;
             }
         }
-        body[IN_OFF[8]..IN_OFF[8] + 32].copy_from_slice(salt);
+        put_bytes(
+            &mut body,
+            IN_OFF.get(8).copied().unwrap_or(0)..IN_OFF.get(8).copied().unwrap_or(0) + 32,
+            salt,
+        );
         return Ok(MixedProofIn {
             version: PROOF_VERSION_V9,
             body,
@@ -962,6 +1174,7 @@ pub fn prove_in_prepared(
 /// # Errors
 /// Same contract as [`prove_in`].
 #[allow(clippy::too_many_arguments)]
+#[inline]
 pub fn prove_out(
     m: &MatsOut,
     w: &WitnessOut,
@@ -979,6 +1192,7 @@ pub fn prove_out(
 /// Same contract as [`prove_out`].
 #[allow(clippy::large_stack_arrays)]
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[inline]
 pub fn prove_out_prepared(
     prep: &PreparedOut,
     w: &WitnessOut,
@@ -1041,16 +1255,24 @@ pub fn prove_out_prepared(
             continue;
         }
         let mut body: [u8; M_OUT_BYTES - 1] = [0; M_OUT_BYTES - 1];
-        body[..DIG_OUT].copy_from_slice(&d.concat());
+        for (slot, digest) in body.as_chunks_mut::<32>().0.iter_mut().zip(d.iter()) {
+            slot.copy_from_slice(digest);
+        }
         let blocks: [&[Poly]; 5] = [&za, &zrv, &zrm, &zev, &zem];
         for (i, b) in blocks.iter().enumerate() {
+            let (start, end) = off_pair(&OUT_OFF, i)?;
+            let dst = body.get_mut(start..end).ok_or(Error::MalformedEncoding)?;
             if i == 0 {
-                pack_full_slice(b, &mut body[OUT_OFF[i]..OUT_OFF[i + 1]])?;
+                pack_full_slice(b, dst)?;
             } else {
-                pack_slice(b, &mut body[OUT_OFF[i]..OUT_OFF[i + 1]])?;
+                pack_slice(b, dst)?;
             }
         }
-        body[OUT_OFF[5]..OUT_OFF[5] + 32].copy_from_slice(salt);
+        put_bytes(
+            &mut body,
+            OUT_OFF.get(5).copied().unwrap_or(0)..OUT_OFF.get(5).copied().unwrap_or(0) + 32,
+            salt,
+        );
         return Ok(MixedProofOut {
             version: PROOF_VERSION_V9,
             body,
@@ -1064,6 +1286,7 @@ pub fn prove_out_prepared(
 /// # Errors
 /// * [`Error::MalformedEncoding`] / [`Error::VerificationFailed`] /
 ///   [`Error::TranscriptError`].
+#[inline]
 pub fn verify_in(m: &MatsIn, s: &StmtIn, p: &MixedProofIn, ctx: &[u8]) -> Result<()> {
     verify_in_prepared(&prepare_in(m), s, p, ctx)
 }
@@ -1074,6 +1297,8 @@ pub fn verify_in(m: &MatsIn, s: &StmtIn, p: &MixedProofIn, ctx: &[u8]) -> Result
 /// Same contract as [`verify_in`].
 #[allow(clippy::large_stack_arrays)]
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::many_single_char_names)]
+#[inline]
 pub fn verify_in_prepared(
     prep: &PreparedIn,
     s: &StmtIn,
@@ -1088,29 +1313,31 @@ pub fn verify_in_prepared(
     }
     let mut d: [[u8; 32]; 4] = [[0; 32]; 4];
     for (i, slot) in d.iter_mut().enumerate() {
-        slot.copy_from_slice(&p.body[i * 32..(i + 1) * 32]);
+        *slot = read32(&p.body, i * 32);
     }
-    let mut salt: [u8; 32] = [0; 32];
-    salt.copy_from_slice(&p.body[IN_OFF[8]..IN_OFF[8] + 32]);
+    let salt: [u8; 32] = read32(&p.body, IN_OFF.get(8).copied().unwrap_or(0));
     let mut z: Vec<Poly> = vec![[0; NCOEFFS]; 141];
     let mut at: usize = 0;
     for i in 0..8 {
-        let n: usize = IN_BLOCKS[i];
+        let n: usize = IN_BLOCKS.get(i).copied().ok_or(Error::MalformedEncoding)?;
+        let (start, end) = off_pair(&IN_OFF, i)?;
+        let src = p.body.get(start..end).ok_or(Error::MalformedEncoding)?;
+        let dst = z.get_mut(at..at + n).ok_or(Error::MalformedEncoding)?;
         if i == 0 {
-            unpack_full_slice(&p.body[IN_OFF[i]..IN_OFF[i + 1]], &mut z[at..at + n])?;
+            unpack_full_slice(src, dst)?;
         } else {
-            unpack_slice(&p.body[IN_OFF[i]..IN_OFF[i + 1]], &mut z[at..at + n])?;
+            unpack_slice(src, dst)?;
         }
         at += n;
     }
-    let za = &z[0..1];
-    let zsk = &z[1..21];
-    let zrv = &z[21..41];
-    let zrm = &z[41..61];
-    let zev = &z[61..81];
-    let zem = &z[81..101];
-    let zepk = &z[101..121];
-    let zen = &z[121..141];
+    let za = z.get(0..1).ok_or(Error::MalformedEncoding)?;
+    let zsk = z.get(1..21).ok_or(Error::MalformedEncoding)?;
+    let zrv = z.get(21..41).ok_or(Error::MalformedEncoding)?;
+    let zrm = z.get(41..61).ok_or(Error::MalformedEncoding)?;
+    let zev = z.get(61..81).ok_or(Error::MalformedEncoding)?;
+    let zem = z.get(81..101).ok_or(Error::MalformedEncoding)?;
+    let zepk = z.get(101..121).ok_or(Error::MalformedEncoding)?;
+    let zen = z.get(121..141).ok_or(Error::MalformedEncoding)?;
     let antt_v = prep.antt_av.as_ref();
     let antt_m = prep.antt_am.as_ref();
     let antt_pk = prep.antt_apk.as_ref();
@@ -1123,13 +1350,15 @@ pub fn verify_in_prepared(
         |s: &[Poly]| -> Result<[Poly; 20]> { s.try_into().map_err(|_| Error::MalformedEncoding) };
     let cvp = {
         let mut t = commit_precomputed(antt_v, &to_arr(zrv)?);
-        t = add_broadcast(&t, &za[0]);
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
+        t = add_broadcast(&t, &za0);
         add_noise(&t, &to_arr(zev)?)
     };
     let cm_eff = sub_commit(&s.cm, &commit_precomputed(antt_pk, &s.pk));
     let cmp = {
         let mut t = commit_precomputed(antt_m, &to_arr(zrm)?);
-        t = add_broadcast(&t, &za[0]);
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
+        t = add_broadcast(&t, &za0);
         add_noise(&t, &to_arr(zem)?)
     };
     let pkp = add_noise(&commit_precomputed(antt_p, &to_arr(zsk)?), &to_arr(zepk)?);
@@ -1140,8 +1369,8 @@ pub fn verify_in_prepared(
         sub_commit(&pkp, &mul_commit_sparse(&c, &s.pk)),
         sub_commit(&np, &mul_commit_sparse(&c, &s.n)),
     ];
-    for i in 0..4 {
-        if hash(&commitment_bytes(&recomputed[i])) != d[i] {
+    for (value, digest) in recomputed.iter().zip(d.iter()) {
+        if hash(&commitment_bytes(value)) != *digest {
             return Err(Error::VerificationFailed);
         }
     }
@@ -1152,6 +1381,7 @@ pub fn verify_in_prepared(
 ///
 /// # Errors
 /// Same contract as [`verify_in`].
+#[inline]
 pub fn verify_out(m: &MatsOut, s: &StmtOut, p: &MixedProofOut, ctx: &[u8]) -> Result<()> {
     verify_out_prepared(&prepare_out(m), s, p, ctx)
 }
@@ -1162,6 +1392,8 @@ pub fn verify_out(m: &MatsOut, s: &StmtOut, p: &MixedProofOut, ctx: &[u8]) -> Re
 /// Same contract as [`verify_out`].
 #[allow(clippy::large_stack_arrays)]
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::many_single_char_names)]
+#[inline]
 pub fn verify_out_prepared(
     prep: &PreparedOut,
     s: &StmtOut,
@@ -1176,26 +1408,28 @@ pub fn verify_out_prepared(
     }
     let mut d: [[u8; 32]; 2] = [[0; 32]; 2];
     for (i, slot) in d.iter_mut().enumerate() {
-        slot.copy_from_slice(&p.body[i * 32..(i + 1) * 32]);
+        *slot = read32(&p.body, i * 32);
     }
-    let mut salt: [u8; 32] = [0; 32];
-    salt.copy_from_slice(&p.body[OUT_OFF[5]..OUT_OFF[5] + 32]);
+    let salt: [u8; 32] = read32(&p.body, OUT_OFF.get(5).copied().unwrap_or(0));
     let mut z: Vec<Poly> = vec![[0; NCOEFFS]; 81];
     let mut at: usize = 0;
     for i in 0..5 {
-        let n: usize = OUT_BLOCKS[i];
+        let n: usize = OUT_BLOCKS.get(i).copied().ok_or(Error::MalformedEncoding)?;
+        let (start, end) = off_pair(&OUT_OFF, i)?;
+        let src = p.body.get(start..end).ok_or(Error::MalformedEncoding)?;
+        let dst = z.get_mut(at..at + n).ok_or(Error::MalformedEncoding)?;
         if i == 0 {
-            unpack_full_slice(&p.body[OUT_OFF[i]..OUT_OFF[i + 1]], &mut z[at..at + n])?;
+            unpack_full_slice(src, dst)?;
         } else {
-            unpack_slice(&p.body[OUT_OFF[i]..OUT_OFF[i + 1]], &mut z[at..at + n])?;
+            unpack_slice(src, dst)?;
         }
         at += n;
     }
-    let za = &z[0..1];
-    let zrv = &z[1..21];
-    let zrm = &z[21..41];
-    let zev = &z[41..61];
-    let zem = &z[61..81];
+    let za = z.get(0..1).ok_or(Error::MalformedEncoding)?;
+    let zrv = z.get(1..21).ok_or(Error::MalformedEncoding)?;
+    let zrm = z.get(21..41).ok_or(Error::MalformedEncoding)?;
+    let zev = z.get(41..61).ok_or(Error::MalformedEncoding)?;
+    let zem = z.get(61..81).ok_or(Error::MalformedEncoding)?;
     let antt_v = prep.antt_av.as_ref();
     let antt_m = prep.antt_am.as_ref();
     let antt_pk = prep.antt_apk.as_ref();
@@ -1206,21 +1440,23 @@ pub fn verify_out_prepared(
         |s: &[Poly]| -> Result<[Poly; 20]> { s.try_into().map_err(|_| Error::MalformedEncoding) };
     let cvp = {
         let mut t = commit_precomputed(antt_v, &to_arr(zrv)?);
-        t = add_broadcast(&t, &za[0]);
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
+        t = add_broadcast(&t, &za0);
         add_noise(&t, &to_arr(zev)?)
     };
     let cm_eff = sub_commit(&s.cm, &commit_precomputed(antt_pk, &s.recipient));
     let cmp = {
         let mut t = commit_precomputed(antt_m, &to_arr(zrm)?);
-        t = add_broadcast(&t, &za[0]);
+        let za0 = za.first().copied().ok_or(Error::MalformedEncoding)?;
+        t = add_broadcast(&t, &za0);
         add_noise(&t, &to_arr(zem)?)
     };
     let recomputed = [
         sub_commit(&cvp, &mul_commit_sparse(&c, &s.cv)),
         sub_commit(&cmp, &mul_commit_sparse(&c, &cm_eff)),
     ];
-    for i in 0..2 {
-        if hash(&commitment_bytes(&recomputed[i])) != d[i] {
+    for (value, digest) in recomputed.iter().zip(d.iter()) {
+        if hash(&commitment_bytes(value)) != *digest {
             return Err(Error::VerificationFailed);
         }
     }
@@ -1230,17 +1466,19 @@ pub fn verify_out_prepared(
 // ---------------------------------------------------------------------------
 // Deterministic test samplers.
 
-fn ternary_blocks(seed: &[u8; 32], domain: u8, count: usize) -> Vec<Poly> {
+fn ternary_blocks(seed: &[u8; 32], domain: u8) -> [Poly; 20] {
     let mut input: [u8; 34] = [0; 34];
-    input[..32].copy_from_slice(seed);
-    input[32] = domain;
+    put_bytes(&mut input, 0..32, seed);
+    put_u8(&mut input, 32, domain);
     let mut stream: [u8; 2048] = [0; 2048];
-    xof_into(&input, TAG_MIXED_WITNESS, &mut stream).expect("stream");
-    let mut out: Vec<Poly> = vec![[0; NCOEFFS]; count];
+    let mut out: [Poly; 20] = [[0; NCOEFFS]; 20];
+    if xof_into(&input, TAG_MIXED_WITNESS, &mut stream).is_err() {
+        return out;
+    }
     let mut pos: usize = 0;
     for poly in &mut out {
         for c in poly.iter_mut() {
-            *c = match stream[pos % stream.len()] % 3 {
+            *c = match stream.get(pos % stream.len()).copied().unwrap_or(0) % 3 {
                 0 => 0,
                 1 => 1,
                 _ => Q - 1,
@@ -1253,21 +1491,23 @@ fn ternary_blocks(seed: &[u8; 32], domain: u8, count: usize) -> Vec<Poly> {
 
 fn bits_and_amount(seed: &[u8; 32]) -> (Poly, Poly) {
     let mut input: [u8; 34] = [0; 34];
-    input[..32].copy_from_slice(seed);
-    input[32] = 0xB0;
+    put_bytes(&mut input, 0..32, seed);
+    put_u8(&mut input, 32, 0xB0);
     let mut stream: [u8; 2048] = [0; 2048];
-    xof_into(&input, TAG_MIXED_WITNESS, &mut stream).expect("stream");
     let mut b: Poly = [0; NCOEFFS];
+    let mut a: Poly = [0; NCOEFFS];
+    if xof_into(&input, TAG_MIXED_WITNESS, &mut stream).is_err() {
+        return (b, a);
+    }
     let mut amount: u64 = 0;
     for k in 0..20 {
-        let bit: u32 = u32::from(stream[k] & 1);
-        b[k] = bit;
+        let bit: u32 = u32::from(stream.get(k).copied().unwrap_or(0) & 1);
+        poly_set(&mut b, k, bit);
         if bit == 1 {
             amount += 1u64 << k;
         }
     }
-    let mut a: Poly = [0; NCOEFFS];
-    a[0] = u32::try_from(amount).expect("20 bits");
+    poly_set(&mut a, 0, u32::try_from(amount).unwrap_or(0));
     (b, a)
 }
 
@@ -1276,21 +1516,29 @@ fn bits_and_amount(seed: &[u8; 32]) -> (Poly, Poly) {
 /// # Panics
 /// Panics only if fixed XOF streams fail (unreachable sizes).
 #[must_use]
+#[inline]
 #[allow(clippy::large_stack_arrays)]
 pub fn sample_in_for(m: &MatsIn, seed: &[u8; 32]) -> (WitnessIn, StmtIn) {
     let (b, a) = bits_and_amount(seed);
-    let sk: [Poly; 20] = ternary_blocks(seed, 0xB1, 20).try_into().expect("20");
-    let rv: [Poly; 20] = ternary_blocks(seed, 0xB2, 20).try_into().expect("20");
-    let rm: [Poly; 20] = ternary_blocks(seed, 0xB3, 20).try_into().expect("20");
+    let sk: [Poly; 20] = ternary_blocks(seed, 0xB1);
+    let rv: [Poly; 20] = ternary_blocks(seed, 0xB2);
+    let rm: [Poly; 20] = ternary_blocks(seed, 0xB3);
     let mut ev: [Poly; 20] = [[0; NCOEFFS]; 20];
     let mut em: [Poly; 20] = [[0; NCOEFFS]; 20];
     let mut epk: [Poly; 20] = [[0; NCOEFFS]; 20];
     let mut en: [Poly; 20] = [[0; NCOEFFS]; 20];
-    for i in 0..20 {
-        ev[i] = crate::v9::commit::sample_noise(seed, 0xC0 + u8::try_from(i).expect("small"));
-        em[i] = crate::v9::commit::sample_noise(seed, 0xE0 + u8::try_from(i).expect("small"));
-        epk[i] = crate::v9::commit::sample_noise(seed, 0x40 + u8::try_from(i).expect("small"));
-        en[i] = crate::v9::commit::sample_noise(seed, 0x60 + u8::try_from(i).expect("small"));
+    for (i, (((ev_i, em_i), epk_i), en_i)) in ev
+        .iter_mut()
+        .zip(em.iter_mut())
+        .zip(epk.iter_mut())
+        .zip(en.iter_mut())
+        .enumerate()
+    {
+        let tag: u8 = u8_of(i);
+        *ev_i = crate::v9::commit::sample_noise(seed, 0xC0u8.wrapping_add(tag));
+        *em_i = crate::v9::commit::sample_noise(seed, 0xE0u8.wrapping_add(tag));
+        *epk_i = crate::v9::commit::sample_noise(seed, 0x40u8.wrapping_add(tag));
+        *en_i = crate::v9::commit::sample_noise(seed, 0x60u8.wrapping_add(tag));
     }
     let pk_rhs = add_noise(&crate::v9::commit::commit(&m.ap, &sk), &epk);
     let n_rhs = add_noise(&crate::v9::commit::commit(&m.an, &sk), &en);
@@ -1303,23 +1551,8 @@ pub fn sample_in_for(m: &MatsIn, seed: &[u8; 32]) -> (WitnessIn, StmtIn) {
         &add_broadcast(&crate::v9::commit::commit(&m.am, &rm), &a),
         &em,
     );
-    let stmt = StmtIn {
-        cv,
-        cm: add_commit(&cm, &link),
-        pk: pk_rhs,
-        n: n_rhs,
-    };
-    let w = WitnessIn {
-        b,
-        a,
-        sk,
-        rv,
-        rm,
-        ev,
-        em,
-        epk,
-        en,
-    };
+    let stmt = StmtIn::new(cv, add_commit(&cm, &link), pk_rhs, n_rhs);
+    let w = WitnessIn::new(b, a, sk, rv, rm, ev, em, epk, en);
     (w, stmt)
 }
 
@@ -1338,6 +1571,7 @@ fn add_commit(a: &Commitment, b: &Commitment) -> Commitment {
 /// # Panics
 /// Panics only if fixed XOF streams fail (unreachable sizes).
 #[must_use]
+#[inline]
 #[allow(clippy::large_stack_arrays)]
 pub fn sample_out_for(
     m: &MatsOut,
@@ -1345,13 +1579,14 @@ pub fn sample_out_for(
     seed: &[u8; 32],
 ) -> (WitnessOut, StmtOut) {
     let (b, a) = bits_and_amount(seed);
-    let rv: [Poly; 20] = ternary_blocks(seed, 0xB5, 20).try_into().expect("20");
-    let rm: [Poly; 20] = ternary_blocks(seed, 0xB6, 20).try_into().expect("20");
+    let rv: [Poly; 20] = ternary_blocks(seed, 0xB5);
+    let rm: [Poly; 20] = ternary_blocks(seed, 0xB6);
     let mut ev: [Poly; 20] = [[0; NCOEFFS]; 20];
     let mut em: [Poly; 20] = [[0; NCOEFFS]; 20];
-    for i in 0..20 {
-        ev[i] = crate::v9::commit::sample_noise(seed, 0x20 + u8::try_from(i).expect("small"));
-        em[i] = crate::v9::commit::sample_noise(seed, 0x80 + u8::try_from(i).expect("small"));
+    for (i, (ev_i, em_i)) in ev.iter_mut().zip(em.iter_mut()).enumerate() {
+        let tag: u8 = u8_of(i);
+        *ev_i = crate::v9::commit::sample_noise(seed, 0x20u8.wrapping_add(tag));
+        *em_i = crate::v9::commit::sample_noise(seed, 0x80u8.wrapping_add(tag));
     }
     let cv = add_noise(
         &add_broadcast(&crate::v9::commit::commit(&m.av, &rv), &a),
@@ -1362,19 +1597,8 @@ pub fn sample_out_for(
         &add_broadcast(&crate::v9::commit::commit(&m.am, &rm), &a),
         &em,
     );
-    let stmt = StmtOut {
-        cv,
-        cm: add_commit(&cm, &link),
-        recipient: *recipient,
-    };
-    let w = WitnessOut {
-        b,
-        a,
-        rv,
-        rm,
-        ev,
-        em,
-    };
+    let stmt = StmtOut::new(cv, add_commit(&cm, &link), *recipient);
+    let w = WitnessOut::new(b, a, rv, rm, ev, em);
     (w, stmt)
 }
 

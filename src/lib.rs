@@ -44,6 +44,8 @@
     clippy::assertions_on_constants
 )]
 
+extern crate alloc;
+
 pub mod commit;
 pub mod mixed;
 pub mod params;
