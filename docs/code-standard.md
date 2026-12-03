@@ -44,7 +44,7 @@ inside it.
 | AORAI | **NOT AVAILABLE** | no tool/integration present |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
 | proptest | **MET (v9 core)** | 3 ring-arithmetic property tests (`prop_add/sub/mul_mod`) |
-| tarpaulin 100% | **NOT MET** | baseline: root lib **81.60%**, `sq-pq-core` **72.02%** |
+| tarpaulin 100% | **NOT MET** | measured after strict rewrite: `sq-pq` full suite excluding core **61.45%**, `sq-pq-core` **88.21%**, workspace incl. core **58.06%** |
 | Loom | **NOT PRESENT** | no Loom model tests |
 | dudect | **PARTIAL** | v8 timing suite exists; v9 not dudect-profiled |
 | cargo-show-asm | **AVAILABLE** | installed as `cargo asm`; used on v9 core challenge expansion |
