@@ -382,3 +382,22 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::large_stack_arrays)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn coefficient_sampler_exhaustion() {
+        let stream = [0u8; 2048];
+        let mut cursor = stream.len();
+        assert_eq!(coeff_from(&stream, &mut cursor), None);
+    }
+
+    #[test]
+    fn singular_matrix_is_rejected() {
+        let antt = [[[0u32; NCOEFFS]; M]; N];
+        assert!(!slots_invertible(&antt));
+    }
+}

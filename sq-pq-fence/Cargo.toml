@@ -1,0 +1,21 @@
+[package]
+name = "sq-pq-fence"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+description = "Optional x86-64 LFENCE helper for v9 deployment hardening (not used by the proof core)"
+license = "GPL-3.0-only"
+repository = "https://github.com/FutureProofsTech/0l0"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+warnings = "deny"
+missing_docs = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+nursery = "warn"
+cargo = "deny"
+correctness = "deny"
+suspicious = "deny"

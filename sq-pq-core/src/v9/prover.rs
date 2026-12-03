@@ -417,3 +417,60 @@ pub fn sample_witness_for(a: &MatrixA, seed: &[u8; 32]) -> ([Poly; M], [Poly; N]
 pub fn proof_salt(p: &crate::v9::proof::Proof) -> [u8; 32] {
     salt_of(&p.body)
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::many_single_char_names,
+    clippy::large_stack_arrays
+)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn mask_bound_is_checked() {
+        assert_eq!(
+            sample_masks::<2>(&[1; 32], u32::MAX),
+            Err(Error::InvalidParams)
+        );
+    }
+
+    #[test]
+    fn relation_gate_rejects_bad_bounds() {
+        let a = crate::v9::commit::derive_matrix(&[3; 32]).expect("matrix");
+        let (w, e, y, t) = sample_witness_for(&a, &[4; 32]);
+        assert!(check_relation(&a, &w, &e, &y, t));
+        let mut bad_w = w;
+        bad_w[0][0] = 2;
+        assert!(!check_relation(&a, &bad_w, &e, &y, t));
+        let mut bad_e = e;
+        bad_e[0][0] = 6;
+        assert!(!check_relation(&a, &w, &bad_e, &y, t));
+        assert!(!check_relation(&a, &w, &e, &y, t.wrapping_add(1)));
+    }
+
+    #[test]
+    fn response_gate_rejects_out_of_range() {
+        let mut z: ResponseBlock = [[0; NCOEFFS]; N];
+        assert!(responses_ok(&z));
+        z[0][0] = (RESP_BOUND_V9 + 1) % Q;
+        assert!(!responses_ok(&z));
+    }
+
+    #[test]
+    fn prove_rejects_oversize_context_and_returns_salt() {
+        let a = crate::v9::commit::derive_matrix(&[5; 32]).expect("matrix");
+        let (w, e, y, t) = sample_witness_for(&a, &[6; 32]);
+        assert_eq!(
+            prove(&a, &w, &e, &y, t, &[7; 32], &[0u8; 2049], &[8; 32]),
+            Err(Error::TranscriptError)
+        );
+        // Successful proof, then salt extraction is stable.
+        let p = prove(&a, &w, &e, &y, t, &[7; 32], b"ctx", &[8; 32]).expect("proof");
+        let s1 = proof_salt(&p);
+        let s2 = proof_salt(&p);
+        assert_eq!(s1, s2);
+    }
+}

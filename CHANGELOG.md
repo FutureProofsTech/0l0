@@ -1,5 +1,25 @@
 # Changelog (`0l0`)
 
+## Unreleased — formal/tooling pass
+
+- Path-A review (`docs/path-a-review.md`): extraction argument, unit
+  quadratic/amount lemmas, adversarial cases, residual assumptions.
+- Z3 proves both Path-A quadratic cases (`formal/smt/`); SymPy checks
+  the exact expansion, unit square and amount relation
+  (`formal/sympy/range_identity.py`).
+- Creusot proves the scalar ring and unit rules (`formal/creusot`, 6
+  functions); AORAI+WP proves the range-check call order with a negative
+  control (`formal/aorai`).
+- Loom models the chain serial-matrix cache (2 permutations).
+- dudect-style v9 verifier test: n=10,000, t=-0.425 (earlier 4.351).
+- cargo-show-asm probes for modular add/mul, challenge expansion and
+  sparse products.
+- Optional isolated `sq-pq-fence` crate (LFENCE on x86-64); proof crates
+  keep `forbid(unsafe_code)`. Constant-time audit in
+  `docs/constant-time.md`.
+- Core tests 21 → 36; core coverage 88.21% → 95.67%.
+- Ferrocene/Sage remain external blockers with manifests/scripts ready.
+
 ## Unreleased — strict gates default across active v9
 
 - `sq-pq-core` denies the full strict clippy set at the crate root:

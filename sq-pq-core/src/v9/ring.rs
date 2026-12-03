@@ -537,3 +537,38 @@ mod proptests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn dense_fallback_matches_naive() {
+        let mut c: Poly = [0; NCOEFFS];
+        c[0] = 2;
+        let mut b: Poly = [0; NCOEFFS];
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = u32::try_from(i * 17 + 3).expect("bounded") % Q;
+        }
+        assert_eq!(poly_mul_sparse(&c, &b), poly_mul_nwc(&c, &b));
+    }
+
+    #[test]
+    fn zero_challenge_is_not_invertible() {
+        assert!(!challenge_invertible(&[0; NCOEFFS]));
+        let mut c: Poly = [0; NCOEFFS];
+        c[0] = 1;
+        assert!(challenge_invertible(&c));
+    }
+
+    #[test]
+    fn full_challenge_is_canonical() {
+        for i in 0..32u32 {
+            let mut seed: [u8; 32] = [0x5A; 32];
+            seed[..4].copy_from_slice(&i.to_le_bytes());
+            let c = expand_challenge_full(&seed);
+            assert!(c.iter().all(|v| *v < Q));
+        }
+    }
+}

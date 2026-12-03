@@ -364,3 +364,42 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
+mod edge_tests {
+    use super::*;
+    use crate::error::Error;
+
+    #[test]
+    fn pack_and_unpack_length_errors() {
+        assert_eq!(pack_slice(&[], &mut [0u8; 1]), Err(Error::InvalidParams));
+        assert_eq!(
+            pack_full_slice(&[], &mut [0u8; 1]),
+            Err(Error::InvalidParams)
+        );
+        assert_eq!(
+            unpack_full_slice(&[0u8; 1], &mut []),
+            Err(Error::MalformedEncoding)
+        );
+        assert_eq!(
+            unpack_slice(&[0u8; 1], &mut []),
+            Err(Error::MalformedEncoding)
+        );
+    }
+
+    #[test]
+    fn proof_parse_version_and_length() {
+        let mut raw = [0u8; PROOF_BYTES_V9];
+        raw[0] = 0;
+        assert_eq!(Proof::from_bytes(&raw), Err(Error::MalformedEncoding));
+        raw[0] = PROOF_VERSION_V9;
+        let p = Proof::from_bytes(&raw).expect("valid version");
+        assert_eq!(p.version, PROOF_VERSION_V9);
+        assert_eq!(
+            Proof::from_slice(&raw[..PROOF_BYTES_V9 - 1]),
+            Err(Error::MalformedEncoding)
+        );
+        assert!(Proof::from_slice(&raw).is_ok());
+    }
+}

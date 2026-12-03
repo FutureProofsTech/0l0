@@ -10,3 +10,9 @@ sq-chain/target
 mutants.out/
 mutants.out.old/
 sq-pq-core/target
+formal/creusot/target/
+formal/creusot/verif/
+formal/creusot/why3find.proofs/
+formal/creusot/.why3find/
+formal/creusot/.cargo/
+sq-pq-fence/target/

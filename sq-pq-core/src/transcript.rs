@@ -167,3 +167,19 @@ mod tests {
         assert_ne!(c_full, c_dropped);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn absorb_limits_long_data_and_default() {
+        let mut tr = Transcript::default();
+        assert_eq!(tr.absorb(&[0u8; 65], b"x"), Err(Error::TranscriptError));
+        assert_eq!(tr.absorb(b"x", &[0u8; 4097]), Err(Error::TranscriptError));
+        assert!(tr.absorb(b"x", &[0u8; 2048]).is_ok());
+        assert!(tr.absorb(b"x", &[0u8; 1025]).is_ok());
+        assert_eq!(tr.state(), tr.state());
+    }
+}

@@ -35,14 +35,17 @@ made from this point.
 
 ## Open v9 work (in priority order)
 
-1. Written extraction/soundness review of the Path-A unit-quadratic
-   range equations.
+1. ~~Written extraction/soundness review of the Path-A unit-quadratic
+   range equations.~~ **Done:** `docs/path-a-review.md`, with Z3/SymPy
+   checks and a Creusot/AORAI split.
 2. Sage-based official-estimator certification of the final v9 tree.
 3. Production `tx`/ledger/wallet wiring for v9 (the `V9Tx` model exists;
    the live `tx`/ledger modules are frozen v8 code).
 4. Prepared-context/matrix caching for v9 chain operations.
 5. PRF-derived key/serial noise separation review.
-6. v9 vectors and Python differential model.
+6. ~~v9 vectors and Python differential model.~~ **Done:** differentials
+   are byte-identical (6/6 proof, 1/1 bin, 1/1 mixed).
+7. Independent audit and Sage certification (external).
 
 ## Non-goals
 

@@ -54,3 +54,30 @@ impl Display for Error {
 
 /// Crate result alias.
 pub type Result<T> = core::result::Result<T, Error>;
+
+#[cfg(test)]
+mod display_tests {
+    use super::Error;
+
+    #[test]
+    fn every_variant_has_a_message() {
+        let cases = [
+            (Error::UnsatisfiedRelation, "unsatisfied relation"),
+            (Error::OpeningFailed, "opening failed"),
+            (Error::NormExceeded, "norm exceeded"),
+            (Error::VerificationFailed, "verification failed"),
+            (Error::MalformedEncoding, "malformed encoding"),
+            (Error::TranscriptError, "transcript error"),
+            (Error::InputTooLong, "input too long"),
+            (Error::InvalidParams, "invalid params"),
+            (Error::SamplingExhausted, "sampling exhausted"),
+            (
+                Error::EntropyRequired,
+                "hedging entropy required (all-zero refused)",
+            ),
+        ];
+        for (err, text) in cases {
+            assert_eq!(err.to_string(), text);
+        }
+    }
+}

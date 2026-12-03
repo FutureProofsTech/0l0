@@ -29,3 +29,6 @@ suspicious = "deny"
 complexity = "warn"
 perf = "warn"
 style = "warn"
+
+[dev-dependencies]
+loom = "0.7"

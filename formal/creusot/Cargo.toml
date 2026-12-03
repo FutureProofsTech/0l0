@@ -1,0 +1,11 @@
+[package]
+name = "sq-pq-creusot"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+creusot-std = "=0.15.0-dev"
+
+[dev-dependencies]
+sq-pq-core = { path = "../../sq-pq-core" }

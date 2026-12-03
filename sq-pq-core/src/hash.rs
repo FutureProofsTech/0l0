@@ -584,3 +584,17 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    #[test]
+    fn xof_boundaries() {
+        let mut out = [0u8; 32];
+        assert!(xof_into(&[0u8; 512], 1, &mut out).is_ok());
+        assert!(xof_into(&[], 1, &mut []).is_ok());
+        let mut big = [0u8; 2049];
+        assert_eq!(xof_into(&[], 1, &mut big), Err(Error::InputTooLong));
+    }
+}

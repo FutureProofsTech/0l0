@@ -161,3 +161,41 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::large_stack_arrays
+)]
+mod edge_tests {
+    use super::*;
+    use crate::error::Error;
+
+    fn zero_inputs() -> (MatrixA, Commitment, u32, Proof) {
+        (
+            [[[0; NCOEFFS]; crate::v9::commit::M]; crate::v9::commit::N],
+            [[0; NCOEFFS]; crate::v9::commit::N],
+            0,
+            Proof {
+                version: 0,
+                body: [0; crate::params_v9::PROOF_BYTES_V9 - 1],
+            },
+        )
+    }
+
+    #[test]
+    fn rejects_version_and_oversize_ctx() {
+        let (a, y, t, mut proof) = zero_inputs();
+        assert_eq!(
+            verify(&a, &y, t, &proof, b""),
+            Err(Error::MalformedEncoding)
+        );
+        proof.version = PROOF_VERSION_V9;
+        assert_eq!(
+            verify(&a, &y, t, &proof, &[0u8; 2049]),
+            Err(Error::TranscriptError)
+        );
+    }
+}

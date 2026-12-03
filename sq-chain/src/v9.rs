@@ -61,7 +61,12 @@
     )
 )]
 
+#[cfg(loom)]
+use loom::sync::{Arc, Mutex};
 use std::collections::{HashMap, HashSet};
+#[cfg(loom)]
+use std::sync::OnceLock;
+#[cfg(not(loom))]
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sq_pq::error::{Error, Result};
@@ -280,27 +285,53 @@ fn addr_ntt() -> &'static MatrixNtt {
 /// Chain-bound serial matrix cache (bounded; clear-on-overflow).
 const SERIAL_CACHE_MAX: usize = 8;
 
-fn serial_cache() -> &'static Mutex<HashMap<Vec<u8>, Arc<ChainMatrix>>> {
-    static CACHE: OnceLock<Mutex<HashMap<Vec<u8>, Arc<ChainMatrix>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+struct SerialCache {
+    map: Mutex<HashMap<Vec<u8>, Arc<ChainMatrix>>>,
+}
+
+impl SerialCache {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            map: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[inline]
+    fn get(&self, chain_id: &[u8]) -> Option<Arc<ChainMatrix>> {
+        if let Ok(g) = self.map.lock() {
+            if let Some(hit) = g.get(chain_id) {
+                return Some(Arc::clone(hit));
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn insert(&self, chain_id: &[u8], entry: Arc<ChainMatrix>) {
+        if let Ok(mut g) = self.map.lock() {
+            if g.len() >= SERIAL_CACHE_MAX {
+                g.clear();
+            }
+            g.insert(chain_id.to_vec(), entry);
+        }
+    }
+}
+
+fn serial_cache() -> &'static SerialCache {
+    static CACHE: OnceLock<SerialCache> = OnceLock::new();
+    CACHE.get_or_init(SerialCache::new)
 }
 
 fn serial_entry(chain_id: &[u8]) -> Arc<ChainMatrix> {
-    if let Ok(g) = serial_cache().lock() {
-        if let Some(hit) = g.get(chain_id) {
-            return Arc::clone(hit);
-        }
+    if let Some(hit) = serial_cache().get(chain_id) {
+        return hit;
     }
     let mut seed_input: Vec<u8> = Vec::with_capacity(32 + chain_id.len());
     seed_input.extend_from_slice(b"0l0-chain/v9/serial");
     seed_input.extend_from_slice(chain_id);
     let entry = Arc::new(ChainMatrix::derive(&seed_input));
-    if let Ok(mut g) = serial_cache().lock() {
-        if g.len() >= SERIAL_CACHE_MAX {
-            g.clear();
-        }
-        g.insert(chain_id.to_vec(), Arc::clone(&entry));
-    }
+    serial_cache().insert(chain_id, Arc::clone(&entry));
     entry
 }
 
@@ -398,10 +429,8 @@ fn noise_polys(domain: &[u8], parts: &[&[Poly]], base: u8) -> [Poly; 20] {
     let seed: [u8; 32] = hash(&input);
     let mut out: [Poly; 20] = [[0; NCOEFFS]; 20];
     for (i, p) in out.iter_mut().enumerate() {
-        *p = sq_pq::v9::commit::sample_noise(
-            &seed,
-            base.wrapping_add(u8::try_from(i).unwrap_or(0)),
-        );
+        *p =
+            sq_pq::v9::commit::sample_noise(&seed, base.wrapping_add(u8::try_from(i).unwrap_or(0)));
     }
     out
 }
@@ -1174,8 +1203,8 @@ fn ternary_noise(seed: &[u8; 32], domain: u8) -> Vec<Poly> {
     out
 }
 
-#[cfg(test)]
-#[allow(clippy::missing_panics_doc)]
+#[cfg(all(test, not(loom)))]
+#[allow(clippy::missing_panics_doc, clippy::large_stack_frames)]
 mod tests {
     use super::*;
 
@@ -1416,5 +1445,62 @@ mod tests {
             let _ = serial_matrix(&cid).expect("matrix");
         }
         assert_eq!(m1, serial_matrix(b"cache-v9").expect("matrix"));
+    }
+}
+
+#[cfg(loom)]
+mod loom_tests {
+    use super::*;
+
+    fn dummy_entry() -> Arc<ChainMatrix> {
+        Arc::new(ChainMatrix {
+            a: Arc::new([[[0; NCOEFFS]; M]; N]),
+            antt: Arc::new([[[0; NCOEFFS]; M]; N]),
+        })
+    }
+
+    #[test]
+    fn serial_cache_concurrent_insert_and_get() {
+        loom::model(|| {
+            let cache: Arc<SerialCache> = Arc::new(SerialCache::new());
+            let writer = Arc::clone(&cache);
+            let reader = Arc::clone(&cache);
+            let t1 = loom::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || {
+                    writer.insert(b"k", dummy_entry());
+                })
+                .expect("spawn writer");
+            let t2 = loom::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || {
+                    let _ = reader.get(b"k");
+                })
+                .expect("spawn reader");
+            t1.join().expect("writer");
+            t2.join().expect("reader");
+            assert!(cache.get(b"k").is_some());
+        });
+    }
+
+    #[test]
+    fn serial_cache_concurrent_inserts_keep_both() {
+        loom::model(|| {
+            let cache: Arc<SerialCache> = Arc::new(SerialCache::new());
+            let c1 = Arc::clone(&cache);
+            let c2 = Arc::clone(&cache);
+            let t1 = loom::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || c1.insert(b"a", dummy_entry()))
+                .expect("spawn a");
+            let t2 = loom::thread::Builder::new()
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || c2.insert(b"b", dummy_entry()))
+                .expect("spawn b");
+            t1.join().expect("t1");
+            t2.join().expect("t2");
+            assert!(cache.get(b"a").is_some());
+            assert!(cache.get(b"b").is_some());
+        });
     }
 }
