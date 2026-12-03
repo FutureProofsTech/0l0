@@ -1,5 +1,13 @@
 # Changelog (`0l0`)
 
+## Unreleased — v9-only policy
+
+- v9 is now the only active protocol; v8 source/tests remain frozen as
+  historical/differential reference. No new v8 work.
+- Policy and open-work gate: `docs/v9-only.md`.
+- v9 Path-A range equations are verifier-enforced; extraction review,
+  Sage certification, and production tx/ledger/wallet wiring remain.
+
 ## Unreleased — performance pass: prepared matrices, sparse challenge products, cached NUMS
 
 - R* (engine): `prove_ctx_hedged_prepared` / `verify_ctx_prepared` (and bin

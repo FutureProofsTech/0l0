@@ -3,6 +3,10 @@
 Date: 2026-12-03. Single-process, single-threaded, release (`lto = true`,
 `codegen-units = 1`). Raw command output is in `benchmarks/raw/`.
 
+> **v9-only policy:** v9 is the only active protocol from 2026-12-03.
+> v8 rows in this report are retained as frozen historical/differential
+> measurements, not active-target numbers. See `docs/v9-only.md`.
+
 ## Environment
 
 | | |

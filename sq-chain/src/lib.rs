@@ -11,14 +11,11 @@
 //! interface ([`proof`]), its real `R_mixed` implementation ([`real`]), and
 //! the staged v9 note model ([`v9`], not wired into validation).
 //!
-//! Status: the statement layer, validation logic, and serialization are
-//! production code (tested). ZERO-KNOWLEDGE PROOFS ARE REAL: [`real`] wires
-//! the `R_mixed` protocol (`sq_pq::mixed`) into the [`proof`] traits, and
-//! `tests/real_prover.rs` runs the full transfer pipeline on genuine
-//! proofs. `tests/pipeline.rs` keeps the naive oracle (statement wiring
-//! only) as a second, independent pipeline check. The `R_bin` base
-//! protocol already exists in `sq-pq` as the first building block;
-//! see `../0l0_chain/gadgets.md`.
+//! Status (2026-12-03): **v9 is the only active protocol**. The v9
+//! note/transfer/tx model is in [`v9`]; the v8 modules are frozen
+//! historical/differential reference code and receive no new work. The
+//! production `tx`/ledger/wallet cutover for v9 is still pending; see
+//! `docs/v9-only.md` in the `sq-pq` tree.
 //!
 //! Owner decisions (made 2026-10-10, recorded in `../0l0_chain/`):
 //! crate `sq-chain` (Cargo forbids the leading digit of `0l0_chain`),

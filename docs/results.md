@@ -133,6 +133,9 @@
   `mixed_parse` 53.6M, `tx_deserialize` 52.1M — **0 crashes/panics** in
   all four; Miri full-lib re-run on the new code tracked below.
 
+Protocol policy: **v9 is the only active protocol** (2026-12-03); v8 is
+frozen historical reference. See [`docs/v9-only.md`](v9-only.md).
+
 Full project benchmark report: [`docs/benchmarks-full.md`](benchmarks-full.md).
 
 ## v9 milestones (2026-12-03, staged; v8 remains the live wire)

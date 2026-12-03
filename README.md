@@ -17,18 +17,26 @@
 
 ---
 
+> **Protocol status (2026-12-03): v9 is the only active protocol.**
+> v8 source is frozen as a historical/differential reference; new work
+> targets v9 only. See [`docs/v9-only.md`](docs/v9-only.md).
+
 ## What is this?
 
 **0l0** is two things that belong together:
 
-1. **`sq-pq` — a post-quantum ZK proof engine.** Three relations share one
-   Lyubashevsky core over `R_q = Z_q[X]/(X⁶⁴+1)`: short preimages (`R*`),
-   binary-witness relations (`R_bin` — verification establishes short
-   preimages; binary-ness is prover-side plus extractor-checked, O-RANGE
-   class), and full private-transfer notes (`R_mixed`).
-2. **`sq-chain` — a confidential-transfer layer.** Notes, nullifiers, Merkle
-   membership, transactions, and a fail-closed validator — proven in zero
-   knowledge by `R_mixed`, with genuine proofs end-to-end.
+> The active target is the **v9 MLWE engine + mixed/transfer + Path-A
+> range** stack. The v8 `R_bin`/`R_mixed` text below is retained as
+> frozen historical context; it is no longer the development target.
+
+1. **`sq-pq` — a post-quantum ZK proof engine.** The active v9 stack uses
+   20×20 MLWE commitments over `R_q = Z_q[X]/(X⁶⁴+1)`: `R*` short-preimage
+   proofs, per-note mixed proofs, and transfer-level balance plus Path-A
+   unit range equations. v8 `R_bin`/`R_mixed` are frozen historical
+   reference code.
+2. **`sq-chain` — a confidential-transfer layer.** v9 keys, noisy
+   addresses/serials, notes, `V9Tx` with transfer proof + Merkle/nullifier/
+   spent validation. The v8 validator is frozen historical code.
 
 ```mermaid
 flowchart LR
@@ -61,9 +69,9 @@ Measured release builds on i5-14400F (see [`docs/benchmarks-full.md`](docs/bench
 | `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | ~365 µs unprepared / prepared in-chain |
 | 1-in-2-out transfer | **≈ 9.1 KB proofs** | ~5–10 ms wallet-side | **≈ 0.48 ms** (~2,000 TPS/core) |
 
-v9 rows are staged; their Path-A range equations are verifier-enforced,
-but production tx/ledger wiring and independent review are pending. The
-live testnet wire is v8.
+v9 rows are the **active target**; their Path-A range equations are
+verifier-enforced, but production tx/ledger wiring and independent review
+are pending. v8 rows are frozen historical numbers.
 
 Times: 2026-10-12 optimization pass (prepared matrices, sparse challenge
 products, cached NUMS matrices; byte-identical outputs). Prepared

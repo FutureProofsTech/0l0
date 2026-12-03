@@ -10,6 +10,10 @@
 //! Prototype bar only: no external audit, no reduction proof, LaBRADOR-family
 //! cryptanalysis is young. All limits and negative results are published in
 //! `docs/results.md`. Not production.
+//!
+//! Protocol status (2026-12-03): `v9` is the only active target; the v8
+//! modules are frozen historical/differential reference code. See
+//! `docs/v9-only.md`.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
