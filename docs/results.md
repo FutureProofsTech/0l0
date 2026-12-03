@@ -133,6 +133,8 @@
   `mixed_parse` 53.6M, `tx_deserialize` 52.1M — **0 crashes/panics** in
   all four; Miri full-lib re-run on the new code tracked below.
 
+Full project benchmark report: [`docs/benchmarks-full.md`](benchmarks-full.md).
+
 ## v9 milestones (2026-12-03, staged; v8 remains the live wire)
 
 - Engine (`src/v9/`): q=33,553,537, D=64, square 20×20, ternary `w` +

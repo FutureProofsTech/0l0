@@ -1,0 +1,9 @@
+=== v8_chain ===
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `sq-chain/target/release/examples/bench_chain`
+v8_tx body=15238 proofs=9087 total=24325 in/out=1/2
+v8_proof_bytes in=3385 out=2841
+v8_validate: min=384609 p50=433417 p99=466301 max=466301 ns (n=100)
+v8_serialize: min=2349 p50=2585 p99=5587 max=5951 ns
+v8_deserialize: min=2347 p50=2393 p99=2584 max=4115 ns
+WALL=0.08 MAXRSS_KB=31188

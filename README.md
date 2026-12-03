@@ -48,7 +48,7 @@ flowchart LR
 
 ## Numbers, not adjectives
 
-Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepaper.pdf) §4):
+Measured release builds on i5-14400F (see [`docs/benchmarks-full.md`](docs/benchmarks-full.md) for the full project benchmark and [`paper/whitepaper.pdf`](paper/whitepaper.pdf) §4):
 
 | Relation | Proof size | Prove | Verify |
 |---|---|---|---|

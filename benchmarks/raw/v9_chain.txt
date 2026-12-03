@@ -1,0 +1,8 @@
+=== v9_chain ===
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `sq-chain/target/release/examples/bench_v9_chain`
+v9_tx proof_bytes=98819
+v9_tx_prove: min=6616637 p50=6644694 p99=9001394 max=9001394 ns (n=20)
+v9_tx_validate: min=5165894 p50=5214978 p99=5323760 max=5325549 ns (n=200)
+v9_note_build: min=469190 p50=488959 p99=521941 max=521941 ns (n=100)
+WALL=1.42 MAXRSS_KB=31176

@@ -1,0 +1,26 @@
+=== sizes ===
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `sq-chain/target/release/examples/bench_sizes`
+size_of:
+  Poly=256
+  v8 MatrixA=23040
+  v8 Proof=1265
+  v8 MixedProofIn=3385 MixedProofOut=2841
+  v9 MatrixA=102400
+  v9 MixedIn=28361 MixedOut=16297
+  v9 WitnessIn=36352 WitnessOut=20992 StmtIn=20480 StmtOut=15360
+  v9 TransferProof=24 V9Note=56324 V9TxInput=57380
+  v8 M_IN=3385 M_OUT=2841
+  v9 mixed in=28361 out=16297
+  v9 transfer 1x1=69923 1x2=98819 2x2=139779 8x8=558915
+v8_proof_parse: len=1265 p50=32 ns
+v8_mixed_in_parse: len=3385 p50=41 ns
+v9_mixed_in_parse: len=28361 p50=495 ns
+v9_transfer_parse: len=69923 p50=1265 ns
+hash/32: 74 ns 0.43 GB/s
+hash/1024: 1264 ns 0.81 GB/s
+hash/4096: 5522 ns 0.74 GB/s
+hash/65536: 80887 ns 0.81 GB/s
+hash/1048576: 1244254 ns 0.84 GB/s
+xof/2048: 2055 ns (1.00 GB/s)
+WALL=0.46 MAXRSS_KB=31188

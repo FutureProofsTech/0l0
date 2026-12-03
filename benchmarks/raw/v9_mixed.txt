@@ -1,0 +1,11 @@
+=== v9_mixed ===
+   Compiling sq-pq v0.5.1 (/home/workstation/Documents/New ZK/sq-pq)
+    Finished `release` profile [optimized] target(s) in 2.43s
+     Running `target/release/examples/bench_v9_mixed`
+mixed_in_bytes  = 28361
+mixed_out_bytes = 16297
+prove_in  : min=655807 p50=661647 p99=1057143 max=1057143 ns (n=50)
+prove_out : min=377807 p50=380721 p99=614891 max=614891 ns (n=50)
+verify_in : min=310163 p50=315098 p99=403444 max=428835 ns (n=200)
+verify_out: min=181201 p50=184483 p99=204388 max=207061 ns (n=200)
+WALL=2.69 MAXRSS_KB=213844

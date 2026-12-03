@@ -1,0 +1,10 @@
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `sq-chain/target/release/examples/bench_v8_mixed`
+v8_mixed in=3385 out=2841
+v8_mixed_in_prove_prepared: min=181505 p50=1084087 p99=1819984 max=1819984 ns
+v8_mixed_out_prove_prepared: min=143415 p50=845215 p99=1420746 max=1420746 ns
+v8_mixed_in_verify_prepared: min=96618 p50=97092 p99=113099 max=113993 ns
+v8_mixed_out_verify_prepared: min=78517 p50=78950 p99=82134 max=84138 ns
+v8_mixed_in_prove_unprepared: min=1415501 p50=2268743 p99=3374698 max=3374698 ns
+v8_mixed_in_verify_unprepared: min=415710 p50=423941 p99=454808 max=454808 ns
+size_of PreparedMixedIn=81568 PreparedMixedOut=69216

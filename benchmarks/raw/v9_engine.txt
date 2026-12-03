@@ -1,0 +1,8 @@
+=== v9_engine ===
+   Compiling sq-pq v0.5.1 (/home/workstation/Documents/New ZK/sq-pq)
+    Finished `release` profile [optimized] target(s) in 2.10s
+     Running `target/release/examples/bench_v9`
+proof_bytes_v9 = 8065
+v9 prove   : min=889115 p50=897241 p99=933222 max=1019890 ns (n=200)
+v9 verifier: min=484677 p50=488503 p99=517575 max=531730 ns (n=200)
+WALL=2.60 MAXRSS_KB=204316

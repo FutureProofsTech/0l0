@@ -1,0 +1,90 @@
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running unittests src/lib.rs (sq-chain/target/release/deps/sq_chain-a39e4e2deb3e1537)
+
+running 50 tests
+test commitments::bound_tests::bound_edges_both_sides ... ok
+test commitments::tests::amount_codec_roundtrip_and_bounds ... ok
+test keys::tests::non_ternary_key_refused ... ok
+test ledger::tests::fold_tail_last_wins_and_drops_tombstones ... ok
+test ledger::tests::note_record_len_pins_params ... ok
+test ledger::tests::data_without_journal_fails_closed ... ok
+test keys::tests::address_matvec_linear ... ok
+test keys::tests::generated_keys_are_ternary_and_address_deterministic ... ok
+test commitments::tests::balance_with_fee ... ok
+test commitments::tests::commitments_deterministic_and_binding_spot ... ok
+test ledger::tests::bloom_no_false_negatives_and_bounded_fp ... ok
+test ledger::tests::empty_ledger_opens_with_genesis_root ... ok
+test ledger::tests::prune_frees_slots_for_reuse ... ok
+test ledger::tests::notes_dangling_tail_dropped ... ok
+test ledger::tests::note_index_roundtrip_and_persist ... ok
+test ledger::tests::prune_indexed_body_stays_pruned ... ok
+test ledger::tests::prune_lifecycle_and_boundary ... ok
+test ledger::tests::notes_backfill_from_v1_journal ... ok
+test ledger::tests::spent_legacy_import_and_rename ... ok
+test ledger::tests::prune_then_reinsert_resolves_new_body ... ok
+test merkle::tests::odd_leaf_paths_verify ... ok
+test merkle::tests::paths_verify_and_wrong_leaf_fails ... ok
+test nullifier::tests::serial_deterministic_and_key_bound ... ok
+test tx::tests::body_encoders_deterministic ... ok
+test tx::tests::codec_rejects_truncation_and_garbage_counts ... ok
+test v9::tests::amount_codec_and_consensus_headroom ... ok
+test nullifier::tests::serial_chain_bound ... ok
+test ledger::tests::notes_orphan_body_invisible ... ok
+test ledger::tests::spent_torn_legacy_fails_closed ... ok
+test ledger::tests::persist_reopen_roundtrip ... ok
+test ledger::tests::torn_roots_tail_fails_closed ... ok
+test nullifier::tests::serial_matrix_cached_and_fallible ... ok
+test ledger::tests::torn_level_tail_self_repairs ... ok
+test ledger::tests::torn_notes_tail_self_repairs ... ok
+test ledger::tests::tip_persists_and_torn_meta_fails_closed ... ok
+test wallet::tests::wallet_debug_redacts ... ok
+test wallet::tests::rotation_enforced ... ok
+test wallet::opening_tests::receipt_verification_accepts_honest_and_refuses_lies ... ok
+test v9::tests::key_address_serial_are_deterministic_and_noisy ... ok
+test ledger::tests::notes_matches_hashmap_oracle ... ok
+test v9::tests::note_commitments_and_openings ... ok
+test ledger::tests::open_file_handles_bounded ... ok
+test ledger::tests::file_tree_matches_mem_tree ... ok
+test ledger::tests::spent_matches_hashset_oracle ... ok
+test v9::tests::serial_cache_is_bounded_and_stable ... ok
+test v9::tests::note_end_to_end_mixed_proof ... ok
+test v9::tests::transfer_model_roundtrip ... ok
+test v9::tests::tx_model_proof_membership_and_nullifiers ... ok
+test ledger::tests::spent_merge_fires_and_survives_reopen ... ok
+test ledger::tests::notes_merge_and_reopen ... ok
+
+test result: ok. 50 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.74s
+
+     Running tests/pipeline.rs (sq-chain/target/release/deps/pipeline-0d3a99162b927935)
+
+running 6 tests
+test ctx_construction_separates_chains ... ok
+test unknown_note_body_fails_closed ... ok
+test negatives_reject_with_right_errors ... ok
+test valid_transfer_accepts ... ok
+test max_shape_transfer_validates ... ok
+test solved_delta_inflation_rejects ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/real_prover.rs (sq-chain/target/release/deps/real_prover-2c7ce469bb5e3a98)
+
+running 8 tests
+test oversize_amount_refused ... ok
+test label_commitment_mismatch_refused ... ok
+test mismatched_commitments_refuse ... ok
+test wide_randomness_fails_closed_at_prove_time ... ok
+test real_transfer_accepts ... ok
+test real_negatives_reject_with_right_errors ... ok
+test pruned_spend_still_reports_double_spend ... ok
+test validate_accepts_over_file_ledger ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests sq_chain
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+CHAIN_TEST_WALL=0.97 MAXRSS_KB=119212

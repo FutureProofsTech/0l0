@@ -1,0 +1,303 @@
+   Compiling sq-pq v0.5.1 (/home/workstation/Documents/New ZK/sq-pq)
+    Finished `release` profile [optimized] target(s) in 2.20s
+     Running unittests src/lib.rs (target/release/deps/sq_pq-ac882d3335dcd426)
+
+running 68 tests
+test commit::tests::gadget_roundtrip ... ok
+test hash::tests::xof_seek_kat ... ok
+test commit::tests::commit_zero_and_linearity ... ok
+test hash::tests::empty_kat ... ok
+test hash::tests::small_kats ... ok
+test params::tests::budget_in_envelope ... ok
+test proof::tests::roundtrip_and_size ... ok
+test commit::tests::matrix_deterministic_and_reduced ... ok
+test mixed::tests::amount_scalar_spot ... ok
+test proof::tests::bad_version_rejected ... ok
+test proof::tests::v1_legacy_rejected_at_cutover ... ok
+test proof::tests::z_pack_roundtrip_edges ... ok
+test prover::tests::centered_smoke ... ok
+test prover::tests::accepted_response_uniform_chi2 ... ok
+test prover::tests::euclidean_edge_exactly_64 ... ok
+test prover::tests::hiding_joint_tv_bound ... ok
+test prover::tests::challenge_shift_bounded ... ok
+test prover::tests::challenge_distribution_1000 ... ok
+test mixed::tests::check_bits_edges ... ok
+test params_v9::tests::v9_amount_headroom_and_wire_pins ... ok
+test prover::tests::masks_within_bound ... ok
+test params_v9::tests::v9_modulus_is_prime_and_ntt_compatible ... ok
+test commit::tests::nums_matrix_recomputes_from_public_string ... ok
+test prover::tests::barrett_reduction_matches_remainder ... ok
+test prover::tests::response_acceptance_in_band ... ok
+test mixed::tests::matvec_small_linear ... ok
+test ring::tests::ntt_linearity ... ok
+test ring::tests::ntt_roundtrip ... ok
+test prover::tests::zero_witness_zero_commitment_passes ... ok
+test ring::tests::bitrev_spot ... ok
+test ring::tests::nwc_zero_means_noninvertible ... ok
+test ring::tests::roots_have_exact_order ... ok
+test hash::tests::large_streaming_deterministic ... ok
+test ring::tests::zq_basics ... ok
+test ring::tests::poly_mul_identity_and_wrap ... ok
+test transcript::tests::absorb_is_binding ... ok
+test transcript::tests::drop_field_changes_challenge ... ok
+test transcript::tests::label_matters ... ok
+test v9::commit::tests::noise_is_in_range ... ok
+test prover::tests::norm_violation_fails ... ok
+test ring::tests::challenge_differences_invertible ... ok
+test ring::tests::nwc_matches_naive_differential ... ok
+test v9::proof::tests::full_pack_roundtrip_and_canonical ... ok
+test v9::proof::tests::pack_roundtrip_and_bounds ... ok
+test v9::ring::tests::roots_exact_order ... ok
+test v9::ring::tests::ntt_roundtrip_and_products ... ok
+test v9::ring::tests::challenge_is_ternary_in_v9_ring ... ok
+test ring::tests::sparse_mul_matches_nwc ... ok
+test prover::tests::v8_wire_has_no_pack_block ... ok
+test mixed::tests::witness_debug_redacts ... ok
+test v9::transfer::tests::transfer_wire_limits ... ok
+test mixed::tests::sampler_valid_and_refusals ... ok
+test commit::tests::commit_fast_matches_naive ... ok
+test prover::tests::sr1_public_salt_recovers_witness_unhedged_only ... ok
+test v9::transfer::tests::range_quadratic_rejects_non_unit ... ok
+test verifier::tests::batch_matches_individual_verdicts ... ok
+test v9::commit::tests::derivation_is_invertible_and_deterministic ... ok
+test v9::verifier::tests::v9_zero_entropy_refused_and_bad_witness_refused ... ok
+test v9::verifier::tests::v9_roundtrip_and_negatives ... ok
+test v9::mixed::tests::mixed_out_roundtrip ... ok
+test proof::tests::z_pack_exhaustive_words ... ok
+test v9::transfer::tests::transfer_1x2_roundtrip ... ok
+test v9::transfer::tests::transfer_rejects_unbalanced_aggregate ... ok
+test v9::transfer::tests::transfer_roundtrip_and_balance ... ok
+test v9::transfer::tests::transfer_multi_note_roundtrip ... ok
+test v9::transfer::tests::transfer_mutation_and_wire_binding ... ok
+test v9::transfer::tests::transfer_refuses_bad_witness_and_shape ... ok
+test v9::mixed::tests::mixed_in_roundtrip_and_negatives ... ok
+
+test result: ok. 68 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.18s
+
+     Running tests/bin_diff.rs (target/release/deps/bin_diff-d806eb84854900fe)
+
+running 1 test
+test python_model_bin_byte_identical ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests/brutal.rs (target/release/deps/brutal-dc7d67bc802c7cf2)
+
+running 13 tests
+test b13_transcript_framing ... ok
+test b11_api_limits ... ok
+test b10_framing_lengths ... ok
+test b4_cross_proof_splice ... ok
+test b12_matrix_seed_edges ... ok
+test b8_mask_diversity ... ok
+test b9_decode_edges ... ok
+test b14_zero_witness ... ok
+test b7_sparsity_classes ... ok
+test b6_census_200_salts ... ok
+test b2_random_two_bit_pairs ... ok
+test b1_exhaustive_single_bitflip ... ok
+test b5_grinding_random_wire ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.69s
+
+     Running tests/canonical.rs (target/release/deps/canonical-55ca9f57cb4a54ac)
+
+running 8 tests
+test decode_poly_length_rule ... ok
+test decode_u32_length_rule ... ok
+test version_byte_sweep ... ok
+test decode_z_packed_length_rule ... ok
+test salt_follows_z_bound_not_canonicalized ... ok
+test round_block_boundary ... ok
+test framing_reads_exactly_two_tau_slots ... ok
+test salt_is_bound_not_canonicalized ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/forge_range.rs (target/release/deps/forge_range-1bd752e9738a3c36)
+
+running 3 tests
+test forged_over_range_proof_verifies ... ok
+test forged_negative_amount_verifies ... ok
+test forged_nonmonomial_amount_verifies ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.90s
+
+     Running tests/fuzz_in_tree.rs (target/release/deps/fuzz_in_tree-0480c993efef902a)
+
+running 3 tests
+test fuzz_random_arrays_no_panic ... ok
+test fuzz_transcript_total ... ok
+test fuzz_mutated_proofs_reject ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/kat_hash.rs (target/release/deps/kat_hash-3d4dc6cde2779c43)
+
+running 4 tests
+test hash_bitflip_sensitivity ... ok
+test kat_all_official ... ok
+test xof_domain_separation_and_determinism ... ok
+test b3sum_reference_crosscheck ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/legacy_api.rs (target/release/deps/legacy_api-af15e2fcfafca1ad)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/mixed_diff.rs (target/release/deps/mixed_diff-3c84b8ca2de5241c)
+
+running 1 test
+test python_model_mixed_byte_identical ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.90s
+
+     Running tests/model_diff.rs (target/release/deps/model_diff-d5f5a898e7e9a981)
+
+running 1 test
+test python_model_byte_identical ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.77s
+
+     Running tests/p1_ctx_hedge.rs (target/release/deps/p1_ctx_hedge-b597615f203a3ef4)
+
+running 9 tests
+test nums_matrix_end_to_end ... ok
+test zero_entropy_fails_closed ... ok
+test max_size_ctx_roundtrips ... ok
+test oversize_ctx_fails_closed ... ok
+test salt_reuse_hazard_documented_and_hedge_fixes_cross_witness ... ok
+test ctx_hedged_roundtrip ... ok
+test hedge_determinism_and_entropy_sensitivity ... ok
+test ctx_roundtrip_and_wrong_ctx_rejects ... ok
+test same_witness_salt_different_ctx_diversifies_masks ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/p7_audit.rs (target/release/deps/p7_audit-772a2b453992e51a)
+
+running 2 tests
+test salt_discipline ... ok
+test full_proof_success_rate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/p8_redteam.rs (target/release/deps/p8_redteam-4636b8f02fd4ab72)
+
+running 5 tests
+test response_bound_edges ... ok
+test grinding_space_floor ... ok
+test version_and_reserved ... ok
+test norm_smuggling_refused ... ok
+test zero_salt_determinism_warning ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/properties.rs (target/release/deps/properties-4470dbb368e5d60d)
+
+running 5 tests
+test prop_framing ... ok
+test prop_mutation_rejects ... ok
+test prop_relation_ground_truth ... ok
+test prop_completeness_star ... ok
+test prop_completeness_bin ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/prove_fuzz.rs (target/release/deps/prove_fuzz-c9668540df980d9e)
+
+running 1 test
+test prover_structured_fuzz ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
+
+     Running tests/prove_verify.rs (target/release/deps/prove_verify-08cdf15462b56e67)
+
+running 8 tests
+test tampered_response_rejects ... ok
+test roundtrip_accepts ... ok
+test tampered_commitment_rejects ... ok
+test wrong_t_rejects ... ok
+test prover_refuses_unsatisfied ... ok
+test roundtrip_second_salt ... ok
+test wrong_y_rejects ... ok
+test bitflip_sweep_rejects ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.14s
+
+     Running tests/rbin.rs (target/release/deps/rbin-77cf8f82324b61a4)
+
+running 7 tests
+test bin_nums_matrix_end_to_end ... ok
+test bin_max_size_ctx_roundtrips ... ok
+test minus_one_coefficient_refused ... ok
+test bin_oversize_ctx_fails_closed ... ok
+test bin_roundtrip ... ok
+test bin_ctx_roundtrip_and_wrong_ctx ... ok
+test bin_and_star_never_cross_verify ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/rmixed.rs (target/release/deps/rmixed-025d1b73c1566887)
+
+running 9 tests
+test mixed_out_roundtrip ... ok
+test mixed_ctx_binding ... ok
+test mixed_refusal_paths ... ok
+test mixed_in_roundtrip ... ok
+test mixed_three_way_separation ... ok
+test mixed_zb_unconstrained_range_gap ... ok
+test mixed_framing_reads_exactly_two_tau_slots ... ok
+test mixed_out_wire_exhaustive_bitflip_constrained ... ok
+test mixed_wire_exhaustive_bitflip_constrained ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.82s
+
+     Running tests/timing.rs (target/release/deps/timing-124c3fe6a4f55e48)
+
+running 6 tests
+test dudect_centered ... ok
+test response_scan_position_independent ... ok
+test prove_latency_distribution ... ok
+test dudect_response_ok ... ok
+test nwc_timing_independent_of_values ... ok
+test dudect_verify_classes ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/tiny_extract.rs (target/release/deps/tiny_extract-428c5d9912c505bd)
+
+running 2 tests
+test tiny_mixed_consistency_total ... ok
+test tiny_extraction_total ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.94s
+
+     Running tests/v9_engine.rs (target/release/deps/v9_engine-6fe6aa6cd2627487)
+
+running 2 tests
+test v9_roundtrip_wire_and_determinism ... ok
+test v9_mutations_and_statement_binding ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.03s
+
+     Running tests/v9_mixed.rs (target/release/deps/v9_mixed-9cd4545d61dd46c2)
+
+running 4 tests
+test mixed_witness_classes_refuse ... ok
+test mixed_determinism_and_entropy ... ok
+test mixed_wire_and_roundtrip ... ok
+test mixed_statement_and_mutation_binding ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+   Doc-tests sq_pq
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+ENGINE_TEST_WALL=47.72 MAXRSS_KB=206200

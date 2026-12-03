@@ -1,0 +1,14 @@
+=== v9_transfer ===
+   Compiling sq-pq v0.5.1 (/home/workstation/Documents/New ZK/sq-pq)
+    Finished `release` profile [optimized] target(s) in 2.52s
+     Running `target/release/examples/bench_v9_transfer`
+transfer_2x2_bytes = 139779
+transfer prove  : min=3978113 p50=4007683 p99=10137751 max=10137751 ns (n=50)
+transfer verify : min=2011275 p50=2040579 p99=2252443 max=2353655 ns (n=200)
+transfer_1x2_bytes = 98819
+transfer1x2 prove  : min=2842781 p50=2865406 p99=5082346 max=5082346 ns (n=20)
+transfer1x2 verify : min=1457640 p50=1484539 p99=1526503 max=1526503 ns (n=100)
+transfer_8x8_bytes = 558915
+transfer8x8 prove  : 15959077 ns
+transfer8x8 verify : 7561268 ns
+WALL=3.84 MAXRSS_KB=209620

@@ -1,0 +1,4 @@
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `target/release/examples/bench_v8_unprepared`
+v8_unprepared_prove: min=160248 p50=243724 p99=431776 max=431776 ns
+v8_unprepared_verify: min=114609 p50=130178 p99=153459 max=154741 ns

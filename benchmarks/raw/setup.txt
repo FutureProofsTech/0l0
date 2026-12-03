@@ -1,0 +1,7 @@
+    Finished `release` profile [optimized] target(s) in 0.00s
+     Running `target/release/examples/bench_setup`
+v8_matrix_derive: min=241574 p50=248803 p99=673935 max=673935 ns
+v8_prepare_matrix: min=89391 p50=90419 p99=241309 max=241309 ns
+v9_derive_mats_in_5: min=7915968 p50=7969068 p99=9317216 max=9317216 ns
+v9_prepare_in: min=2112926 p50=2131143 p99=2208878 max=2208878 ns
+v9_prepare_out: min=1249574 p50=1268979 p99=1300900 max=1300900 ns

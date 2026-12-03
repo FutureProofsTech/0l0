@@ -1,0 +1,25 @@
+=== engine_v8 ===
+   Compiling sq-pq v0.5.1 (/home/workstation/Documents/New ZK/sq-pq)
+    Finished `release` profile [optimized] target(s) in 3.64s
+     Running `target/release/examples/bench`
+PROOF_BYTES = 1265
+  digest   = 32
+  response = 2560
+  quad     = 0
+  chal     = 32
+size_of: Proof=1265 MatrixA=23040 Poly=256 Transcript=32
+mul/small: naive min=6157 p50=6844 p99=9818 max=10238 ns
+mul/small: nwc   min=5840 p50=6366 p99=7763 max=13555 ns
+mul/max: naive min=4593 p50=7657 p99=12309 max=23328 ns
+mul/max: nwc   min=2951 p50=6974 p99=7722 max=7751 ns
+hash/0: min=108 p50=112 p99=396 max=396 ns
+hash/64: min=109 p50=112 p99=167 max=167 ns
+hash/1024: min=1514 p50=1613 p99=1714 max=1714 ns
+hash/4096: min=6593 p50=6969 p99=13394 max=13394 ns
+hash/8192: min=13947 p50=15515 p99=20516 max=20516 ns
+hash/32768: min=38852 p50=39781 p99=92692 max=92692 ns
+proof_bytes = 1265
+prove   : min=56477 p50=107151 p99=349326 max=352809 ns (n=200)
+verifier: min=29232 p50=29500 p99=31878 max=33372 ns (n=200)
+batch(4)  : 119079 ns (29769.9 ns/proof, amortized prepare)
+WALL=3.77 MAXRSS_KB=213376
