@@ -33,7 +33,7 @@ inside it.
 | `deny(clippy::cargo)` | **MET** | `repository` metadata complete; `cargo = "deny"` in all crates |
 | `deny(panic/todo/unimplemented/unreachable)` | **MET (active v9 production)** | module/crate attributes; test harnesses exempt only |
 | `deny(unwrap_used/expect_used)` | **MET (active v9 production)** | zero production hits |
-| `deny(indexing_slicing)` | **MET (active v9 production)** | zero production hits; fixed arrays use `.get()`/iterators |
+| `deny(indexing_slicing)` | **MET (active v9 production)** | zero clippy hits; fixed arrays use `.get()`/iterators |
 | `deny(as_conversions/cast_*)` | **MET (active v9 production)** | zero production hits; checked `try_from`/`from` only |
 | `deny(missing_inline_in_public_items)` | **MET (active v9)** | all public v9 functions carry `#[inline]` |
 | `deny(exhaustive_structs)` | **MET (active v9)** | exported v9 structs are `#[non_exhaustive]` with constructors |
@@ -104,7 +104,7 @@ std/alloc.
    in-tree call sites were updated.
 4. ~~**`indexing_slicing` vs fixed-array crypto.**~~ **Resolved:** the
    active v9 proof/wire layers use `.get()`/iterators throughout; zero
-   production indexing/slicing sites remain.
+   `clippy::indexing_slicing` hits remain in production.
 5. **Speculative fences vs `forbid(unsafe_code)`.** LFENCE injection
    needs assembly or unsafe; the two requirements are mutually
    contradictory in this crate.

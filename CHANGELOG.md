@@ -10,9 +10,9 @@
   (std/alloc isolation excluded because the ledger is std by design).
 - Rewrote BLAKE3 compression, NTT, commitment/Gaussian elimination,
   mixed/transfer wire pack/unpack, samplers and chain statement code to
-  `.get()`/iterators/checked conversions. Zero production indexing,
-  slicing, `expect`, `as`/casts, panic, missing-inline or exhaustive
-  structs remain in active v9.
+  `.get()`/iterators/checked conversions. Zero clippy
+  indexing/slicing, `expect`, `as`/cast, panic, missing-inline or
+  exhaustive-struct violations remain in active v9 production.
 - Exported v9 structs are `#[non_exhaustive]` with constructors; all
   in-tree call sites updated.
 - Strict errors: core 136 → **0**, v9 facade 243 → **0**, chain v9
