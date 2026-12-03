@@ -278,6 +278,48 @@ pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
     out
 }
 
+/// Full-field ring challenge (`64` uniform coefficients `< q`).
+///
+/// Used by the range-enabled transfer proof: every coefficient is an
+/// independent field challenge, so coefficient-wise quadratic checks get
+/// the full `64 × log2(q)` challenge entropy instead of the sparse
+/// `weight-26` challenge. Callers MUST check [`challenge_invertible`].
+#[must_use]
+pub fn expand_challenge_full(seed: &[u8; 32]) -> Poly {
+    let mut stream: [u8; 512] = [0; 512];
+    if crate::hash::xof_into(seed, 0x51, &mut stream).is_err() {
+        return [0; NCOEFFS];
+    }
+    let rej: u64 = (u64::from(u32::MAX) / u64::from(Q)) * u64::from(Q);
+    let mut out: Poly = [0; NCOEFFS];
+    let mut cursor: usize = 0;
+    for c in &mut out {
+        loop {
+            if cursor + 4 > stream.len() {
+                return [0; NCOEFFS];
+            }
+            let v: u32 = u32::from_le_bytes([
+                stream[cursor],
+                stream[cursor + 1],
+                stream[cursor + 2],
+                stream[cursor + 3],
+            ]);
+            cursor += 4;
+            if u64::from(v) < rej {
+                *c = v % Q;
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// True iff `c` is invertible in `R_q` (all NTT slots nonzero).
+#[must_use]
+pub fn challenge_invertible(c: &Poly) -> bool {
+    ntt_forward(c).iter().all(|slot| *slot != 0)
+}
+
 /// Sparse ternary product (`c` weight 26): signed rotation sum.
 #[must_use]
 pub fn poly_mul_sparse(c: &Poly, b: &Poly) -> Poly {

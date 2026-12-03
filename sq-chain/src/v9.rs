@@ -7,15 +7,14 @@
 //! This module is **not wired into the v8 transaction validator**. It is
 //! the chain-side model for the v9 MLWE rebuild: `sq_pq::v9::mixed`
 //! proves per-note equations and `sq_pq::v9::transfer` proves the
-//! transfer-level linear balance (no caller-supplied `Δe`). One
-//! consensus piece remains open and is deliberately not claimed here:
-//! - **O-RANGE**: amounts are carried as the amount element `a`; the
-//!   proof does not yet enforce `a = Σ2^k b_k` with binary `b`, so huge
-//!   or negative amount elements can still balance modulo `q`.
+//! transfer-level linear balance (no caller-supplied `Δe`) plus the
+//! verifier-enforced Path-A range equations (unit encoding, quadratic
+//! aggregation, amount relation). Independent review and Sage
+//! certification are still required before a production label.
 //!
 //! `V9Tx` models the tx layer (transfer proof + Merkle paths + serial
-//! ids + spent set). `V9Tx::validate_consensus` intentionally returns
-//! `RangeUnsupported`; production tx/ledger/wallet wiring is still v8.
+//! ids + spent set). `V9Tx::validate_consensus` checks the full v9
+//! transfer proof; production `tx`/ledger/wallet wiring is still v8.
 //!
 //! Keys/serials use deterministic small noise derived from the key and
 //! chain id (the wallet regenerates it; no extra secret file). The
@@ -746,8 +745,6 @@ pub enum V9TxError {
     SpentNullifier,
     /// Shape/count/fee failure.
     Shape,
-    /// Range is not verifier-enforced yet (O-RANGE).
-    RangeUnsupported,
 }
 
 impl core::fmt::Display for V9TxError {
@@ -758,7 +755,6 @@ impl core::fmt::Display for V9TxError {
             Self::DuplicateNullifier => f.write_str("v9 duplicate nullifier"),
             Self::SpentNullifier => f.write_str("v9 spent nullifier"),
             Self::Shape => f.write_str("v9 tx shape"),
-            Self::RangeUnsupported => f.write_str("v9 range unsupported (O-RANGE)"),
         }
     }
 }
@@ -868,8 +864,8 @@ impl V9Tx {
         }
     }
 
-    /// Linear validation: transfer proof, membership, nullifier
-    /// uniqueness/spent set. **Range is not checked** (O-RANGE).
+    /// Linear + range validation: transfer proof (including the Path-A
+    /// unit/amount equations), membership, nullifier uniqueness/spent set.
     ///
     /// # Errors
     /// * [`V9TxError::Proof`] on the transfer proof.
@@ -909,20 +905,19 @@ impl V9Tx {
         Ok(())
     }
 
-    /// Consensus validation gate. The linear layer is checked, then the
-    /// missing verifier-enforced range predicate rejects (O-RANGE).
+    /// Consensus validation: transfer proof (including the verifier-
+    /// enforced range/amount equations), Merkle paths, serial uniqueness
+    /// and spent set.
     ///
     /// # Errors
-    /// * Every [`Self::validate_linear`] failure, then
-    ///   [`V9TxError::RangeUnsupported`].
+    /// * Every [`Self::validate_linear`] failure.
     pub fn validate_consensus(
         &self,
         chain_id: &[u8],
         root: &[u8; 32],
         spent: &HashSet<SerialId>,
     ) -> std::result::Result<(), V9TxError> {
-        self.validate_linear(chain_id, root, spent)?;
-        Err(V9TxError::RangeUnsupported)
+        self.validate_linear(chain_id, root, spent)
     }
 }
 
@@ -1013,6 +1008,15 @@ fn ternary_noise(seed: &[u8; 32], domain: u8) -> Vec<Poly> {
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
+
+    fn run_big(f: fn()) {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(f)
+            .expect("thread")
+            .join()
+            .expect("join");
+    }
 
     #[test]
     fn key_address_serial_are_deterministic_and_noisy() {
@@ -1108,6 +1112,10 @@ mod tests {
 
     #[test]
     fn tx_model_proof_membership_and_nullifiers() {
+        run_big(tx_model_proof_membership_and_nullifiers_inner);
+    }
+
+    fn tx_model_proof_membership_and_nullifiers_inner() {
         use crate::merkle::MerkleTree;
         let in0 = build_note(600, &[31; 32], &[32; 32], b"chain-A").expect("in0");
         let in1 = build_note(400, &[33; 32], &[34; 32], b"chain-A").expect("in1");
@@ -1155,10 +1163,8 @@ mod tests {
         let empty = HashSet::new();
         tx.validate_linear(b"chain-A", &root, &empty)
             .expect("linear");
-        assert_eq!(
-            tx.validate_consensus(b"chain-A", &root, &empty),
-            Err(V9TxError::RangeUnsupported)
-        );
+        tx.validate_consensus(b"chain-A", &root, &empty)
+            .expect("consensus");
         // Wrong path rejects after the proof/ctx check.
         let mut bad_path = tx.clone();
         bad_path.inputs[0].path.siblings[0][0] ^= 1;
@@ -1185,6 +1191,10 @@ mod tests {
 
     #[test]
     fn transfer_model_roundtrip() {
+        run_big(transfer_model_roundtrip_inner);
+    }
+
+    fn transfer_model_roundtrip_inner() {
         let input = build_note(1000, &[11; 32], &[22; 32], b"chain-A").expect("input");
         let output = build_output(993, &input.pk.0, &[23; 32]).expect("output");
         let tx = V9Transfer {

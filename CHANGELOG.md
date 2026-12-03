@@ -46,27 +46,28 @@
   verify ≈336/193 µs. The amount response uses a full-field uniform
   mask (canonical 25-bit words `< q`), statistically hiding the 20-bit
   amount; small secret blocks keep the bounded masks. Tests: v9 total
-  20 in-crate (11 engine/proof + 2 mixed + 7 transfer; full 28,361 B
+  21 in-crate (11 engine/proof + 2 mixed + 8 transfer; full 28,361 B
   mutation stride) + 4 mixed and 2 engine integration, dev+release
   green. The bit block is omitted until a
   verifier-enforced range equation consumes it (O-RANGE unchanged).
 - v9 transfer balance landed (`src/v9/transfer.rs`): all input/output
   note equations plus an aggregate balance equation under one challenge.
   The aggregate `t1` is recomputed from the same responses against
-  `Σcv_in − Σcv_out − fee`; no caller-supplied `Δe`. Wire **44,659 B
-  1×1 / 60,923 B 1×2 / 89,251 B 2×2 / 356,803 B 8×8**; release 1×2
-  prove/verify ≈1.49/0.79 ms, 2×2 ≈2.15/1.14 ms, 8×8 ≈8.69/4.16 ms.
-  7 in-crate tests
+  `Σcv_in − Σcv_out − fee`; no caller-supplied `Δe`. Wire **69,923 B
+  1×1 / 98,819 B 1×2 / 139,779 B 2×2 / 558,915 B 8×8**; release 1×2
+  prove/verify ≈2.83/1.47 ms, 2×2 ≈3.96/2.02 ms, 8×8 ≈16.35/7.68 ms.
+  8 in-crate tests
   including an unchecked-prover imbalance rejection; dev+release green.
-- v9 chain note/transfer/tx model (`sq-chain/src/v9.rs`, not wired):
+- v9 chain note/transfer/tx model (`sq-chain/src/v9.rs`, model):
   20-wide ternary keys, noisy addresses/serials, noisy value/note
   commitments, amount codec, end-to-end note and `V9Transfer`
-  prove/verify; `V9Tx::validate_linear` checks the transfer proof,
-  Merkle paths and serial/spent set, while `validate_consensus` returns
-  `RangeUnsupported` (O-RANGE). 7 tests; chain suite 64. Fuzz: v9
-  parse 61.8M + 9.7M seeded runs, transfer verify 400k runs, 0 crashes.
-  Production tx/ledger/wallet wiring remains; v9 is not labelled
-  128-bit or wired into v8 validation.
+  prove/verify; `V9Tx::validate_linear`/`validate_consensus` check the
+  full proof (including Path-A range), Merkle paths and serial/spent
+  set. 8 tests; chain suite 64. Fuzz (range-inclusive wire): 4.97M
+  parse + 176k transfer-verify runs, 0 crashes (earlier pre-range:
+  61.8M + 9.7M parse, 400k verify). Production tx/ledger/wallet wiring
+  and the written extraction review remain; v9 is not labelled audited
+  or wired into v8 validation.
 - 128-bit PQ program started (`docs/security-128.md`, `docs/v9-mlwe.md`):
   official `lattice-estimator` run (numeric Sage shim) shows v8's digest
   fixed point already gives 2^-128 quantum existential soundness, while

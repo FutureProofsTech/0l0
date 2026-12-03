@@ -109,27 +109,28 @@ Built and tested locally (not wired into v8 consensus):
   matrices, noisy commitments (`src/v9/`); R* engine wire 8,065 B,
   release prove/verify p50 896/484 µs.
 - v9 per-note mixed relation: 28,361 B input / 16,297 B output;
-  prepared release prove ≈672/392 µs, verify ≈336/193 µs; v9 has 20
-  in-crate tests total, including full-body mutation. The bit block is
-  deliberately absent until a verifier-enforced range equation consumes
-  it; the amount response is full-field (perfect response hiding, no
-  norm bound).
-- v9 transfer-level balance (`src/v9/transfer.rs`): all note equations
-  plus one aggregate balance equation under a single challenge; no
-  caller-supplied `Δe`. Wire 44,659 B 1×1 / 60,923 B 1×2 / 89,251 B 2×2
-  / 356,803 B max 8×8; release 1×2 prove/verify ≈1.49/0.79 ms, 2×2
-  ≈2.15/1.14 ms, 8×8 ≈8.69/4.16 ms. An unchecked-prover imbalance test is rejected by the
-  verifier.
+  prepared release prove ≈672/392 µs, verify ≈336/193 µs; v9 has 21
+  in-crate tests total, including full-body mutation. The per-note mixed
+  wire omits `b`; the transfer-level Path-A range equations carry the
+  unit bits. The amount response is full-field (perfect response hiding,
+  no norm bound).
+- v9 transfer-level balance + Path-A range (`src/v9/transfer.rs`):
+  all note equations, aggregate balance (no caller-supplied `Δe`), and
+  verifier-enforced unit/quadratic amount equations under one full-field
+  challenge. Wire 69,923 B 1×1 / 98,819 B 1×2 / 139,779 B 2×2 /
+  558,915 B max 8×8; release 1×2 prove/verify ≈2.83/1.47 ms, 2×2
+  ≈3.96/2.02 ms, 8×8 ≈16.35/7.68 ms. An unchecked-prover imbalance
+  test and range-region mutation tests reject.
 - v9 chain note/transfer/tx model (`sq-chain/src/v9.rs`): 20-wide
   ternary keys, noisy addresses `pk = A_p·sk + e_pk`, chain-bound noisy
   serials, noisy value/note commitments, end-to-end note and `V9Transfer`
-  prove/verify; `V9Tx::validate_linear` checks transfer proof + Merkle
-  paths + serial/spent set, and `validate_consensus` deliberately returns
-  `RangeUnsupported` (not wired).
+  prove/verify; `V9Tx::validate_linear` / `validate_consensus` check the
+  transfer proof (including Path-A range) + Merkle paths + serial/spent
+  set (model; production `tx`/ledger wiring still v8).
 
-Still blocking a 128-bit claim: (1) verifier-enforced amount range
-(O-RANGE; Path A/B1), (2) production tx/ledger/wallet wiring (the v9
-model exists but consensus refuses without range), (3) the Sage-based
-official-estimator certification of the final tree, (4) review of
-PRF-derived key/serial noise separation and the transfer balance
-extraction argument. v8 remains the live, non-confidential testnet wire.
+Still blocking a 128-bit claim: (1) written extraction/soundness review
+of the Path-A unit-quadratic equations, (2) production tx/ledger/wallet
+wiring (the v9 model exists), (3) Sage-based official-estimator
+certification of the final tree, (4) review of PRF-derived key/serial
+noise separation and the transfer balance extraction argument. v8
+remains the live, non-confidential testnet wire.

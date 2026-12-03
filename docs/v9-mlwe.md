@@ -1,10 +1,11 @@
 # v9 — 128-bit PQ MLWE Rebuild (frozen parameters, staged implementation)
 
-Status: ENGINE + MIXED + TRANSFER BALANCE + CHAIN MODEL IMPLEMENTED
-(2026-12-03). v8 remains the live wire: v9 range (O-RANGE) and consensus
-wiring are not done. Source of truth in code: `src/params_v9.rs`
+Status: ENGINE + MIXED + TRANSFER + PATH-A RANGE + CHAIN/TX MODEL
+IMPLEMENTED (2026-12-03). v8 remains the live wire; v9 production
+tx/ledger/wallet wiring, the written extraction review and Sage
+certification remain. Source of truth in code: `src/params_v9.rs`
 (parameters), `src/v9/` (engine + mixed + transfer),
-`sq-chain/src/v9.rs` (chain note/transfer model).
+`sq-chain/src/v9.rs` (chain note/transfer/tx model).
 
 ## 1. Why v9
 
@@ -92,16 +93,14 @@ masks/bounds. Wire: **28,361 B input / 16,297 B output** (not the
 earlier ~30 KB estimate; the per-note proofs are separate). Measured release
 (`examples/bench_v9_mixed`, prepared): **prove ≈672 µs input / ≈392 µs
 output; verify ≈336 µs / ≈193 µs**. Tests: 2 in-crate mixed (plus the
-11 engine/proof and 7 transfer tests; 20 v9 in-crate total) and 4 integration
+11 engine/proof and 8 transfer tests; 21 v9 in-crate total) and 4 integration
 (`tests/v9_mixed.rs`: wire pins, determinism, entropy, statement/matrix
 binding, witness-class refusal; the unit sweep covers a byte-stride
 mutation over the full 28,361 B body) — green dev+release.
 
-The honest relation check still validates `b` binary and
-`a = Σ2^k b_k`, but **the wire does not carry `b`**: an unconstrained
-response block would be malleable and would not prove range. The bit
-block returns with Path A/B1, together with the verifier equation that
-consumes it. O-RANGE is therefore unchanged and explicitly not claimed.
+The per-note mixed wire still omits `b`; the transfer-level Path-A
+range proof (3e) carries the unit-encoded amount bits and enforces the
+quadratic/amount equations. v8's O-RANGE is unchanged.
 
 `sq-chain/src/v9.rs` adds the chain note model: 20-wide ternary keys,
 noisy `pk = A_p·sk + e_pk`, chain-bound noisy serials, noisy value/note
@@ -127,23 +126,43 @@ aggregate value-balance equation under one challenge:
 - Tests: 1×1, 1×2, 2×2 roundtrips; an **unchecked-prover imbalance test**
   (amounts 1000/993 claimed with fee 0) is rejected by the verifier;
   mutation sampling over the wire; wrong fee/ctx/statement/matrix;
-  truncation/count mismatch. 7 in-crate, green dev+release.
-- Wire (version 9, counts encoded): **44,659 B 1×1 / 60,923 B 1×2 /
-  89,251 B 2×2 / 356,803 B max 8×8**.
+  truncation/count mismatch. 8 in-crate, green dev+release.
+- Wire (version 9, counts encoded, **range-inclusive**):
+  **69,923 B 1×1 / 98,819 B 1×2 / 139,779 B 2×2 / 558,915 B max 8×8**.
 - Measured release (prepared, 1×2, 2×2 and 8×8):
-  **prove ≈1.49 / 2.15 / 8.69 ms; verify ≈0.79 / 1.14 / 4.16 ms**.
+  **prove ≈2.83 / 3.96 / 16.35 ms; verify ≈1.47 / 2.02 / 7.68 ms**.
 
-This closes the aggregate-noise/Δe gap for the **linear** balance
-relation. It does **not** close O-RANGE: a malicious prover can still
-use huge or negative amount elements whose sum is `fee` mod `q`. The
-range proof (Path A/B1) remains required before value-bearing use.
-
-`sq-chain/src/v9.rs` now also models a full transfer (`V9Transfer`,
+`sq-chain/src/v9.rs` models a full transfer (`V9Transfer`,
 `V9OutputNote`) and a tx (`V9Tx`: transfer proof + Merkle paths +
-chain-bound serial ids + spent-set check). `validate_linear` checks
-everything except range; `validate_consensus` checks the linear layer
-and then **returns `RangeUnsupported`** (O-RANGE). Still **not wired**
-into the v8 `tx`/ledger.
+chain-bound serial ids + spent-set check). `validate_linear` and
+`validate_consensus` check the full v9 transfer proof; production
+`tx`/ledger/wallet wiring is still v8.
+
+## 3e. Path-A range milestone — DONE (verifier-enforced, review pending)
+
+The range proof rides the same single transfer challenge (no separate
+range proof, so no linkage gap). Per note:
+
+- unit encoding `s_k = 2·b_k − 1 ∈ {−1,1}` for the 20 amount bits;
+  `s_k` is committed as `C_b = A_b·s + e_b`;
+- full-field ring challenge `c` (64 field coefficients, checked
+  invertible);
+- masks `r_k`, response `z_k = r_k + c·s_k`, and committed
+  `t0 = Σ r_k²`, `t1 = Σ r_k·s_k`;
+- verifier checks the coefficient-wise quadratic identity
+  `Σ z_k² = t0 + 2c·t1 + c²·(20+1)` (the `+1` is a public dummy unit
+  that masks `t1`) and the b-commitment equation;
+- amount relation `2·z_a = Σ 2^k·z_k + c·(2^20−1)`, so an invertible
+  challenge forces `a = (Σ2^k s_k + 2^20−1)/2 ∈ [0,2^20)`;
+- all check under the **same** challenge and responses as the transfer
+  equations.
+
+Per-note range data is 12,632 B (`C_b` + `t0/t1` + `z_k` + dummy +
+noise response + digest). Tests cover 1×1/1×2/2×2/8×8 wire limits,
+full-body mutation (including range regions), wrong fee/ctx/statement/
+matrix, and the unchecked-prover imbalance. This is **Path A v1**:
+verifier-enforced, but the quadratic/unit extraction argument still
+needs the written review and Sage certification.
 
 ## 4. Protocol changes (remaining / consensus)
 
@@ -157,24 +176,24 @@ into the v8 `tx`/ledger.
    invertibility enforced at derivation.
 3. **Mixed relation** (done, per note): all five 20×20 matrices, noise
    blocks per equation, responses for `a,sk,rv,rm,e_*`; wire
-   28,361/16,297 B. The `b` block is omitted until a verifier equation
-   consumes it.
-4. **Consensus** (open): `MAX_FEE 2^20`; amount sums `< q` asserted at
-   compile time. The linear transfer balance is implemented
-   (`src/v9/transfer.rs`); the verifier-enforced range proof is the
-   remaining cryptographic blocker.
+   28,361/16,297 B. Per-note `b` is omitted; the transfer carries the
+   unit-encoded range proof.
+4. **Consensus** (implemented model): `MAX_FEE 2^20`; amount sums `< q`
+   asserted at compile time. Linear balance + range are verifier-
+   enforced in `src/v9/transfer.rs`; production tx/ledger/wallet wiring
+   and independent review remain.
 5. **Cutover**: new vectors, Python model, differentials, sweeps,
    prepared contexts, capacity table; v8 stays green throughout.
 
 ## 4b. Remaining stages (not done)
 
-1. **Verifier-enforced range** (Path A exact-quadratic aggregation or
-   Path B1 unified Stern): re-add the bit block with a checked binary
-   predicate and exact amount recomposition. This is the main
-   cryptographic blocker. The transfer balance is already implemented.
+1. **Review/certification of Path A v1**: the unit-quadratic and amount
+   equations are verifier-enforced and tested, but the extraction/
+   soundness write-up and Sage run are still required.
 2. Production consensus wiring: the v9 `V9Tx` model already checks the
-   transfer proof, Merkle paths, serial ids and spent set, but the real
-   `tx`/ledger pipeline and wallet/serial persistence are still v8.
+   transfer proof (including range), Merkle paths, serial ids and spent
+   set, but the real `tx`/ledger pipeline and wallet/serial persistence
+   are still v8.
 3. Keys/serials/address v9 wallet integration (the model exists;
    `e_n = H(sk)` needs its separation argument reviewed).
 4. v9 vectors + Python model + capacity table; v8→v9 cutover.
@@ -183,24 +202,22 @@ into the v8 `tx`/ledger.
 
 ## 5. Honest residual risks
 
-- The estimator certifies *hiding*; the **transfer balance equation and
-  extraction argument** are implemented/tested but still need the
-  written review (new aggregate equation, new bounds). O-RANGE is the
-  main open item before a security claim.
+- The estimator certifies *hiding*; the **transfer balance and Path-A
+  range equations** are implemented/tested but still need the written
+  extraction argument and independent review.
 - `e_n = H(sk)` ties noise to the key; MLWE-with-PRF-noise needs a
   proper separation argument.
 - Mask recovery is reported infeasible by both primal and dual, but
   the wide-secret case deserves a dedicated estimator run with Sage
   (dual module was exercised; primal infeasible).
 - Proof soundness is the digest fixed point (2^-256/2^-128) plus the
-  usual response-bound extraction caveats; `O-RANGE` is *not* closed by
-  v9 — range enforcement remains a separate verifier-equation task.
-- The mixed wire omits `b` until range lands. The prover's relation
-  check is honest-prover discipline, not verifier soundness. The amount
-  response is full-field (perfect response hiding) and therefore has no
-  norm bound; any extraction-based amount claim rests on the digest
-  fixed point plus the still-open range proof, not on a response bound.
-- Transfer balance **is** implemented for the linear relation; it is
-  exact only modulo `q` and assumes the amount elements are in range.
-  Do not wire v9 into consensus or call it confidential/128-bit until
-  the verifier-enforced range proof exists and is reviewed.
+  usual extraction caveats. v9's range equations are verifier-enforced;
+  v8's O-RANGE is unchanged.
+- The per-note mixed wire omits `b`; the transfer-level range proof
+  carries the unit bits. The amount response is full-field (perfect
+  response hiding) and has no norm bound; the range/amount relation is
+  checked by the Path-A equations.
+- Transfer balance and range **are** implemented; they are exact under
+  the Path-A equations, but the extraction/review and production wiring
+  remain. Do not call v9 audited/128-bit-certified until that review
+  and Sage certification land.

@@ -191,17 +191,17 @@ bandwidth, not CPU, is the frontier — same tradeoff curve, different point.
 
 ## v9 MLWE transfer model (measured 2026-12-03, local release)
 
-Prepared transfer proof (`src/v9/transfer.rs`), single challenge over all
-notes + aggregate value balance. Wire includes version/counts, per-note
-t1 digests, 25-bit response blocks, salt; no range proof yet.
+Prepared transfer proof (`src/v9/transfer.rs`), single full-field
+challenge over all notes + aggregate value balance + Path-A unit range
+equations. Wire includes range commitments/responses and digests.
 
 | Shape | Wire | Prove p50 | Verify p50 | Wire-limited @1 Gb/s | Verify/core |
 |---|---:|---:|---:|---:|---:|
-| 1-in-2-out | 60,923 B | ≈1.49 ms | ≈0.79 ms | ≈2,050 tx/s | ≈1,266 tx/s |
-| 2-in-2-out | 89,251 B | ≈2.15 ms | ≈1.14 ms | ≈1,400 tx/s | ≈877 tx/s |
-| max 8-in-8-out | 356,803 B | ≈8.69 ms | ≈4.16 ms | ≈350 tx/s | ≈240 tx/s |
+| 1-in-2-out | 98,819 B | ≈2.83 ms | ≈1.47 ms | ≈1,265 tx/s | ≈680 tx/s |
+| 2-in-2-out | 139,779 B | ≈3.96 ms | ≈2.02 ms | ≈894 tx/s | ≈495 tx/s |
+| max 8-in-8-out | 558,915 B | ≈16.35 ms | ≈7.68 ms | ≈224 tx/s | ≈130 tx/s |
 
-The 8×8 figure is the encoded wire-size bound (`MAX_PROOF_BYTES`), not a
-bench. v9 is **not wired into consensus**; `V9Tx::validate_consensus`
-returns `RangeUnsupported` until O-RANGE lands. v8 remains the live
-testnet wire.
+The 8×8 figure is measured (`MAX_PROOF_BYTES`). The v9 tx model
+(`V9Tx::validate_consensus`) checks the full proof; production
+tx/ledger/wallet wiring and independent review are pending. v8 remains
+the live testnet wire.

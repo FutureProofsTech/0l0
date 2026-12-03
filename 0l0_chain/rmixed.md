@@ -1,10 +1,10 @@
 # `R_mixed` Protocol Design v1 (LOCKED — implements `0l0_chain` notes)
 
 > **v9 staged (2026-12-03):** `sq_pq::v9::mixed` is the per-note MLWE
-> rebuild (28,361/16,297 B; see `docs/v9-mlwe.md`). The `b` block is
-> omitted until a verifier-enforced range equation consumes it; the
-> transfer-level aggregate-noise balance is still open. v8 remains the
-> live wire. The v8 design below is unchanged.
+> rebuild (28,361/16,297 B) and `sq_pq::v9::transfer` adds aggregate
+> balance plus Path-A unit range equations (see `docs/v9-mlwe.md`).
+> Production tx/ledger wiring and independent review are pending; v8
+> remains the live wire. The v8 design below is unchanged.
 
 Status: design locked by estimator search (`/tmp/rmixed_search.py` logic,
 rerun via `tools/lattice.py` legs). Ternary secrets throughout — the

@@ -94,9 +94,9 @@ verifier,mixed,transfer}.rs`, `sq-chain/src/v9.rs`,
 | v9 commit/matrix | CORRECT | 20×20 derivation deterministic; per-NTT-slot invertibility; noise range; prepared vs unprepared differentials |
 | v9 R* engine | CORRECT (bounded claims) | 8,065 B wire; roundtrip/wrong-y/t/ctx/version; full 8,065 B byte-stride mutation; matrix-derivation cost measured |
 | v9 mixed | CORRECT for the linear relation | 28,361/16,297 B; per-note equations; full-body mutation; statement/matrix/chain binding; the bit block was removed because an unconstrained response is malleable and does not prove range |
-| v9 transfer | CORRECT for the linear balance layer | single challenge; per-note + aggregate `t1`; **unchecked-prover imbalance test rejected**; mutation/wire-limit tests; 1×1/1×2/2×2 roundtrips |
+| v9 transfer | CORRECT for linear balance + Path-A range v1 | single full-field challenge; per-note + aggregate `t1`; unit-quadratic/amount equations; **unchecked-prover imbalance test rejected**; range-region mutation/wire-limit tests; 1×1/1×2/2×2/8×8 |
 | v9 amount response | CORRECT hiding | full-field uniform mask + canonical `<q` packing makes `z_a` independent of the 20-bit amount; no norm bound (documented) |
-| v9 chain model | MODEL (not consensus) | keys/addresses/serials/commitments; note and transfer prove/verify; `V9Tx::validate_linear` checks transfer proof + Merkle path + serial/spent set; `validate_consensus` returns `RangeUnsupported` |
+| v9 chain model | MODEL (not production) | keys/addresses/serials/commitments; note and transfer prove/verify; `V9Tx::validate_linear`/`validate_consensus` check transfer proof + Path-A range + Merkle path + serial/spent set |
 
 Fixes found in this pass: the mixed recipient absorption exceeded the
 transcript cap (hashed instead); the unconstrained `b` block was removed
@@ -105,7 +105,7 @@ amount mask and did not enforce the fee (corrected to `A·Δr_v + Δe`,
 with the public fee in the verifier equation, pinned by the imbalance
 test); chain `tx_ctx` now length-prefixes the chain id.
 
-Remaining v9 blockers (not claimed): verifier-enforced range, the
-transfer-balance extraction write-up, PRF-noise separation, and Sage
-certification. The self-audit limitation at the top applies unchanged:
+Remaining v9 blockers (not claimed): written Path-A range/extraction
+review, production tx/ledger/wallet wiring, PRF-noise separation, and
+Sage certification. The self-audit limitation at the top applies unchanged:
 this is not independent review.

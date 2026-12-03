@@ -25,16 +25,23 @@ use crate::params_v9::{
     RESP_BOUND_V9,
 };
 use crate::transcript::Transcript;
-use crate::v9::commit::{add_noise, commit_precomputed, Commitment};
+use crate::v9::commit::{
+    add_noise, commit_precomputed, derive_matrix, twisted_ntt_matrix, Commitment, MatrixA,
+    MatrixNtt,
+};
 use crate::v9::mixed::{
     add_broadcast, check_relation_in_prepared, check_relation_out_prepared, commitment_bytes,
-    mul_commit_sparse, respond, sample_full, sub_commit, PreparedIn, PreparedOut, StmtIn, StmtOut,
-    WitnessIn, WitnessOut,
+    sample_full, sub_commit, PreparedIn, PreparedOut, StmtIn, StmtOut, WitnessIn, WitnessOut,
 };
 use crate::v9::proof::{
     pack_full_slice, pack_slice, unpack_full_slice, unpack_slice, Z_POLY_BYTES,
 };
-use crate::v9::ring::{add_mod, centered, expand_challenge, sub_mod, Poly, NCOEFFS, Q};
+use crate::v9::ring::{
+    add_mod, centered, challenge_invertible, expand_challenge_full, mul_mod, poly_mul_nwc, sub_mod,
+    Poly, NCOEFFS, Q,
+};
+
+use std::sync::OnceLock;
 
 const TAG_PROJ: u8 = 0x50;
 const SAMPLING_RETRIES: u8 = 8;
@@ -53,9 +60,26 @@ const OUT_POLYS: usize = 81;
 const IN_RESP_BYTES: usize = IN_POLYS * Z_POLY_BYTES;
 const OUT_RESP_BYTES: usize = OUT_POLYS * Z_POLY_BYTES;
 
+/// Range public block per note: `C_b` (20) + `t0` + `t1`.
+const RANGE_PUB_POLYS: usize = 22;
+/// Range response block per note: `z_b` (20) + `z_dummy` + `z_e_b` (20).
+const RANGE_RESP_POLYS: usize = 41;
+const RANGE_PUB_BYTES: usize = RANGE_PUB_POLYS * Z_POLY_BYTES;
+const RANGE_RESP_BYTES: usize = RANGE_RESP_POLYS * Z_POLY_BYTES;
+const RANGE_DIGEST_BYTES: usize = 32;
+const BITS: usize = 20;
+
 /// Maximum wire bytes (8-in/8-out).
-pub const MAX_PROOF_BYTES: usize =
-    3 + 128 * MAX_IN + 64 * MAX_OUT + 32 + MAX_IN * IN_RESP_BYTES + MAX_OUT * OUT_RESP_BYTES + 32;
+pub const MAX_PROOF_BYTES: usize = 3
+    + 128 * MAX_IN
+    + 64 * MAX_OUT
+    + 32
+    + RANGE_DIGEST_BYTES * (MAX_IN + MAX_OUT)
+    + RANGE_PUB_BYTES * (MAX_IN + MAX_OUT)
+    + MAX_IN * IN_RESP_BYTES
+    + MAX_OUT * OUT_RESP_BYTES
+    + RANGE_RESP_BYTES * (MAX_IN + MAX_OUT)
+    + 32;
 
 type InMasks = (
     [Poly; 1],
@@ -74,7 +98,147 @@ fn proof_len(n_in: usize, n_out: usize) -> Result<usize> {
     if n_in == 0 || n_in > MAX_IN || n_out == 0 || n_out > MAX_OUT {
         return Err(Error::InvalidParams);
     }
-    Ok(3 + 128 * n_in + 64 * n_out + 32 + n_in * IN_RESP_BYTES + n_out * OUT_RESP_BYTES + 32)
+    Ok(3 + 128 * n_in
+        + 64 * n_out
+        + 32
+        + RANGE_DIGEST_BYTES * (n_in + n_out)
+        + RANGE_PUB_BYTES * (n_in + n_out)
+        + n_in * IN_RESP_BYTES
+        + n_out * OUT_RESP_BYTES
+        + RANGE_RESP_BYTES * (n_in + n_out)
+        + 32)
+}
+
+/// NUMS matrix for the bit commitment `C_b = A_b·b + e_b`.
+#[allow(clippy::large_stack_frames)]
+fn range_mats() -> &'static (MatrixA, MatrixNtt) {
+    static MATS: OnceLock<(MatrixA, MatrixNtt)> = OnceLock::new();
+    MATS.get_or_init(|| {
+        let a: MatrixA = derive_matrix(&hash(b"0l0-chain/v9/range-bits")).expect("range matrix");
+        let antt: MatrixNtt = twisted_ntt_matrix(&a);
+        (a, antt)
+    })
+}
+
+fn range_ntt() -> &'static MatrixNtt {
+    &range_mats().1
+}
+
+/// Dense challenge product (full-field challenge).
+pub(crate) fn respond_full(c: &Poly, r: &[Poly], w: &[Poly]) -> Vec<Poly> {
+    r.iter()
+        .zip(w.iter())
+        .map(|(rp, wp)| {
+            let cw: Poly = poly_mul_nwc(c, wp);
+            let mut z: Poly = [0; NCOEFFS];
+            for k in 0..NCOEFFS {
+                z[k] = add_mod(rp[k], cw[k]);
+            }
+            z
+        })
+        .collect()
+}
+
+/// Dense `c · commitment` (full-field challenge).
+pub(crate) fn mul_commit_full(c: &Poly, y: &Commitment) -> Commitment {
+    let mut out: Commitment = [[0; NCOEFFS]; 20];
+    for (o, p) in out.iter_mut().zip(y.iter()) {
+        *o = poly_mul_nwc(c, p);
+    }
+    out
+}
+
+/// Unit encoding `s_k = 2·b_k − 1 ∈ {−1,1}` of a bit vector.
+fn unit_vector(b: &Poly) -> [Poly; BITS] {
+    let mut out: [Poly; BITS] = [[0; NCOEFFS]; BITS];
+    for (k, p) in out.iter_mut().enumerate() {
+        let v: i64 = centered(b[k]);
+        let bit: u32 = u32::from(v == 1);
+        let mut q: Poly = [0; NCOEFFS];
+        q[0] = if bit == 1 { 1 } else { Q - 1 };
+        *p = q;
+    }
+    out
+}
+
+fn one_poly() -> Poly {
+    let mut p: Poly = [0; NCOEFFS];
+    p[0] = 1;
+    p
+}
+
+fn range_pub_hash(c_b: &Commitment, t0: &Poly, t1: &Poly) -> [u8; 32] {
+    let mut v: Vec<u8> = Vec::with_capacity(22 * NCOEFFS * 4);
+    for p in c_b {
+        for c in p {
+            v.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for c in t0.iter().chain(t1.iter()) {
+        v.extend_from_slice(&c.to_le_bytes());
+    }
+    hash(&v)
+}
+
+struct RangeMasks {
+    bits: [Poly; BITS],
+    e_b: [Poly; 20],
+    c_b: Commitment,
+    t0: Poly,
+    t1: Poly,
+    d_b: [u8; 32],
+    rb: [Poly; BITS],
+    rdummy: Poly,
+    reb: [Poly; 20],
+}
+
+fn range_noise(seed: &[u8; 32], kind: u8, idx: usize) -> [Poly; 20] {
+    let mut pre: [u8; 34] = [0; 34];
+    pre[..32].copy_from_slice(seed);
+    pre[32] = kind;
+    pre[33] = u8::try_from(idx).expect("max 8");
+    let s: [u8; 32] = hash(&pre);
+    let mut out: [Poly; 20] = [[0; NCOEFFS]; 20];
+    for (i, p) in out.iter_mut().enumerate() {
+        *p = crate::v9::commit::sample_noise(&s, 0xE0 + u8::try_from(i).expect("20"));
+    }
+    out
+}
+
+fn range_t0_t1(rb: &[Poly; BITS], rdummy: &Poly, units: &[Poly; BITS]) -> (Poly, Poly) {
+    let mut t0: Poly = [0; NCOEFFS];
+    let mut t1: Poly = [0; NCOEFFS];
+    for (k, rp) in rb.iter().enumerate() {
+        let s: u32 = units[k][0];
+        for j in 0..NCOEFFS {
+            let r: u32 = rp[j];
+            t0[j] = add_mod(t0[j], mul_mod(r, r));
+            t1[j] = add_mod(t1[j], mul_mod(r, s));
+        }
+    }
+    for j in 0..NCOEFFS {
+        let r: u32 = rdummy[j];
+        t0[j] = add_mod(t0[j], mul_mod(r, r));
+        t1[j] = add_mod(t1[j], r); // dummy unit = 1
+    }
+    (t0, t1)
+}
+
+/// Amount mask from unit masks: `Σ 2^k r_k / 2`.
+fn amount_mask(rb: &[Poly; BITS]) -> Poly {
+    let inv2: u32 = Q.div_ceil(2);
+    let mut sum: Poly = [0; NCOEFFS];
+    let mut pow: u32 = 1;
+    for p in rb {
+        for (a, b) in sum.iter_mut().zip(p.iter()) {
+            *a = add_mod(*a, mul_mod(pow, *b));
+        }
+        pow = mul_mod(pow, 2);
+    }
+    for c in &mut sum {
+        *c = mul_mod(*c, inv2);
+    }
+    sum
 }
 
 /// Transfer statement: input/output note statements + transparent fee.
@@ -238,9 +402,15 @@ fn transfer_challenge(
     d_in: &[[u8; 32]],
     d_out: &[[u8; 32]],
     d_bal: &[u8; 32],
+    d_b: &[[u8; 32]],
+    range_hashes: &[[u8; 32]],
 ) -> Result<[u8; 32]> {
-    let mut tr: Transcript = Transcript::new(b"sq-pq/v9/R*-transfer");
+    let mut tr: Transcript = Transcript::new(b"sq-pq/v9/R*-transfer-A");
     tr.absorb(b"params", &params_block())?;
+    tr.absorb(
+        b"Ab",
+        &hash(&crate::v9::prover::flat_matrix(&range_mats().0)),
+    )?;
     for (i, x) in pin.md().iter().enumerate() {
         tr.absorb(&[b'M', u8::try_from(i).expect("5")], x)?;
     }
@@ -260,6 +430,12 @@ fn transfer_challenge(
         tr.absorb(&[b'o', u8::try_from(i).expect("32")], x)?;
     }
     tr.absorb(b"bal", d_bal)?;
+    for (i, x) in d_b.iter().enumerate() {
+        tr.absorb(&[b'b', u8::try_from(i).expect("32")], x)?;
+    }
+    for (i, x) in range_hashes.iter().enumerate() {
+        tr.absorb(&[b'R', u8::try_from(i).expect("32")], x)?;
+    }
     tr.challenge32(TAG_PROJ)
 }
 
@@ -364,6 +540,73 @@ fn sum_polys(acc: &mut [Poly; 20], x: &[Poly; 20], sub: bool) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn check_range(
+    za: &Poly,
+    z_b: &[Poly],
+    z_dummy: &Poly,
+    z_e_b: &[Poly],
+    c_b: &Commitment,
+    t0: &Poly,
+    t1: &Poly,
+    c: &Poly,
+    d_b: &[u8; 32],
+) -> bool {
+    // b-commitment equation.
+    let Ok(z_b_arr) = <&[Poly; BITS]>::try_from(z_b) else {
+        return false;
+    };
+    let Ok(z_e_noise) = <&[Poly; 20]>::try_from(z_e_b) else {
+        return false;
+    };
+    let mut t1p: Commitment = commit_precomputed(range_ntt(), z_b_arr);
+    t1p = add_noise(&t1p, z_e_noise);
+    t1p = sub_commit(&t1p, &mul_commit_full(c, c_b));
+    if hash(&commitment_bytes(&t1p)) != *d_b {
+        return false;
+    }
+    // Amount consistency: 2·za = Σ2^k z_k + c·(2^20−1).
+    let mut acc: Poly = [0; NCOEFFS];
+    let mut pow: u32 = 1;
+    for p in z_b {
+        for (a, b) in acc.iter_mut().zip(p.iter()) {
+            *a = add_mod(*a, mul_mod(pow, *b));
+        }
+        pow = mul_mod(pow, 2);
+    }
+    let span: u32 = (1 << 20) - 1;
+    let mut bad: u64 = 0;
+    for j in 0..NCOEFFS {
+        let lhs: u32 = mul_mod(2, za[j]);
+        let rhs: u32 = add_mod(acc[j], mul_mod(c[j], span));
+        bad |= u64::from(lhs != rhs);
+    }
+    if bad != 0 {
+        return false;
+    }
+    // Coefficient-wise unit quadratic identity: z² = r² + 2c·r·s + c².
+    let count: u32 = u32::try_from(BITS + 1).expect("21");
+    bad = 0;
+    for j in 0..NCOEFFS {
+        let mut lhs: u32 = 0;
+        for p in z_b {
+            let v: u32 = p[j];
+            lhs = add_mod(lhs, mul_mod(v, v));
+        }
+        let v: u32 = z_dummy[j];
+        lhs = add_mod(lhs, mul_mod(v, v));
+        let rhs: u32 = add_mod(
+            add_mod(t0[j], mul_mod(mul_mod(2, c[j]), t1[j])),
+            mul_mod(mul_mod(c[j], c[j]), count),
+        );
+        bad |= u64::from(lhs != rhs);
+    }
+    if !small_ok(&[z_e_noise]) {
+        return false;
+    }
+    bad == 0
+}
+
 fn ensure_shared(pin: &PreparedIn, pout: &PreparedOut) -> Result<()> {
     if pin.md()[0..3] != pout.md()[0..3] {
         return Err(Error::InvalidParams);
@@ -398,7 +641,7 @@ pub fn prove_transfer(
 
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_lines)]
-#[allow(clippy::large_stack_arrays)]
+#[allow(clippy::large_stack_arrays, clippy::large_stack_frames)]
 fn prove_transfer_inner(
     pin: &PreparedIn,
     pout: &PreparedOut,
@@ -449,9 +692,34 @@ fn prove_transfer_inner(
         // Per-note masks and t1 digests; keep responses later.
         let mut in_masks: Vec<InMasks> = Vec::with_capacity(n_in);
         let mut out_masks: Vec<OutMasks> = Vec::with_capacity(n_out);
-        for (i, _) in wit.inputs.iter().enumerate() {
+        let mut in_range: Vec<RangeMasks> = Vec::with_capacity(n_in);
+        let mut out_range: Vec<RangeMasks> = Vec::with_capacity(n_out);
+        let mut range_hashes: Vec<[u8; 32]> = Vec::with_capacity(n_in + n_out);
+        for (i, w) in wit.inputs.iter().enumerate() {
             let nb = note_seed(&seed, 1, i);
-            let ra: [Poly; 1] = sample_full::<1>(&block_seed(&nb, 2))?;
+            let bits: [Poly; BITS] = unit_vector(&w.b);
+            let e_b: [Poly; 20] = range_noise(&seed, 1, i);
+            let rb: [Poly; BITS] = sample_full::<BITS>(&block_seed(&nb, 27))?;
+            let rdummy: [Poly; 1] = sample_full::<1>(&block_seed(&nb, 28))?;
+            let reb: [Poly; 20] =
+                crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 29), MASK_BOUND_V9)?;
+            let ra: [Poly; 1] = [amount_mask(&rb)];
+            let c_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &bits), &e_b);
+            let t1_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &rb), &reb);
+            let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
+            let (t0, t1) = range_t0_t1(&rb, &rdummy[0], &bits);
+            range_hashes.push(range_pub_hash(&c_b, &t0, &t1));
+            in_range.push(RangeMasks {
+                bits,
+                e_b,
+                c_b,
+                t0,
+                t1,
+                d_b,
+                rb,
+                rdummy: rdummy[0],
+                reb,
+            });
             let rsk: [Poly; 20] =
                 crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 3), MASK_BOUND_V9)?;
             let rrv: [Poly; 20] =
@@ -484,9 +752,31 @@ fn prove_transfer_inner(
             sum_polys(&mut sum_noise_mask, &rev, false);
             in_masks.push((ra, rsk, rrv, rrm, rev, rem, repk, ren));
         }
-        for (i, _) in wit.outputs.iter().enumerate() {
+        for (i, w) in wit.outputs.iter().enumerate() {
             let nb = note_seed(&seed, 2, i);
-            let ra: [Poly; 1] = sample_full::<1>(&block_seed(&nb, 22))?;
+            let bits: [Poly; BITS] = unit_vector(&w.b);
+            let e_b: [Poly; 20] = range_noise(&seed, 2, i);
+            let rb: [Poly; BITS] = sample_full::<BITS>(&block_seed(&nb, 47))?;
+            let rdummy: [Poly; 1] = sample_full::<1>(&block_seed(&nb, 48))?;
+            let reb: [Poly; 20] =
+                crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 49), MASK_BOUND_V9)?;
+            let ra: [Poly; 1] = [amount_mask(&rb)];
+            let c_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &bits), &e_b);
+            let t1_b: Commitment = add_noise(&commit_precomputed(range_ntt(), &rb), &reb);
+            let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
+            let (t0, t1) = range_t0_t1(&rb, &rdummy[0], &bits);
+            range_hashes.push(range_pub_hash(&c_b, &t0, &t1));
+            out_range.push(RangeMasks {
+                bits,
+                e_b,
+                c_b,
+                t0,
+                t1,
+                d_b,
+                rb,
+                rdummy: rdummy[0],
+                reb,
+            });
             let rrv: [Poly; 20] =
                 crate::v9::prover::sample_masks::<20>(&block_seed(&nb, 23), MASK_BOUND_V9)?;
             let rrm: [Poly; 20] =
@@ -514,19 +804,49 @@ fn prove_transfer_inner(
             &sum_noise_mask,
         );
         let d_bal: [u8; 32] = hash(&commitment_bytes(&agg_c));
-        let c_seed = transfer_challenge(pin, pout, stmt, ctx, salt, &d_in, &d_out, &d_bal)?;
-        let c = expand_challenge(&c_seed);
+        let d_b: Vec<[u8; 32]> = in_range
+            .iter()
+            .chain(out_range.iter())
+            .map(|r| r.d_b)
+            .collect();
+        let c_seed = transfer_challenge(
+            pin,
+            pout,
+            stmt,
+            ctx,
+            salt,
+            &d_in,
+            &d_out,
+            &d_bal,
+            &d_b,
+            &range_hashes,
+        )?;
+        let c = expand_challenge_full(&c_seed);
+        if !challenge_invertible(&c) {
+            continue;
+        }
         let mut small_blocks: Vec<Vec<Poly>> = Vec::with_capacity(n_in + n_out);
         let mut in_resp: Vec<Vec<Poly>> = Vec::with_capacity(n_in);
-        for (w, m) in wit.inputs.iter().zip(in_masks.iter()) {
-            let za = respond(&c, &m.0, core::slice::from_ref(&w.a));
-            let zsk = respond(&c, &m.1, &w.sk);
-            let zrv = respond(&c, &m.2, &w.rv);
-            let zrm = respond(&c, &m.3, &w.rm);
-            let zev = respond(&c, &m.4, &w.ev);
-            let zem = respond(&c, &m.5, &w.em);
-            let zepk = respond(&c, &m.6, &w.epk);
-            let zen = respond(&c, &m.7, &w.en);
+        let mut out_resp: Vec<Vec<Poly>> = Vec::with_capacity(n_out);
+        let mut in_range_resp: Vec<Vec<Poly>> = Vec::with_capacity(n_in);
+        let mut out_range_resp: Vec<Vec<Poly>> = Vec::with_capacity(n_out);
+        let one: Poly = one_poly();
+        for ((w, m), r) in wit.inputs.iter().zip(in_masks.iter()).zip(in_range.iter()) {
+            let za = respond_full(&c, &m.0, core::slice::from_ref(&w.a));
+            let zsk = respond_full(&c, &m.1, &w.sk);
+            let zrv = respond_full(&c, &m.2, &w.rv);
+            let zrm = respond_full(&c, &m.3, &w.rm);
+            let zev = respond_full(&c, &m.4, &w.ev);
+            let zem = respond_full(&c, &m.5, &w.em);
+            let zepk = respond_full(&c, &m.6, &w.epk);
+            let zen = respond_full(&c, &m.7, &w.en);
+            let z_b = respond_full(&c, &r.rb, &r.bits);
+            let z_dummy = respond_full(
+                &c,
+                core::slice::from_ref(&r.rdummy),
+                core::slice::from_ref(&one),
+            );
+            let z_e_b = respond_full(&c, &r.reb, &r.e_b);
             let small: Vec<Poly> = zsk
                 .iter()
                 .chain(zrv.iter())
@@ -535,27 +855,43 @@ fn prove_transfer_inner(
                 .chain(zem.iter())
                 .chain(zepk.iter())
                 .chain(zen.iter())
+                .chain(z_e_b.iter())
                 .copied()
                 .collect();
             small_blocks.push(small);
+            let _ = one;
             in_resp.push([za, zsk, zrv, zrm, zev, zem, zepk, zen].concat());
+            in_range_resp.push([z_b, z_dummy, z_e_b].concat());
         }
-        let mut out_resp: Vec<Vec<Poly>> = Vec::with_capacity(n_out);
-        for (w, m) in wit.outputs.iter().zip(out_masks.iter()) {
-            let za = respond(&c, &m.0, core::slice::from_ref(&w.a));
-            let zrv = respond(&c, &m.1, &w.rv);
-            let zrm = respond(&c, &m.2, &w.rm);
-            let zev = respond(&c, &m.3, &w.ev);
-            let zem = respond(&c, &m.4, &w.em);
+        for ((w, m), r) in wit
+            .outputs
+            .iter()
+            .zip(out_masks.iter())
+            .zip(out_range.iter())
+        {
+            let za = respond_full(&c, &m.0, core::slice::from_ref(&w.a));
+            let zrv = respond_full(&c, &m.1, &w.rv);
+            let zrm = respond_full(&c, &m.2, &w.rm);
+            let zev = respond_full(&c, &m.3, &w.ev);
+            let zem = respond_full(&c, &m.4, &w.em);
+            let z_b = respond_full(&c, &r.rb, &r.bits);
+            let z_dummy = respond_full(
+                &c,
+                core::slice::from_ref(&r.rdummy),
+                core::slice::from_ref(&one),
+            );
+            let z_e_b = respond_full(&c, &r.reb, &r.e_b);
             let small: Vec<Poly> = zrv
                 .iter()
                 .chain(zrm.iter())
                 .chain(zev.iter())
                 .chain(zem.iter())
+                .chain(z_e_b.iter())
                 .copied()
                 .collect();
             small_blocks.push(small);
             out_resp.push([za, zrv, zrm, zev, zem].concat());
+            out_range_resp.push([z_b, z_dummy, z_e_b].concat());
         }
         if !small_blocks.iter().all(|b| small_ok(&[b])) {
             continue;
@@ -575,6 +911,24 @@ fn prove_transfer_inner(
         }
         out[off..off + 32].copy_from_slice(&d_bal);
         off += 32;
+        for x in &d_b {
+            out[off..off + 32].copy_from_slice(x);
+            off += 32;
+        }
+        for r in in_range.iter().chain(out_range.iter()) {
+            pack_full_slice(&r.c_b, &mut out[off..off + 20 * Z_POLY_BYTES])?;
+            off += 20 * Z_POLY_BYTES;
+            pack_full_slice(
+                core::slice::from_ref(&r.t0),
+                &mut out[off..off + Z_POLY_BYTES],
+            )?;
+            off += Z_POLY_BYTES;
+            pack_full_slice(
+                core::slice::from_ref(&r.t1),
+                &mut out[off..off + Z_POLY_BYTES],
+            )?;
+            off += Z_POLY_BYTES;
+        }
         for r in &in_resp {
             let mut pi: usize = 0;
             let mut bo: usize = 0;
@@ -606,6 +960,14 @@ fn prove_transfer_inner(
                 bo += nbytes;
             }
             off += bo;
+        }
+        for r in in_range_resp.iter().chain(out_range_resp.iter()) {
+            pack_full_slice(&r[0..20], &mut out[off..off + 20 * Z_POLY_BYTES])?;
+            off += 20 * Z_POLY_BYTES;
+            pack_full_slice(&r[20..21], &mut out[off..off + Z_POLY_BYTES])?;
+            off += Z_POLY_BYTES;
+            pack_slice(&r[21..41], &mut out[off..off + 20 * Z_POLY_BYTES])?;
+            off += 20 * Z_POLY_BYTES;
         }
         out[off..off + 32].copy_from_slice(salt);
         return Ok(TransferProof { bytes: out });
@@ -662,14 +1024,52 @@ pub fn verify_transfer(
     let mut d_bal: [u8; 32] = [0; 32];
     d_bal.copy_from_slice(&raw[off..off + 32]);
     off += 32;
+    let notes = n_in + n_out;
+    let mut d_b: Vec<[u8; 32]> = Vec::with_capacity(notes);
+    for _ in 0..notes {
+        let mut x: [u8; 32] = [0; 32];
+        x.copy_from_slice(&raw[off..off + 32]);
+        d_b.push(x);
+        off += 32;
+    }
+    let mut range_pub: Vec<(Commitment, Poly, Poly)> = Vec::with_capacity(notes);
+    let mut range_hashes: Vec<[u8; 32]> = Vec::with_capacity(notes);
+    for _ in 0..notes {
+        let mut c_b: Commitment = [[0; NCOEFFS]; 20];
+        unpack_full_slice(&raw[off..off + 20 * Z_POLY_BYTES], &mut c_b)?;
+        off += 20 * Z_POLY_BYTES;
+        let mut t0: [Poly; 1] = [[0; NCOEFFS]; 1];
+        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut t0)?;
+        off += Z_POLY_BYTES;
+        let mut t1: [Poly; 1] = [[0; NCOEFFS]; 1];
+        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut t1)?;
+        off += Z_POLY_BYTES;
+        range_hashes.push(range_pub_hash(&c_b, &t0[0], &t1[0]));
+        range_pub.push((c_b, t0[0], t1[0]));
+    }
     let mut salt: [u8; 32] = [0; 32];
     salt.copy_from_slice(&raw[raw.len() - 32..]);
-    let c_seed = transfer_challenge(pin, pout, stmt, ctx, &salt, &d_in, &d_out, &d_bal)?;
-    let c = expand_challenge(&c_seed);
+    let c_seed = transfer_challenge(
+        pin,
+        pout,
+        stmt,
+        ctx,
+        &salt,
+        &d_in,
+        &d_out,
+        &d_bal,
+        &d_b,
+        &range_hashes,
+    )?;
+    let c = expand_challenge_full(&c_seed);
+    if !challenge_invertible(&c) {
+        return Err(Error::VerificationFailed);
+    }
 
     let mut sum_rv_resp: [Poly; 20] = [[0; NCOEFFS]; 20];
-
     let mut sum_noise_resp: [Poly; 20] = [[0; NCOEFFS]; 20];
+    let mut za_in: Vec<[Poly; 1]> = Vec::with_capacity(n_in);
+    let mut za_out: Vec<[Poly; 1]> = Vec::with_capacity(n_out);
     for (i, s) in stmt.inputs.iter().enumerate() {
         let mut za: [Poly; 1] = [[0; NCOEFFS]; 1];
         let mut zsk: [Poly; 20] = [[0; NCOEFFS]; 20];
@@ -703,6 +1103,7 @@ pub fn verify_transfer(
         if !small_ok(&[&zsk, &zrv, &zrm, &zev, &zem, &zepk, &zen]) {
             return Err(Error::VerificationFailed);
         }
+        za_in.push(za);
         let cvp = {
             let mut t = commit_precomputed(pin.antt_v(), &zrv);
             t = add_broadcast(&t, &za[0]);
@@ -717,10 +1118,10 @@ pub fn verify_transfer(
         let pkp = add_noise(&commit_precomputed(pin.antt_p(), &zsk), &zepk);
         let np = add_noise(&commit_precomputed(pin.antt_n(), &zsk), &zen);
         let vals = [
-            sub_commit(&cvp, &mul_commit_sparse(&c, &s.cv)),
-            sub_commit(&cmp, &mul_commit_sparse(&c, &cm_eff)),
-            sub_commit(&pkp, &mul_commit_sparse(&c, &s.pk)),
-            sub_commit(&np, &mul_commit_sparse(&c, &s.n)),
+            sub_commit(&cvp, &mul_commit_full(&c, &s.cv)),
+            sub_commit(&cmp, &mul_commit_full(&c, &cm_eff)),
+            sub_commit(&pkp, &mul_commit_full(&c, &s.pk)),
+            sub_commit(&np, &mul_commit_full(&c, &s.n)),
         ];
         for (j, x) in vals.iter().enumerate() {
             if hash(&commitment_bytes(x)) != d_in[i * 4 + j] {
@@ -758,6 +1159,7 @@ pub fn verify_transfer(
         if !small_ok(&[&zrv, &zrm, &zev, &zem]) {
             return Err(Error::VerificationFailed);
         }
+        za_out.push(za);
         let cvp = {
             let mut t = commit_precomputed(pout.antt_v(), &zrv);
             t = add_broadcast(&t, &za[0]);
@@ -770,8 +1172,8 @@ pub fn verify_transfer(
             add_noise(&t, &zem)
         };
         let vals = [
-            sub_commit(&cvp, &mul_commit_sparse(&c, &s.cv)),
-            sub_commit(&cmp, &mul_commit_sparse(&c, &cm_eff)),
+            sub_commit(&cvp, &mul_commit_full(&c, &s.cv)),
+            sub_commit(&cmp, &mul_commit_full(&c, &cm_eff)),
         ];
         for (j, x) in vals.iter().enumerate() {
             if hash(&commitment_bytes(x)) != d_out[i * 2 + j] {
@@ -782,6 +1184,59 @@ pub fn verify_transfer(
 
         sum_polys(&mut sum_noise_resp, &zev, true);
     }
+    let mut range_resp: Vec<([Poly; BITS], [Poly; 1], [Poly; 20])> =
+        Vec::with_capacity(n_in + n_out);
+    for _ in 0..(n_in + n_out) {
+        let mut z_b: [Poly; BITS] = [[0; NCOEFFS]; BITS];
+        unpack_full_slice(&raw[off..off + BITS * Z_POLY_BYTES], &mut z_b)?;
+        off += BITS * Z_POLY_BYTES;
+        let mut z_dummy: [Poly; 1] = [[0; NCOEFFS]; 1];
+        unpack_full_slice(&raw[off..off + Z_POLY_BYTES], &mut z_dummy)?;
+        off += Z_POLY_BYTES;
+        let mut z_e_b: [Poly; 20] = [[0; NCOEFFS]; 20];
+        unpack_slice(&raw[off..off + 20 * Z_POLY_BYTES], &mut z_e_b)?;
+        off += 20 * Z_POLY_BYTES;
+        range_resp.push((z_b, z_dummy, z_e_b));
+    }
+    if off != raw.len() - 32 {
+        return Err(Error::MalformedEncoding);
+    }
+    for i in 0..n_in {
+        let (c_b, t0, t1) = &range_pub[i];
+        let (z_b, z_dummy, z_e_b) = &range_resp[i];
+        if !check_range(
+            &za_in[i][0],
+            z_b,
+            &z_dummy[0],
+            z_e_b,
+            c_b,
+            t0,
+            t1,
+            &c,
+            &d_b[i],
+        ) {
+            return Err(Error::VerificationFailed);
+        }
+    }
+    for i in 0..n_out {
+        let idx = n_in + i;
+        let (c_b, t0, t1) = &range_pub[idx];
+        let (z_b, z_dummy, z_e_b) = &range_resp[idx];
+        if !check_range(
+            &za_out[i][0],
+            z_b,
+            &z_dummy[0],
+            z_e_b,
+            c_b,
+            t0,
+            t1,
+            &c,
+            &d_b[idx],
+        ) {
+            return Err(Error::VerificationFailed);
+        }
+    }
+
     let mut stmt_sum: Commitment = [[0; NCOEFFS]; 20];
     for s in &stmt.inputs {
         for (r, p) in s.cv.iter().enumerate() {
@@ -802,7 +1257,7 @@ pub fn verify_transfer(
     }
     let az = commit_precomputed(pin.antt_v(), &sum_rv_resp);
     let t1_bal = add_noise(&az, &sum_noise_resp);
-    let bal = sub_commit(&t1_bal, &mul_commit_sparse(&c, &stmt_sum));
+    let bal = sub_commit(&t1_bal, &mul_commit_full(&c, &stmt_sum));
     if hash(&commitment_bytes(&bal)) != d_bal {
         return Err(Error::VerificationFailed);
     }
@@ -960,6 +1415,50 @@ mod tests {
     }
 
     #[test]
+    fn range_quadratic_rejects_non_unit() {
+        // Direct anchor: a non-unit "bit" (s=2) satisfies the amount
+        // relation but must fail the quadratic identity.
+        let c: Poly = [1; NCOEFFS];
+        let mut units: [Poly; BITS] = [[0; NCOEFFS]; BITS];
+        units[1][0] = 2;
+        let e_b: [Poly; 20] = [[0; NCOEFFS]; 20];
+        let c_b: Commitment = commit_precomputed(range_ntt(), &units);
+        let t1_b: Commitment = [[0; NCOEFFS]; 20];
+        let d_b: [u8; 32] = hash(&commitment_bytes(&t1_b));
+        let rb: [Poly; BITS] = [[0; NCOEFFS]; BITS];
+        let rdummy: Poly = [0; NCOEFFS];
+        let reb: [Poly; 20] = [[0; NCOEFFS]; 20];
+        let z_b: Vec<Poly> = respond_full(&c, &rb, &units);
+        let z_dummy: Vec<Poly> = respond_full(
+            &c,
+            core::slice::from_ref(&rdummy),
+            core::slice::from_ref(&one_poly()),
+        );
+        let z_e_b: Vec<Poly> = respond_full(&c, &reb, &e_b);
+        let (t0, t1) = range_t0_t1(&rb, &rdummy, &units);
+        // a = (sum 2^k s_k + 2^20-1)/2; only s_1=2 contributes.
+        let a_val: u32 = mul_mod(add_mod(2, (1 << 20) - 1), Q.div_ceil(2));
+        let mut a_poly: Poly = [0; NCOEFFS];
+        a_poly[0] = a_val;
+        let za: Vec<Poly> = respond_full(
+            &c,
+            core::slice::from_ref(&rdummy),
+            core::slice::from_ref(&a_poly),
+        );
+        assert!(!check_range(
+            &za[0],
+            &z_b,
+            &z_dummy[0],
+            &z_e_b,
+            &c_b,
+            &t0,
+            &t1,
+            &c,
+            &d_b
+        ));
+    }
+
+    #[test]
     fn transfer_wire_limits() {
         assert_eq!(proof_len(8, 8).expect("max"), MAX_PROOF_BYTES);
         let mut raw = vec![0u8; MAX_PROOF_BYTES];
@@ -1105,6 +1604,9 @@ mod tests {
         let p = made.expect("proof");
         let raw = p.to_bytes().to_vec();
         let mut positions: Vec<usize> = (1..raw.len() - 1).step_by(4093).collect();
+        let range_start = 3 + 128 + 64 + 32 + 64;
+        let existing_start = range_start + 4400;
+        let range_resp_start = existing_start + 28_200 + 16_200;
         positions.extend([
             1,
             2,
@@ -1117,7 +1619,15 @@ mod tests {
             226,
             227,
             228,
-            600,
+            range_start,
+            range_start + 1,
+            range_start + 2_200,
+            range_start + 4_399,
+            existing_start,
+            range_resp_start,
+            range_resp_start + 1,
+            range_resp_start + 4_000,
+            range_resp_start + 8_100,
             raw.len() - 33,
             raw.len() - 32,
             raw.len() - 1,

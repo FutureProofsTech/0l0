@@ -13,11 +13,11 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: **161/161** green (dev+release; 23 binaries incl. the v9 engine + mixed + transfer suites); v4/v6 cutover 2026-10-10 — was
+- `cargo test`: **162/162** green (dev+release; 23 binaries incl. the v9 engine + mixed + transfer suites); v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11; v8
   pack-block removal 2026-10-12) incl. exhaustive packer sweep, 10,120-bitflip sweep,
   26,120-mixed-in + 21,768-mixed-out-constrained sweeps + O-RANGE tripwire —
-  lib 67 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  lib 68 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
   matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
@@ -142,28 +142,29 @@
   blocks and prepared contexts; wire **28,361 B / 16,297 B**; release p50
   prove ≈672/392 µs, verify ≈336/193 µs. The amount response uses a
   full-field uniform mask (canonical 25-bit words < q) so it is
-  independent of the 20-bit amount; v9 has 20 in-crate tests total
-  (11 engine/proof + 2 mixed + 7 transfer) plus 4 mixed and 2 engine
+  independent of the 20-bit amount; v9 has 21 in-crate tests total
+  (11 engine/proof + 2 mixed + 8 transfer) plus 4 mixed and 2 engine
   integration tests (full-body byte-stride mutation included),
   dev+release green.
 - Transfer balance (`src/v9/transfer.rs`): per-note equations plus one
   aggregate balance equation under a single challenge; no
-  caller-supplied `Δe`. Wire **44,659 B 1×1 / 60,923 B 1×2 / 89,251 B
-  2×2 / 356,803 B 8×8**; release 1×2 prove/verify ≈1.49/0.79 ms, 2×2
-  ≈2.15/1.14 ms, 8×8 ≈8.69/4.16 ms. 7 in-crate tests including an
+  caller-supplied `Δe`. Wire **69,923 B 1×1 / 98,819 B 1×2 / 139,779 B
+  2×2 / 558,915 B 8×8**; release 1×2 prove/verify ≈2.83/1.47 ms, 2×2
+  ≈3.96/2.02 ms, 8×8 ≈16.35/7.68 ms. 8 in-crate tests including an
   unchecked-prover
   imbalance rejection and mutation sampling.
 - Chain note model (`sq-chain/src/v9.rs`): 20-wide ternary keys, noisy
   `pk = A_p·sk + e_pk`, chain-bound noisy serials, noisy value/note
   commitments, end-to-end note and `V9Transfer` prove/verify, and a
-  `V9Tx` model (transfer proof + Merkle paths + serial/spent set;
-  `validate_consensus` returns `RangeUnsupported`). 7 tests; chain
-  suite 64.
-- Fuzz (local, cargo-fuzz): `v9_parse` 61.8M runs + 9.7M seeded
-  exact-length runs; `v9_transfer_verify` 400k runs; 0 crashes.
-- Open (not claimed): O-RANGE verifier equation, production
-  tx/ledger/wallet wiring, Sage certification.
-  v9 is not wired into consensus and is not labelled 128-bit.
+  `V9Tx` model (transfer proof including Path-A range + Merkle paths +
+  serial/spent set; `validate_consensus` accepts the full model). 7
+  tests; chain suite 64.
+- Fuzz (local, cargo-fuzz, range-inclusive wire): `v9_parse` 4.97M
+  seeded/exact-length runs; `v9_transfer_verify` 176k runs; 0 crashes.
+  (Earlier pre-range runs: 61.8M parse + 9.7M seeded + 400k verify.)
+- Open (not claimed): written Path-A extraction review, production
+  tx/ledger/wallet wiring, Sage certification. v9 is not labelled
+  audited/128-bit-certified and production `tx`/ledger is still v8.
 
 ## Per-phase gates (status, Build B)
 

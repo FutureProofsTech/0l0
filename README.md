@@ -55,15 +55,15 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 | `R*` (v8, prepared) | **1,265 B** | 115 µs p50 | **28.5 µs** |
 | `R*` (v9 MLWE, 128-bit target) | **8,065 B** | ≈916 µs p50 | ≈485 µs |
 | `R*_mixed` in/out (v9, prepared) | **28,361 / 16,297 B** | ≈672 / 392 µs p50 | ≈336 / 193 µs |
-| `R*_transfer` 1×2 / 2×2 (v9, prepared) | **60,923 / 89,251 B** | ≈1.49 / 2.15 ms p50 | ≈0.79 / 1.14 ms |
+| `R*_transfer` 1×2 / 2×2 (v9, Path-A range) | **98,819 / 139,779 B** | ≈2.83 / 3.96 ms p50 | ≈1.47 / 2.02 ms |
 | `R_bin` (v8) | **1,265 B** | same machinery | same machinery |
 | `R_mixed` input (v7) | **3,385 B** | ~1.5 ms | ~410 µs unprepared / prepared in-chain |
 | `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | ~365 µs unprepared / prepared in-chain |
 | 1-in-2-out transfer | **≈ 9.1 KB proofs** | ~5–10 ms wallet-side | **≈ 0.48 ms** (~2,000 TPS/core) |
 
-v9 rows are staged and **not wired into consensus**; their verifier gate
-returns `RangeUnsupported` until O-RANGE lands. The live testnet wire is
-v8.
+v9 rows are staged; their Path-A range equations are verifier-enforced,
+but production tx/ledger wiring and independent review are pending. The
+live testnet wire is v8.
 
 Times: 2026-10-12 optimization pass (prepared matrices, sparse challenge
 products, cached NUMS matrices; byte-identical outputs). Prepared

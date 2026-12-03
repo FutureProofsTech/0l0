@@ -19,7 +19,7 @@ acknowledges — describe the impact class first.
 | Wire | Status |
 |---|---|
 | R* v8 (`PROOF_VERSION = 8`, 1265 B) | current — the only supported R* wire |
-| v9 engine/mixed/transfer (`PROOF_VERSION = 9`) | **STAGED** — local tests only; not wired into consensus; O-RANGE open |
+| v9 engine/mixed/transfer (`PROOF_VERSION = 9`) | **STAGED** — Path-A range equations implemented and locally tested; review/production wiring pending |
 | R* v7 and earlier | REJECTED at parse (version gate); kept in git history only |
 | Mixed v7 (`MIXED_VERSION = 7`, 3385/2841 B) | current |
 | `legacy` cargo feature (salt-mask provers, non-ctx verifiers) | NEVER for production — Python differential and byte-pinned vectors only; enforced by `tools/api_gate.py` |
@@ -35,9 +35,10 @@ acknowledges — describe the impact class first.
   `docs/lattice-estimator-brief.md`), range soundness by proof (Path A
   memo — `docs/range-acceptance.md`), mixed-`u` joint-distribution
   analysis (Stage-2 follow-up), QROM soundness loss, external review.
-- v9-specific OPEN: verifier-enforced amount range (O-RANGE),
-  transfer-balance extraction write-up, PRF-derived key/serial noise
-  separation, and Sage-based estimator certification of the final tree.
+- v9-specific OPEN: written extraction/soundness review of the Path-A
+  unit-quadratic range equations, transfer-balance extraction write-up,
+  PRF-derived key/serial noise separation, production tx/ledger/wallet
+  wiring, and Sage-based estimator certification of the final tree.
 
 ## Guarantees the code DOES make (fail-closed)
 
