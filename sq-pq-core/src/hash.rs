@@ -52,18 +52,43 @@ const CHUNK_END: u32 = 2;
 const PARENT: u32 = 4;
 const ROOT: u32 = 8;
 
-const fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
-    state[d] = (state[d] ^ state[a]).rotate_right(16);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(12);
-    state[a] = state[a].wrapping_add(state[b]).wrapping_add(my);
-    state[d] = (state[d] ^ state[a]).rotate_right(8);
-    state[c] = state[c].wrapping_add(state[d]);
-    state[b] = (state[b] ^ state[c]).rotate_right(7);
+#[inline]
+fn wget(words: &[u32], i: usize) -> u32 {
+    words.get(i).copied().unwrap_or(0)
 }
 
-// Force-inline benchmarked: +4.6% at 4 KiB input (hash/4096 5.14→4.93 µs);
+#[inline]
+fn wset(words: &mut [u32], i: usize, v: u32) {
+    if let Some(slot) = words.get_mut(i) {
+        *slot = v;
+    }
+}
+
+#[inline]
+fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
+    let mut va: u32 = wget(state, a);
+    let mut vb: u32 = wget(state, b);
+    let mut vc: u32 = wget(state, c);
+    let mut vd: u32 = wget(state, d);
+    va = va.wrapping_add(vb).wrapping_add(mx);
+    wset(state, a, va);
+    vd = (vd ^ va).rotate_right(16);
+    wset(state, d, vd);
+    vc = vc.wrapping_add(vd);
+    wset(state, c, vc);
+    vb = (vb ^ vc).rotate_right(12);
+    wset(state, b, vb);
+    va = va.wrapping_add(vb).wrapping_add(my);
+    wset(state, a, va);
+    vd = (vd ^ va).rotate_right(8);
+    wset(state, d, vd);
+    vc = vc.wrapping_add(vd);
+    wset(state, c, vc);
+    vb = (vb ^ vc).rotate_right(7);
+    wset(state, b, vb);
+}
+
+// Force-inline benchmarked: +4.6% at 4 KiB input (hash/4096 5.14->4.93 us);
 // forcing `g` inline measured 1.5x WORSE and was reverted.
 #[allow(clippy::inline_always)]
 #[inline(always)]
@@ -74,115 +99,52 @@ fn compress_inner(
     block_len: u32,
     flags: u32,
 ) -> [u32; 16] {
-    let mut s: [u32; 16] = [
-        cv[0],
-        cv[1],
-        cv[2],
-        cv[3],
-        cv[4],
-        cv[5],
-        cv[6],
-        cv[7],
-        IV[0],
-        IV[1],
-        IV[2],
-        IV[3],
+    let mut s: [u32; 16] = [0; 16];
+    for (dst, src) in s.iter_mut().zip(cv.iter()) {
+        *dst = *src;
+    }
+    for (dst, src) in s.iter_mut().skip(8).zip(IV.iter()) {
+        *dst = *src;
+    }
+    let tail: [u32; 4] = [
         u32::try_from(counter & 0xFFFF_FFFF).unwrap_or(0),
         u32::try_from((counter >> 32) & 0xFFFF_FFFF).unwrap_or(0),
         block_len,
         flags,
     ];
-    for r in 0..7 {
-        let sched: [usize; 16] = MSG_SCHEDULE[r];
-        g(
-            &mut s,
-            0,
-            4,
-            8,
-            12,
-            block_words[sched[0]],
-            block_words[sched[1]],
-        );
-        g(
-            &mut s,
-            1,
-            5,
-            9,
-            13,
-            block_words[sched[2]],
-            block_words[sched[3]],
-        );
-        g(
-            &mut s,
-            2,
-            6,
-            10,
-            14,
-            block_words[sched[4]],
-            block_words[sched[5]],
-        );
-        g(
-            &mut s,
-            3,
-            7,
-            11,
-            15,
-            block_words[sched[6]],
-            block_words[sched[7]],
-        );
-        g(
-            &mut s,
-            0,
-            5,
-            10,
-            15,
-            block_words[sched[8]],
-            block_words[sched[9]],
-        );
-        g(
-            &mut s,
-            1,
-            6,
-            11,
-            12,
-            block_words[sched[10]],
-            block_words[sched[11]],
-        );
-        g(
-            &mut s,
-            2,
-            7,
-            8,
-            13,
-            block_words[sched[12]],
-            block_words[sched[13]],
-        );
-        g(
-            &mut s,
-            3,
-            4,
-            9,
-            14,
-            block_words[sched[14]],
-            block_words[sched[15]],
-        );
+    for (dst, src) in s.iter_mut().skip(12).zip(tail.iter()) {
+        *dst = *src;
+    }
+    for sched in &MSG_SCHEDULE {
+        let mut m: [u32; 16] = [0; 16];
+        for (dst, idx) in m.iter_mut().zip(sched.iter()) {
+            *dst = block_words.get(*idx).copied().unwrap_or(0);
+        }
+        let at = |i: usize| m.get(i).copied().unwrap_or(0);
+        g(&mut s, 0, 4, 8, 12, at(0), at(1));
+        g(&mut s, 1, 5, 9, 13, at(2), at(3));
+        g(&mut s, 2, 6, 10, 14, at(4), at(5));
+        g(&mut s, 3, 7, 11, 15, at(6), at(7));
+        g(&mut s, 0, 5, 10, 15, at(8), at(9));
+        g(&mut s, 1, 6, 11, 12, at(10), at(11));
+        g(&mut s, 2, 7, 8, 13, at(12), at(13));
+        g(&mut s, 3, 4, 9, 14, at(14), at(15));
     }
     s
 }
 
 fn block_words_from_bytes(block: &[u8; BLOCK_LEN]) -> [u32; 16] {
     let mut w: [u32; 16] = [0; 16];
-    for (i, slot) in w.iter_mut().enumerate() {
-        let o: usize = i * 4;
-        *slot = u32::from_le_bytes([block[o], block[o + 1], block[o + 2], block[o + 3]]);
+    for (slot, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *slot = u32::from_le_bytes(*chunk);
     }
     w
 }
 
 fn words_to_le_bytes8(cv: &[u32; 8]) -> [u8; 32] {
     let mut out: [u8; 32] = [0; 32];
-    for (i, v) in cv.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    for (dst, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(cv.iter()) {
+        *dst = v.to_le_bytes();
     }
     out
 }
@@ -227,7 +189,9 @@ fn chunk_cv(chunk: &[u8], chunk_counter: u64) -> [u8; 32] {
     let num_blocks: usize = chunk.len().div_ceil(BLOCK_LEN);
     for (i, block_slice) in chunk.chunks(BLOCK_LEN).enumerate() {
         let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-        block[..block_slice.len()].copy_from_slice(block_slice);
+        if let Some(dst) = block.get_mut(..block_slice.len()) {
+            dst.copy_from_slice(block_slice);
+        }
         let mut flags: u32 = 0;
         if i == 0 {
             flags |= CHUNK_START;
@@ -263,7 +227,9 @@ fn chunk_tail(chunk: &[u8], chunk_counter: u64) -> RootOutput {
     let mut cv: [u32; 8] = IV;
     for i in 0..num_blocks - 1 {
         let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-        block.copy_from_slice(&chunk[i * BLOCK_LEN..(i + 1) * BLOCK_LEN]);
+        if let Some(src) = chunk.get(i * BLOCK_LEN..(i + 1) * BLOCK_LEN) {
+            block.copy_from_slice(src);
+        }
         let flags: u32 = if i == 0 { CHUNK_START } else { 0 };
         cv = compress_cv(
             &cv,
@@ -273,9 +239,11 @@ fn chunk_tail(chunk: &[u8], chunk_counter: u64) -> RootOutput {
             flags,
         );
     }
-    let tail: &[u8] = &chunk[(num_blocks - 1) * BLOCK_LEN..];
+    let tail: &[u8] = chunk.get((num_blocks - 1) * BLOCK_LEN..).unwrap_or(&[]);
     let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
-    block[..tail.len()].copy_from_slice(tail);
+    if let Some(dst) = block.get_mut(..tail.len()) {
+        dst.copy_from_slice(tail);
+    }
     let flags: u32 = (if num_blocks == 1 { CHUNK_START } else { 0 }) | CHUNK_END;
     RootOutput {
         input_cv: cv,
@@ -297,9 +265,18 @@ fn root_block(out: &RootOutput, counter: u64) -> [u8; 64] {
         out.flags | ROOT,
     );
     let mut block: [u8; 64] = [0; 64];
-    for i in 0..8 {
-        block[i * 4..i * 4 + 4].copy_from_slice(&(s[i] ^ s[i + 8]).to_le_bytes());
-        block[32 + i * 4..36 + i * 4].copy_from_slice(&(s[i + 8] ^ out.input_cv[i]).to_le_bytes());
+    for (i, dst) in block.as_chunks_mut::<4>().0.iter_mut().enumerate().take(8) {
+        *dst = (wget(&s, i) ^ wget(&s, i + 8)).to_le_bytes();
+    }
+    for (i, dst) in block
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .skip(8)
+        .enumerate()
+        .take(8)
+    {
+        *dst = (wget(&s, i + 8) ^ wget(&out.input_cv, i)).to_le_bytes();
     }
     block
 }
@@ -311,7 +288,9 @@ fn squeeze_output(out: &RootOutput, dest: &mut [u8]) {
     while pos < dest.len() {
         let block: [u8; 64] = root_block(out, counter);
         let take: usize = core::cmp::min(64, dest.len() - pos);
-        dest[pos..pos + take].copy_from_slice(&block[..take]);
+        if let (Some(dst), Some(src)) = (dest.get_mut(pos..pos + take), block.get(..take)) {
+            dst.copy_from_slice(src);
+        }
         pos += take;
         counter += 1;
     }
@@ -375,13 +354,8 @@ fn subtree_cv(data: &[u8], counter: u64) -> [u32; 8] {
 /// Chunk-CV bytes as words (shared by subtree accumulation).
 fn cv_bytes_to_words(bytes: &[u8; 32]) -> [u32; 8] {
     let mut w: [u32; 8] = [0; 8];
-    for (k, slot) in w.iter_mut().enumerate() {
-        *slot = u32::from_le_bytes([
-            bytes[k * 4],
-            bytes[k * 4 + 1],
-            bytes[k * 4 + 2],
-            bytes[k * 4 + 3],
-        ]);
+    for (slot, chunk) in w.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *slot = u32::from_le_bytes(*chunk);
     }
     w
 }
@@ -463,13 +437,17 @@ pub fn xof_into(input: &[u8], domain_tag: u8, out: &mut [u8]) -> Result<()> {
     let root: RootOutput = if input.len() < 512 {
         let mut pre: [u8; 513] = [0; 513];
         pre[0] = domain_tag;
-        pre[1..=input.len()].copy_from_slice(input);
-        root_output(&pre[..=input.len()])
+        if let Some(dst) = pre.get_mut(1..1 + input.len()) {
+            dst.copy_from_slice(input);
+        }
+        root_output(pre.get(..=input.len()).unwrap_or(&[]))
     } else {
         let d: [u8; 32] = try_hash(input)?;
         let mut pre: [u8; 33] = [0; 33];
         pre[0] = domain_tag;
-        pre[1..].copy_from_slice(&d);
+        if let Some(dst) = pre.get_mut(1..) {
+            dst.copy_from_slice(&d);
+        }
         root_output(&pre)
     };
     squeeze_output(&root, out);
@@ -477,6 +455,20 @@ pub fn xof_into(input: &[u8], domain_tag: u8, out: &mut [u8]) -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::float_arithmetic,
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core,
+    clippy::many_single_char_names
+)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::hash;

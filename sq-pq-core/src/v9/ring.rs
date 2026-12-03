@@ -118,13 +118,26 @@ pub const fn bitrev6(x: usize) -> usize {
     r
 }
 
+#[inline]
+fn pget(p: &Poly, i: usize) -> u32 {
+    p.get(i).copied().unwrap_or(0)
+}
+
+#[inline]
+fn pset(p: &mut Poly, i: usize, v: u32) {
+    if let Some(slot) = p.get_mut(i) {
+        *slot = v;
+    }
+}
+
 /// Iterative radix-2 cyclic NTT core (size 64).
 #[must_use]
 #[inline]
+#[allow(clippy::many_single_char_names)]
 pub fn ntt_core(a: &Poly, root: u32) -> Poly {
     let mut t: Poly = [0; NCOEFFS];
-    for i in 0..NCOEFFS {
-        t[i] = a[bitrev6(i)];
+    for (i, slot) in t.iter_mut().enumerate() {
+        *slot = pget(a, bitrev6(i));
     }
     let mut len: usize = 1;
     while len < NCOEFFS {
@@ -137,10 +150,11 @@ pub fn ntt_core(a: &Poly, root: u32) -> Poly {
         while i < NCOEFFS {
             let mut w: u32 = 1;
             for j in 0..len {
-                let u: u32 = t[i + j];
-                let v: u32 = mul_mod(t[i + j + len], w);
-                t[i + j] = add_mod(u, v);
-                t[i + j + len] = sub_mod(u, v);
+                let idx: usize = i + j;
+                let u: u32 = pget(&t, idx);
+                let v: u32 = mul_mod(pget(&t, idx + len), w);
+                pset(&mut t, idx, add_mod(u, v));
+                pset(&mut t, idx + len, sub_mod(u, v));
                 w = mul_mod(w, wlen);
             }
             i += 2 * len;
@@ -173,8 +187,8 @@ pub fn ntt_inverse(a: &Poly) -> Poly {
 #[inline]
 pub fn twist_ntt(p: &Poly) -> Poly {
     let mut tw: Poly = [0; NCOEFFS];
-    for (j, v) in p.iter().enumerate() {
-        tw[j] = mul_mod(*v, PSI_POW[j]);
+    for (j, (dst, v)) in tw.iter_mut().zip(p.iter()).enumerate() {
+        *dst = mul_mod(*v, PSI_POW.get(j).copied().unwrap_or(0));
     }
     ntt_forward(&tw)
 }
@@ -184,14 +198,17 @@ pub fn twist_ntt(p: &Poly) -> Poly {
 #[inline]
 pub fn poly_mul_naive(a: &Poly, b: &Poly) -> Poly {
     let mut acc: [i128; NCOEFFS] = [0; NCOEFFS];
-    for i in 0..NCOEFFS {
-        for j in 0..NCOEFFS {
-            let p: i128 = i128::from(a[i]) * i128::from(b[j]);
+    for (i, ai) in a.iter().enumerate() {
+        for (j, bj) in b.iter().enumerate() {
+            let p: i128 = i128::from(*ai) * i128::from(*bj);
             let k: usize = i + j;
-            if k < NCOEFFS {
-                acc[k] += p;
-            } else {
-                acc[k - NCOEFFS] -= p;
+            let idx: usize = if k < NCOEFFS { k } else { k - NCOEFFS };
+            if let Some(slot) = acc.get_mut(idx) {
+                if k < NCOEFFS {
+                    *slot += p;
+                } else {
+                    *slot -= p;
+                }
             }
         }
     }
@@ -214,13 +231,13 @@ pub fn poly_mul_nwc(a: &Poly, b: &Poly) -> Poly {
     let at: Poly = twist_ntt(a);
     let bt: Poly = twist_ntt(b);
     let mut cp: Poly = [0; NCOEFFS];
-    for j in 0..NCOEFFS {
-        cp[j] = mul_mod(at[j], bt[j]);
+    for (dst, (x, y)) in cp.iter_mut().zip(at.iter().zip(bt.iter())) {
+        *dst = mul_mod(*x, *y);
     }
     let inv: Poly = ntt_inverse(&cp);
     let mut out: Poly = [0; NCOEFFS];
-    for j in 0..NCOEFFS {
-        out[j] = mul_mod(inv[j], PSI_INV_POW[j]);
+    for (j, (dst, v)) in out.iter_mut().zip(inv.iter()).enumerate() {
+        *dst = mul_mod(*v, PSI_INV_POW.get(j).copied().unwrap_or(0));
     }
     out
 }
@@ -232,13 +249,13 @@ pub fn poly_mul_nwc(a: &Poly, b: &Poly) -> Poly {
 pub fn poly_mul_pre(c_ntt: &Poly, b: &Poly) -> Poly {
     let bt: Poly = twist_ntt(b);
     let mut cp: Poly = [0; NCOEFFS];
-    for j in 0..NCOEFFS {
-        cp[j] = mul_mod(c_ntt[j], bt[j]);
+    for (dst, (x, y)) in cp.iter_mut().zip(c_ntt.iter().zip(bt.iter())) {
+        *dst = mul_mod(*x, *y);
     }
     let inv: Poly = ntt_inverse(&cp);
     let mut out: Poly = [0; NCOEFFS];
-    for j in 0..NCOEFFS {
-        out[j] = mul_mod(inv[j], PSI_INV_POW[j]);
+    for (j, (dst, v)) in out.iter_mut().zip(inv.iter()).enumerate() {
+        *dst = mul_mod(*v, PSI_INV_POW.get(j).copied().unwrap_or(0));
     }
     out
 }
@@ -258,28 +275,32 @@ pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
     let mut used: [bool; NCOEFFS] = [false; NCOEFFS];
     let mut out: Poly = [0; NCOEFFS];
     let mut placed: usize = 0;
-    for b in &stream[..96] {
+    for b in stream.get(..96).unwrap_or(&[]) {
         if placed >= weight {
             break;
         }
         let pos: usize = usize::from(*b) % NCOEFFS;
-        if !used[pos] {
-            used[pos] = true;
-            let sign: u32 = if (stream[96 + placed] & 1) == 0 {
-                1
-            } else {
-                Q - 1
-            };
-            out[pos] = sign;
-            placed += 1;
+        if let Some(u) = used.get_mut(pos) {
+            if !*u {
+                *u = true;
+                let sign: u32 = if (stream.get(96 + placed).copied().unwrap_or(0) & 1) == 0 {
+                    1
+                } else {
+                    Q - 1
+                };
+                pset(&mut out, pos, sign);
+                placed += 1;
+            }
         }
     }
     let mut pos: usize = 0;
     while placed < weight && pos < NCOEFFS {
-        if !used[pos] {
-            used[pos] = true;
-            out[pos] = 1;
-            placed += 1;
+        if let Some(u) = used.get_mut(pos) {
+            if !*u {
+                *u = true;
+                pset(&mut out, pos, 1);
+                placed += 1;
+            }
         }
         pos += 1;
     }
@@ -304,19 +325,18 @@ pub fn expand_challenge_full(seed: &[u8; 32]) -> Poly {
     let mut cursor: usize = 0;
     for c in &mut out {
         loop {
-            if cursor + 4 > stream.len() {
-                return [0; NCOEFFS];
-            }
-            let v: u32 = u32::from_le_bytes([
-                stream[cursor],
-                stream[cursor + 1],
-                stream[cursor + 2],
-                stream[cursor + 3],
-            ]);
+            let word: [u8; 4] = stream
+                .get(cursor..cursor + 4)
+                .and_then(|s| s.try_into().ok())
+                .unwrap_or([0; 4]);
             cursor += 4;
+            let v: u32 = u32::from_le_bytes(word);
             if u64::from(v) < rej {
                 *c = v % Q;
                 break;
+            }
+            if cursor >= stream.len() {
+                return [0; NCOEFFS];
             }
         }
     }
@@ -335,23 +355,25 @@ pub fn challenge_invertible(c: &Poly) -> bool {
 #[inline]
 pub fn poly_mul_sparse(c: &Poly, b: &Poly) -> Poly {
     let mut acc: [i64; NCOEFFS] = [0; NCOEFFS];
-    for k in 0..NCOEFFS {
-        let ck: u32 = c[k];
-        let sign: i64 = if ck == 0 {
+    for (k, ck) in c.iter().enumerate() {
+        let sign: i64 = if *ck == 0 {
             continue;
-        } else if ck == 1 {
+        } else if *ck == 1 {
             1
-        } else if ck == Q - 1 {
+        } else if *ck == Q - 1 {
             -1
         } else {
             return poly_mul_nwc(c, b);
         };
-        for i in 0..NCOEFFS {
+        for (i, bi) in b.iter().enumerate() {
             let j: usize = i + k;
-            if j < NCOEFFS {
-                acc[j] += sign * i64::from(b[i]);
-            } else {
-                acc[j - NCOEFFS] -= sign * i64::from(b[i]);
+            let idx: usize = if j < NCOEFFS { j } else { j - NCOEFFS };
+            if let Some(slot) = acc.get_mut(idx) {
+                if j < NCOEFFS {
+                    *slot += sign * i64::from(*bi);
+                } else {
+                    *slot -= sign * i64::from(*bi);
+                }
             }
         }
     }
@@ -368,6 +390,20 @@ pub fn poly_mul_sparse(c: &Poly, b: &Poly) -> Poly {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::float_arithmetic,
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core,
+    clippy::many_single_char_names
+)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;

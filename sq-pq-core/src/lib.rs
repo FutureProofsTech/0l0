@@ -9,21 +9,51 @@
 //! std/alloc `sq-pq` facade and `sq-chain` ledger layer.
 
 #![cfg_attr(not(test), no_std)]
+// Strict project gates (tests are exempt only for harness/std/panic needs).
+#![deny(clippy::all)]
+#![deny(clippy::pedantic)]
+#![deny(clippy::nursery)]
+#![deny(clippy::cargo)]
+#![deny(clippy::alloc_instead_of_core)]
+#![deny(clippy::std_instead_of_core)]
+#![deny(clippy::std_instead_of_alloc)]
+#![deny(clippy::unwrap_used)]
+#![deny(clippy::expect_used)]
+#![deny(clippy::indexing_slicing)]
+#![deny(clippy::panic)]
+#![deny(clippy::todo)]
+#![deny(clippy::unimplemented)]
+#![deny(clippy::unreachable)]
+#![deny(clippy::as_conversions)]
+#![deny(clippy::cast_lossless)]
+#![deny(clippy::cast_possible_truncation)]
+#![deny(clippy::cast_possible_wrap)]
+#![deny(clippy::float_arithmetic)]
+#![deny(clippy::missing_inline_in_public_items)]
+#![deny(clippy::exhaustive_structs)]
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::as_conversions,
+        clippy::cast_lossless,
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        clippy::float_arithmetic,
+        clippy::std_instead_of_core,
+        clippy::std_instead_of_alloc,
+        clippy::alloc_instead_of_core,
+        clippy::many_single_char_names
+    )
+)]
 #![forbid(unsafe_code)]
 #![deny(warnings)]
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 #![warn(clippy::pedantic)]
 #![warn(clippy::nursery)]
-#![allow(
-    clippy::needless_range_loop,
-    clippy::many_single_char_names,
-    clippy::cast_possible_truncation,
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    clippy::missing_const_for_fn,
-    clippy::assertions_on_constants
-)]
 
 /// Fixed error type.
 pub mod error;

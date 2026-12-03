@@ -1,5 +1,17 @@
 # Changelog (`0l0`)
 
+## Unreleased — strict gates default in v9 core
+
+- `sq-pq-core` now denies the full strict clippy set by default:
+  all/pedantic/nursery/cargo, no_std/no_alloc, no indexing/slicing,
+  no expect/unwrap/panic, no as/casts, inline/exhaustive.
+- Rewrote BLAKE3 compression, NTT, commitment/Gaussian elimination,
+  pack/unpack and transcript paths to `.get()`/iterators.
+- Core strict errors: 136 → **0**; tests/Kani/proptest green.
+- Five fixed-array kernels retain a narrow function-level
+  `many_single_char_names` style allow; test code exempt for std/panic.
+- Facade 243 and chain 64 remain before project-wide default.
+
 ## Unreleased — v9 core strict-lint pass
 
 - `sq-pq-core`: removed all production `expect`, `as`/cast lints, missing

@@ -55,12 +55,14 @@ Command: `tools/strict_v9.sh` (root facade) and the same gates on
 | Crate | Errors | Main categories |
 |---|---:|---|
 | `sq-pq` facade (v8 + v9 mixed/transfer) | **640** | indexing 270, slicing 121, inline 112, `as` 77, expect 38, exhaustive 20 |
-| `sq-pq-core` | **136** | indexing 125, slicing 11 (expect/as/inline/exhaustive now zero) |
+| `sq-pq-core` | **0** | strict gates are now default in the crate; only five fixed-array functions carry a documented `many_single_char_names` style allow; tests are exempt from harness panics/std |
 
-The core split removes alloc/std from the proof core. The core has now
-eliminated `expect`, `as`/cast lints, missing `#[inline]` and exhaustive
-public structs; only indexing/slicing remains (125/11). The facade still
-has the wider gap. This is the honest baseline.
+`sq-pq-core` now enforces the strict gate set by default: no indexing/
+slicing, no expect/unwrap/panic, no as/casts, no std/alloc, inline and
+non-exhaustive rules, `clippy::all/pedantic/nursery/cargo`. The only
+remaining exception is a function-level `many_single_char_names` style
+allow on five fixed-array math kernels (lattice notation); test code is
+exempt for harness/std needs. The facade/chain still have the wider gap.
 
 ## Core split (2026-12-03)
 

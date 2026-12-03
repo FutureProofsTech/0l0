@@ -38,16 +38,28 @@ fn coeff_from(stream: &[u8; 2048], cursor: &mut usize) -> Option<u32> {
         if *cursor + 4 > stream.len() {
             return None;
         }
-        let b: [u8; 4] = [
-            stream[*cursor],
-            stream[*cursor + 1],
-            stream[*cursor + 2],
-            stream[*cursor + 3],
-        ];
+        let b: [u8; 4] = stream
+            .get(*cursor..*cursor + 4)
+            .and_then(|s| s.try_into().ok())
+            .unwrap_or([0; 4]);
         *cursor += 4;
         let v: u32 = u32::from_le_bytes(b);
         if u64::from(v) < rej {
             return Some(v % Q_V9);
+        }
+    }
+}
+
+#[inline]
+fn mget(m: &[[u64; 21]; 20], r: usize, c: usize) -> u64 {
+    m.get(r).and_then(|row| row.get(c)).copied().unwrap_or(0)
+}
+
+#[inline]
+fn mset(m: &mut [[u64; 21]; 20], r: usize, c: usize, v: u64) {
+    if let Some(row) = m.get_mut(r) {
+        if let Some(slot) = row.get_mut(c) {
+            *slot = v;
         }
     }
 }
@@ -57,19 +69,26 @@ fn coeff_from(stream: &[u8; 2048], cursor: &mut usize) -> Option<u32> {
 /// Over `R_q = Z_q[X]/(X^64+1)`, `A` is invertible iff its image is
 /// invertible at all 64 twisted slots (CRT).
 #[allow(clippy::large_stack_arrays)]
+#[allow(clippy::many_single_char_names)]
 fn slots_invertible(antt: &[[[u32; NCOEFFS]; M]; N]) -> bool {
     for slot in 0..NCOEFFS {
         // 20×20 over F_q, augmented implicitly for elimination.
         let mut m: [[u64; 21]; 20] = [[0; 21]; 20];
-        for r in 0..N {
-            for c in 0..N {
-                m[r][c] = u64::from(antt[r][c][slot]);
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, cell) in row.iter_mut().take(N).enumerate() {
+                *cell = u64::from(
+                    antt.get(r)
+                        .and_then(|row| row.get(c))
+                        .and_then(|poly| poly.get(slot))
+                        .copied()
+                        .unwrap_or(0),
+                );
             }
         }
         let q: u64 = u64::from(Q);
         for col in 0..N {
             let mut piv: usize = col;
-            while piv < N && m[piv][col] == 0 {
+            while piv < N && mget(&m, piv, col) == 0 {
                 piv += 1;
             }
             if piv == N {
@@ -78,7 +97,7 @@ fn slots_invertible(antt: &[[[u32; NCOEFFS]; M]; N]) -> bool {
             m.swap(col, piv);
             // Fermat inverse (q prime, fixed 32-step pow).
             let mut inv: u64 = 1;
-            let mut base: u64 = m[col][col];
+            let mut base: u64 = mget(&m, col, col);
             let mut exp: u32 = Q - 2;
             while exp > 0 {
                 if exp & 1 == 1 {
@@ -88,13 +107,16 @@ fn slots_invertible(antt: &[[[u32; NCOEFFS]; M]; N]) -> bool {
                 exp >>= 1;
             }
             for j in col..N {
-                m[col][j] = m[col][j] * inv % q;
+                let cur: u64 = mget(&m, col, j);
+                mset(&mut m, col, j, cur * inv % q);
             }
             for r in 0..N {
-                if r != col && m[r][col] != 0 {
-                    let f: u64 = m[r][col];
+                if r != col && mget(&m, r, col) != 0 {
+                    let f: u64 = mget(&m, r, col);
                     for j in col..N {
-                        m[r][j] = (m[r][j] + q - f * m[col][j] % q) % q;
+                        let v: u64 = mget(&m, r, j);
+                        let p: u64 = mget(&m, col, j);
+                        mset(&mut m, r, j, (v + q - f * p % q) % q);
                     }
                 }
             }
@@ -112,10 +134,12 @@ pub fn twisted_ntt_matrix(a: &MatrixA) -> MatrixNtt {
     for (r, row) in a.iter().enumerate() {
         for (c, poly) in row.iter().enumerate() {
             let mut tw: Poly = [0; NCOEFFS];
-            for (j, v) in poly.iter().enumerate() {
-                tw[j] = mul_mod(*v, PSI_POW[j]);
+            for (j, (dst, v)) in tw.iter_mut().zip(poly.iter()).enumerate() {
+                *dst = mul_mod(*v, PSI_POW.get(j).copied().unwrap_or(0));
             }
-            antt[r][c] = ntt_forward(&tw);
+            if let Some(slot) = antt.get_mut(r).and_then(|row| row.get_mut(c)) {
+                *slot = ntt_forward(&tw);
+            }
         }
     }
     antt
@@ -131,7 +155,9 @@ pub fn twisted_ntt_matrix(a: &MatrixA) -> MatrixNtt {
 pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
     for attempt in 0..DERIVE_ATTEMPTS {
         let mut pre: [u8; 33] = [0; 33];
-        pre[..32].copy_from_slice(seed);
+        if let Some(dst) = pre.get_mut(..32) {
+            dst.copy_from_slice(seed);
+        }
         pre[32] = attempt;
         let root: [u8; 32] = hash(&pre);
         let mut a: MatrixA = [[[0; NCOEFFS]; M]; N];
@@ -139,7 +165,9 @@ pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
         for r in 0..N {
             for c in 0..M {
                 let mut input: [u8; 35] = [0; 35];
-                input[..32].copy_from_slice(&root);
+                if let Some(dst) = input.get_mut(..32) {
+                    dst.copy_from_slice(&root);
+                }
                 input[32] = u8::try_from(r).unwrap_or(0);
                 input[33] = u8::try_from(c).unwrap_or(0);
                 input[34] = 0;
@@ -151,7 +179,16 @@ pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
                 let mut cursor: usize = 0;
                 for k in 0..NCOEFFS {
                     if let Some(v) = coeff_from(&stream, &mut cursor) {
-                        a[r][c][k] = v;
+                        if let Some(slot) = a
+                            .get_mut(r)
+                            .and_then(|row| row.get_mut(c))
+                            .and_then(|poly| poly.get_mut(k))
+                        {
+                            *slot = v;
+                        } else {
+                            ok = false;
+                            break;
+                        }
                     } else {
                         ok = false;
                         break;
@@ -184,28 +221,33 @@ pub fn commit_precomputed(antt: &MatrixNtt, w: &[Poly; M]) -> Commitment {
     let mut wntt: [[u32; NCOEFFS]; M] = [[0; NCOEFFS]; M];
     for (c, poly) in w.iter().enumerate() {
         let mut tw: Poly = [0; NCOEFFS];
-        for (j, v) in poly.iter().enumerate() {
-            tw[j] = mul_mod(*v, PSI_POW[j]);
+        for (j, (dst, v)) in tw.iter_mut().zip(poly.iter()).enumerate() {
+            *dst = mul_mod(*v, PSI_POW.get(j).copied().unwrap_or(0));
         }
-        wntt[c] = ntt_forward(&tw);
+        if let Some(slot) = wntt.get_mut(c) {
+            *slot = ntt_forward(&tw);
+        }
     }
     let mut out: Commitment = [[0; NCOEFFS]; N];
-    for r in 0..N {
+    for (r, out_row) in out.iter_mut().enumerate() {
         let mut acc: [u64; NCOEFFS] = [0; NCOEFFS];
         for c in 0..M {
-            for j in 0..NCOEFFS {
-                acc[j] += u64::from(antt[r][c][j]) * u64::from(wntt[c][j]);
+            if let (Some(ar), Some(wr)) = (antt.get(r).and_then(|row| row.get(c)), wntt.get(c)) {
+                for (dst, (a, b)) in acc.iter_mut().zip(ar.iter().zip(wr.iter())) {
+                    *dst += u64::from(*a) * u64::from(*b);
+                }
             }
         }
         let mut cw: Poly = [0; NCOEFFS];
-        for (j, v) in acc.iter().enumerate() {
-            cw[j] = u32::try_from(*v % u64::from(Q)).unwrap_or(0);
+        for (dst, v) in cw.iter_mut().zip(acc.iter()) {
+            *dst = u32::try_from(*v % u64::from(Q)).unwrap_or(0);
         }
         let mut row: Poly = ntt_inverse(&cw);
-        for (j, v) in row.iter_mut().enumerate() {
-            *v = mul_mod(*v, PSI_INV_POW[j]);
+        let old: Poly = row;
+        for (j, (dst, v)) in row.iter_mut().zip(old.iter()).enumerate() {
+            *dst = mul_mod(*v, PSI_INV_POW.get(j).copied().unwrap_or(0));
         }
-        out[r] = row;
+        *out_row = row;
     }
     out
 }
@@ -250,12 +292,10 @@ pub fn sample_noise(seed: &[u8; 32], domain: u8) -> Poly {
     let mut cursor: usize = 0;
     for dst in &mut out {
         loop {
-            let b: [u8; 4] = [
-                stream[cursor],
-                stream[cursor + 1],
-                stream[cursor + 2],
-                stream[cursor + 3],
-            ];
+            let b: [u8; 4] = stream
+                .get(cursor..cursor + 4)
+                .and_then(|s| s.try_into().ok())
+                .unwrap_or([0; 4]);
             cursor += 4;
             let v: u32 = u32::from_le_bytes(b);
             if u64::from(v) < rej {
@@ -273,6 +313,20 @@ pub fn sample_noise(seed: &[u8; 32], domain: u8) -> Poly {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::float_arithmetic,
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core,
+    clippy::many_single_char_names
+)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;

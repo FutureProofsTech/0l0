@@ -74,6 +74,7 @@ pub fn inner_prod(w: &[Poly; M]) -> u32 {
 /// `‖w‖₂ ≤ B_NORM`, `⟨w,w⟩ = t`.
 #[must_use]
 #[inline]
+#[allow(clippy::many_single_char_names)]
 pub fn check_relation(a: &MatrixA, w: &[Poly; M], e: &[Poly; N], y: &Commitment, t: u32) -> bool {
     let aw: Commitment = crate::v9::commit::commit(a, w);
     let got: Commitment = add_noise(&aw, e);
@@ -260,6 +261,7 @@ pub fn sample_masks<const NN: usize>(seed: &[u8; 32], bound: u32) -> Result<[[u3
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
 #[allow(clippy::large_stack_arrays)]
 #[allow(clippy::too_many_arguments)] // public API mirrors the relation
+#[allow(clippy::many_single_char_names)]
 #[inline]
 pub fn prove(
     a: &MatrixA,
@@ -378,6 +380,7 @@ pub fn flat_matrix(a: &MatrixA) -> [u8; N * M * NCOEFFS * 4] {
 /// Panics only if the fixed XOF streams fail (unreachable sizes).
 #[must_use]
 #[allow(clippy::large_stack_arrays)]
+#[allow(clippy::many_single_char_names)]
 #[inline]
 pub fn sample_witness_for(a: &MatrixA, seed: &[u8; 32]) -> ([Poly; M], [Poly; N], Commitment, u32) {
     let mut input: [u8; 34] = [0; 34];

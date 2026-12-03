@@ -289,6 +289,20 @@ pub fn salt_of(body: &[u8; PROOF_BYTES_V9 - 1]) -> [u8; 32] {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::float_arithmetic,
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core,
+    clippy::many_single_char_names
+)]
 #[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;

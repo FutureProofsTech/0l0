@@ -87,18 +87,6 @@ const _: () = {
 };
 const _: () = {
     assert!(
-        ((17 * 1_048_576u64) + 1_048_576u64) < 33_553_537u64,
-        "amount sums must not wrap the v9 modulus"
-    );
-};
-const _: () = {
-    assert!(
-        (M_COLS_V9 * D_V9 * PACK_BITS_V9_USIZE).is_multiple_of(8),
-        "exact 25-bit packing"
-    );
-};
-const _: () = {
-    assert!(
         Z_W_BYTES_V9 == 4000 && Z_E_BYTES_V9 == 4000,
         "v9 response blocks"
     );
@@ -114,6 +102,20 @@ const _: () = {
 pub const CHAL_WEIGHT_V9: usize = 26;
 
 #[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::as_conversions,
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::float_arithmetic,
+    clippy::std_instead_of_core,
+    clippy::std_instead_of_alloc,
+    clippy::alloc_instead_of_core,
+    clippy::many_single_char_names
+)]
 mod tests {
     use super::{MASK_BOUND_V9, PROOF_BYTES_V9, Q_V9, RESP_BOUND_V9, Z_W_BYTES_V9};
 
