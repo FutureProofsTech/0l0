@@ -1,5 +1,14 @@
 # Changelog (`0l0`)
 
+## Unreleased — v9 core strict-lint pass
+
+- `sq-pq-core`: removed all production `expect`, `as`/cast lints, missing
+  `#[inline]` and exhaustive public structs; strict baseline drops
+  317 → 176 (remaining 147 indexing + 28 slicing).
+- Replaced compile-time PSI power loops with precomputed tables (no
+  const `as`), added property tests, Kani 3/3.
+- Facade strict baseline remains 640 (v8 + v9 mixed/transfer).
+
 ## Unreleased — v9 core split
 
 - Added `sq-pq-core`: `no_std`, no-alloc, no-unsafe v9 ring/commitment/

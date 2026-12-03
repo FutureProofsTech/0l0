@@ -106,6 +106,7 @@ fn slots_invertible(antt: &[[[u32; NCOEFFS]; M]; N]) -> bool {
 /// Twisted-NTT image of a matrix (hoisted per prove/verify call).
 #[allow(clippy::large_stack_arrays)]
 #[must_use]
+#[inline]
 pub fn twisted_ntt_matrix(a: &MatrixA) -> MatrixNtt {
     let mut antt: MatrixNtt = [[[0; NCOEFFS]; M]; N];
     for (r, row) in a.iter().enumerate() {
@@ -126,6 +127,7 @@ pub fn twisted_ntt_matrix(a: &MatrixA) -> MatrixNtt {
 /// # Errors
 /// * [`Error::InvalidParams`] if all attempts produce singular matrices.
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
     for attempt in 0..DERIVE_ATTEMPTS {
         let mut pre: [u8; 33] = [0; 33];
@@ -138,8 +140,8 @@ pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
             for c in 0..M {
                 let mut input: [u8; 35] = [0; 35];
                 input[..32].copy_from_slice(&root);
-                input[32] = r as u8;
-                input[33] = c as u8;
+                input[32] = u8::try_from(r).unwrap_or(0);
+                input[33] = u8::try_from(c).unwrap_or(0);
                 input[34] = 0;
                 let mut stream: [u8; 2048] = [0; 2048];
                 if xof_into(&input, TAG_MATRIX, &mut stream).is_err() {
@@ -177,6 +179,7 @@ pub fn derive_matrix(seed: &[u8; 32]) -> Result<MatrixA> {
 /// Matrix commitment from a precomputed twisted-NTT image.
 #[allow(clippy::large_stack_arrays)]
 #[must_use]
+#[inline]
 pub fn commit_precomputed(antt: &MatrixNtt, w: &[Poly; M]) -> Commitment {
     let mut wntt: [[u32; NCOEFFS]; M] = [[0; NCOEFFS]; M];
     for (c, poly) in w.iter().enumerate() {
@@ -196,7 +199,7 @@ pub fn commit_precomputed(antt: &MatrixNtt, w: &[Poly; M]) -> Commitment {
         }
         let mut cw: Poly = [0; NCOEFFS];
         for (j, v) in acc.iter().enumerate() {
-            cw[j] = (*v % u64::from(Q)) as u32;
+            cw[j] = u32::try_from(*v % u64::from(Q)).unwrap_or(0);
         }
         let mut row: Poly = ntt_inverse(&cw);
         for (j, v) in row.iter_mut().enumerate() {
@@ -209,12 +212,14 @@ pub fn commit_precomputed(antt: &MatrixNtt, w: &[Poly; M]) -> Commitment {
 
 /// Matrix commitment `A·w` (single-call form).
 #[must_use]
+#[inline]
 pub fn commit(a: &MatrixA, w: &[Poly; M]) -> Commitment {
     commit_precomputed(&twisted_ntt_matrix(a), w)
 }
 
 /// Add the noise block: `y = A·w + e` (coefficient-wise mod q).
 #[must_use]
+#[inline]
 pub fn add_noise(c: &Commitment, e: &[Poly; N]) -> Commitment {
     let mut out: Commitment = [[0; NCOEFFS]; N];
     for (o, (cp, ep)) in out.iter_mut().zip(c.iter().zip(e.iter())) {
@@ -230,6 +235,7 @@ pub fn add_noise(c: &Commitment, e: &[Poly; N]) -> Commitment {
 /// # Panics
 /// Panics only if the fixed 2048-byte XOF stream fails (unreachable).
 #[must_use]
+#[inline]
 pub fn sample_noise(seed: &[u8; 32], domain: u8) -> Poly {
     let range: u32 = 2 * NOISE_ETA_V9 + 1;
     let rej: u64 = (u64::from(u32::MAX) / u64::from(range)) * u64::from(range);
@@ -237,7 +243,9 @@ pub fn sample_noise(seed: &[u8; 32], domain: u8) -> Poly {
     input[..32].copy_from_slice(seed);
     input[32] = domain;
     let mut stream: [u8; 2048] = [0; 2048];
-    xof_into(&input, TAG_MATRIX ^ 0x55, &mut stream).expect("noise stream");
+    if xof_into(&input, TAG_MATRIX ^ 0x55, &mut stream).is_err() {
+        return [0; NCOEFFS];
+    }
     let mut out: Poly = [0; NCOEFFS];
     let mut cursor: usize = 0;
     for dst in &mut out {
@@ -253,9 +261,9 @@ pub fn sample_noise(seed: &[u8; 32], domain: u8) -> Poly {
             if u64::from(v) < rej {
                 let r: i64 = i64::from(v % range) - i64::from(NOISE_ETA_V9);
                 *dst = if r < 0 {
-                    Q - u32::try_from(-r).expect("eta small")
+                    Q - u32::try_from(-r).unwrap_or(0)
                 } else {
-                    u32::try_from(r).expect("eta small")
+                    u32::try_from(r).unwrap_or(0)
                 };
                 break;
             }

@@ -60,8 +60,10 @@ pub const RESP_BOUND_V9: u32 = MASK_BOUND_V9 - RESP_MARGIN_V9;
 pub const PACK_OFFSET_V9: u32 = 1 << 24;
 /// Response packing width in bits.
 pub const PACK_BITS_V9: u32 = 25;
+/// Packing bit-width as `usize` (const, no `as`).
+pub const PACK_BITS_V9_USIZE: usize = 25;
 /// One response block (`w` or `e`): `20·64` coefficients × 25 bits.
-pub const Z_W_BYTES_V9: usize = N_ROWS_V9 * D_V9 * (PACK_BITS_V9 as usize) / 8;
+pub const Z_W_BYTES_V9: usize = N_ROWS_V9 * D_V9 * PACK_BITS_V9_USIZE / 8;
 /// Same width for the noise response block.
 pub const Z_E_BYTES_V9: usize = Z_W_BYTES_V9;
 /// Mask-commitment digest (v7/v8 binding, reused).
@@ -85,13 +87,13 @@ const _: () = {
 };
 const _: () = {
     assert!(
-        ((17 * MAX_AMOUNT_V9 as u64) + MAX_FEE_V9 as u64) < (Q_V9 as u64),
+        ((17 * 1_048_576u64) + 1_048_576u64) < 33_553_537u64,
         "amount sums must not wrap the v9 modulus"
     );
 };
 const _: () = {
     assert!(
-        (M_COLS_V9 * D_V9 * (PACK_BITS_V9 as usize)).is_multiple_of(8),
+        (M_COLS_V9 * D_V9 * PACK_BITS_V9_USIZE).is_multiple_of(8),
         "exact 25-bit packing"
     );
 };

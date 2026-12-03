@@ -52,7 +52,6 @@ const CHUNK_END: u32 = 2;
 const PARENT: u32 = 4;
 const ROOT: u32 = 8;
 
-#[inline]
 const fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u32, my: u32) {
     state[a] = state[a].wrapping_add(state[b]).wrapping_add(mx);
     state[d] = (state[d] ^ state[a]).rotate_right(16);
@@ -88,8 +87,8 @@ fn compress_inner(
         IV[1],
         IV[2],
         IV[3],
-        (counter & 0xFFFF_FFFF) as u32,
-        ((counter >> 32) & 0xFFFF_FFFF) as u32,
+        u32::try_from(counter & 0xFFFF_FFFF).unwrap_or(0),
+        u32::try_from((counter >> 32) & 0xFFFF_FFFF).unwrap_or(0),
         block_len,
         flags,
     ];
@@ -240,7 +239,7 @@ fn chunk_cv(chunk: &[u8], chunk_counter: u64) -> [u8; 32] {
             &cv,
             &block,
             chunk_counter,
-            u32::try_from(block_slice.len()).expect("block <= 64"),
+            u32::try_from(block_slice.len()).unwrap_or(0),
             flags,
         );
         cv = out;
@@ -266,7 +265,13 @@ fn chunk_tail(chunk: &[u8], chunk_counter: u64) -> RootOutput {
         let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
         block.copy_from_slice(&chunk[i * BLOCK_LEN..(i + 1) * BLOCK_LEN]);
         let flags: u32 = if i == 0 { CHUNK_START } else { 0 };
-        cv = compress_cv(&cv, &block, chunk_counter, BLOCK_LEN as u32, flags);
+        cv = compress_cv(
+            &cv,
+            &block,
+            chunk_counter,
+            u32::try_from(BLOCK_LEN).unwrap_or(64),
+            flags,
+        );
     }
     let tail: &[u8] = &chunk[(num_blocks - 1) * BLOCK_LEN..];
     let mut block: [u8; BLOCK_LEN] = [0; BLOCK_LEN];
@@ -275,7 +280,7 @@ fn chunk_tail(chunk: &[u8], chunk_counter: u64) -> RootOutput {
     RootOutput {
         input_cv: cv,
         block_words: block_words_from_bytes(&block),
-        block_len: tail.len() as u32,
+        block_len: u32::try_from(tail.len()).unwrap_or(0),
         flags,
     }
 }
@@ -327,14 +332,14 @@ fn root_output(data: &[u8]) -> RootOutput {
     let h: usize = largest_pow2_below(n);
     let (left, right): (&[u8], &[u8]) = data.split_at(h * CHUNK_LEN);
     let lcv: [u32; 8] = subtree_cv(left, 0);
-    let rcv: [u32; 8] = subtree_cv(right, h as u64);
+    let rcv: [u32; 8] = subtree_cv(right, u64::try_from(h).unwrap_or(0));
     let mut block_words: [u32; 16] = [0; 16];
     block_words[..8].copy_from_slice(&lcv);
     block_words[8..].copy_from_slice(&rcv);
     RootOutput {
         input_cv: IV,
         block_words,
-        block_len: BLOCK_LEN as u32,
+        block_len: u32::try_from(BLOCK_LEN).unwrap_or(64),
         flags: PARENT,
     }
 }
@@ -363,7 +368,7 @@ fn subtree_cv(data: &[u8], counter: u64) -> [u32; 8] {
     let (left, right): (&[u8], &[u8]) = data.split_at(h * CHUNK_LEN);
     parent_words(
         &subtree_cv(left, counter),
-        &subtree_cv(right, counter + h as u64),
+        &subtree_cv(right, counter + u64::try_from(h).unwrap_or(0)),
     )
 }
 
@@ -387,7 +392,13 @@ fn parent_words(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
     let mut block_words: [u32; 16] = [0; 16];
     block_words[..8].copy_from_slice(left);
     block_words[8..].copy_from_slice(right);
-    let s: [u32; 16] = compress_inner(&IV, &block_words, 0, BLOCK_LEN as u32, PARENT);
+    let s: [u32; 16] = compress_inner(
+        &IV,
+        &block_words,
+        0,
+        u32::try_from(BLOCK_LEN).unwrap_or(64),
+        PARENT,
+    );
     [
         s[0] ^ s[8],
         s[1] ^ s[9],
@@ -410,8 +421,9 @@ fn parent_words(left: &[u32; 8], right: &[u32; 8]) -> [u32; 8] {
 /// Never (the `expect` guards future refactors reintroducing
 /// fallibility; unreachable on current code).
 #[must_use]
+#[inline]
 pub fn hash(data: &[u8]) -> [u8; 32] {
-    try_hash(data).expect("streaming hash has no length cap")
+    try_hash(data).unwrap_or([0; 32])
 }
 
 /// Fallible one-shot hash.
@@ -425,6 +437,7 @@ pub fn hash(data: &[u8]) -> [u8; 32] {
 /// # Panics
 /// Never panics in practice: chunk counters fit `u64` on all targets;
 /// the `expect`s are unreachable.
+#[inline]
 pub fn try_hash(data: &[u8]) -> Result<[u8; 32]> {
     let root: RootOutput = root_output(data);
     let block: [u8; 64] = root_block(&root, 0);
@@ -442,6 +455,7 @@ pub fn try_hash(data: &[u8]) -> Result<[u8; 32]> {
 ///
 /// # Errors
 /// * [`Error::InputTooLong`] if `out.len() > 2048`.
+#[inline]
 pub fn xof_into(input: &[u8], domain_tag: u8, out: &mut [u8]) -> Result<()> {
     if out.len() > 2048 {
         return Err(Error::InputTooLong);

@@ -19,6 +19,7 @@ use crate::v9::ring::{poly_mul_sparse, sub_mod, Poly, NCOEFFS};
 /// * [`Error::VerificationFailed`] on digest or equation mismatch.
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
 #[allow(clippy::large_stack_arrays)]
+#[inline]
 pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]) -> Result<()> {
     if proof.version != PROOF_VERSION_V9 {
         return Err(Error::MalformedEncoding);
@@ -41,10 +42,10 @@ pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]) ->
     let az: Commitment = commit_precomputed(&antt, &zw);
     let az_e: Commitment = add_noise(&az, &ze);
     let mut t1p: Commitment = [[0; NCOEFFS]; crate::v9::commit::N];
-    for r in 0..crate::v9::commit::N {
-        let cy: Poly = poly_mul_sparse(&c, &y[r]);
-        for k in 0..NCOEFFS {
-            t1p[r][k] = sub_mod(az_e[r][k], cy[k]);
+    for ((row, az_row), y_row) in t1p.iter_mut().zip(az_e.iter()).zip(y.iter()) {
+        let cy: Poly = poly_mul_sparse(&c, y_row);
+        for (dst, (a, b)) in row.iter_mut().zip(az_row.iter().zip(cy.iter())) {
+            *dst = sub_mod(*a, *b);
         }
     }
     if hash(&flat_commitment(&t1p)) != digest {

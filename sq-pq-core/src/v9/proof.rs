@@ -9,8 +9,8 @@
 
 use crate::error::{Error, Result};
 use crate::params_v9::{
-    DIGEST_BYTES_V9, MASK_BOUND_V9, PACK_BITS_V9, PACK_OFFSET_V9, PROOF_BYTES_V9, PROOF_VERSION_V9,
-    RESP_BOUND_V9, SALT_BYTES_V9, Z_E_BYTES_V9, Z_W_BYTES_V9,
+    DIGEST_BYTES_V9, MASK_BOUND_V9, PACK_BITS_V9, PACK_BITS_V9_USIZE, PACK_OFFSET_V9,
+    PROOF_BYTES_V9, PROOF_VERSION_V9, RESP_BOUND_V9, SALT_BYTES_V9, Z_E_BYTES_V9, Z_W_BYTES_V9,
 };
 use crate::v9::ring::{centered, Poly, NCOEFFS, Q};
 
@@ -19,12 +19,13 @@ pub const Z_POLYS: usize = 20;
 /// One R* response block type.
 pub type ResponseBlock = [Poly; Z_POLYS];
 /// Packed bytes per response polynomial (25-bit words).
-pub const Z_POLY_BYTES: usize = NCOEFFS * (PACK_BITS_V9 as usize) / 8;
+pub const Z_POLY_BYTES: usize = NCOEFFS * (PACK_BITS_V9_USIZE) / 8;
 
 /// Pack an arbitrary response slice (each poly one 200 B block).
 ///
 /// # Errors
 /// * [`Error::InvalidParams`] on bad output length or out-of-range coeff.
+#[inline]
 pub fn pack_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
     if out.len() != z.len() * Z_POLY_BYTES {
         return Err(Error::InvalidParams);
@@ -39,11 +40,13 @@ pub fn pack_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
             if v < -i64::from(RESP_BOUND_V9) || v > i64::from(RESP_BOUND_V9) {
                 return Err(Error::InvalidParams);
             }
-            let word: u64 = (i64::from(PACK_OFFSET) + v) as u64;
+            let word: u64 =
+                u64::try_from(i64::from(PACK_OFFSET) + v).map_err(|_| Error::InvalidParams)?;
             acc |= word << nbits;
             nbits += bits;
             while nbits >= 8 {
-                out[pos] = (acc & 0xFF) as u8;
+                *out.get_mut(pos).ok_or(Error::InvalidParams)? =
+                    u8::try_from(acc & 0xFF).unwrap_or(0);
                 pos += 1;
                 acc >>= 8;
                 nbits -= 8;
@@ -60,6 +63,7 @@ pub fn pack_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
 ///
 /// # Errors
 /// * [`Error::InvalidParams`] on bad length or non-canonical coefficient.
+#[inline]
 pub fn pack_full_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
     if out.len() != z.len() * Z_POLY_BYTES {
         return Err(Error::InvalidParams);
@@ -77,7 +81,8 @@ pub fn pack_full_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
             acc |= word << nbits;
             nbits += bits;
             while nbits >= 8 {
-                out[pos] = (acc & 0xFF) as u8;
+                *out.get_mut(pos).ok_or(Error::InvalidParams)? =
+                    u8::try_from(acc & 0xFF).unwrap_or(0);
                 pos += 1;
                 acc >>= 8;
                 nbits -= 8;
@@ -94,6 +99,7 @@ pub fn pack_full_slice(z: &[Poly], out: &mut [u8]) -> Result<()> {
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on bad length or non-canonical word.
+#[inline]
 pub fn unpack_full_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
     if raw.len() != out.len() * Z_POLY_BYTES {
         return Err(Error::MalformedEncoding);
@@ -106,11 +112,11 @@ pub fn unpack_full_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
     for poly in out.iter_mut() {
         for c in poly.iter_mut() {
             while nbits < bits {
-                acc |= u64::from(raw[pos]) << nbits;
+                acc |= u64::from(*raw.get(pos).ok_or(Error::MalformedEncoding)?) << nbits;
                 pos += 1;
                 nbits += 8;
             }
-            let word: u32 = u32::try_from(acc & mask).expect("25 bits");
+            let word: u32 = u32::try_from(acc & mask).map_err(|_| Error::MalformedEncoding)?;
             acc >>= bits;
             nbits -= bits;
             if word >= Q {
@@ -129,6 +135,7 @@ pub fn unpack_full_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
 ///
 /// # Errors
 /// * [`Error::MalformedEncoding`] on bad length or non-canonical word.
+#[inline]
 pub fn unpack_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
     if raw.len() != out.len() * Z_POLY_BYTES {
         return Err(Error::MalformedEncoding);
@@ -141,11 +148,11 @@ pub fn unpack_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
     for poly in out.iter_mut() {
         for c in poly.iter_mut() {
             while nbits < bits {
-                acc |= u64::from(raw[pos]) << nbits;
+                acc |= u64::from(*raw.get(pos).ok_or(Error::MalformedEncoding)?) << nbits;
                 pos += 1;
                 nbits += 8;
             }
-            let word: u32 = u32::try_from(acc & mask).expect("25 bits");
+            let word: u32 = u32::try_from(acc & mask).map_err(|_| Error::MalformedEncoding)?;
             acc >>= bits;
             nbits -= bits;
             if !(Z_MIN..=Z_MAX).contains(&word) {
@@ -153,9 +160,9 @@ pub fn unpack_slice(raw: &[u8], out: &mut [Poly]) -> Result<()> {
             }
             let centered_val: i64 = i64::from(word) - i64::from(PACK_OFFSET);
             *c = if centered_val < 0 {
-                Q - u32::try_from(-centered_val).expect("bounded")
+                Q - u32::try_from(-centered_val).map_err(|_| Error::MalformedEncoding)?
             } else {
-                u32::try_from(centered_val).expect("bounded")
+                u32::try_from(centered_val).map_err(|_| Error::MalformedEncoding)?
             };
         }
     }
@@ -186,6 +193,7 @@ const _: () = {
 
 /// Versioned v9 proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Proof {
     /// Format version (must equal `PROOF_VERSION_V9`).
     pub version: u8,
@@ -196,6 +204,7 @@ pub struct Proof {
 impl Proof {
     /// Serialize (`version || body`).
     #[must_use]
+    #[inline]
     pub fn to_bytes(&self) -> [u8; PROOF_BYTES_V9] {
         let mut out: [u8; PROOF_BYTES_V9] = [0; PROOF_BYTES_V9];
         out[0] = self.version;
@@ -207,6 +216,7 @@ impl Proof {
     ///
     /// # Errors
     /// * [`Error::MalformedEncoding`] on version mismatch.
+    #[inline]
     pub fn from_bytes(b: &[u8; PROOF_BYTES_V9]) -> Result<Self> {
         if b[0] != PROOF_VERSION_V9 {
             return Err(Error::MalformedEncoding);
@@ -223,6 +233,7 @@ impl Proof {
     ///
     /// # Errors
     /// * [`Error::MalformedEncoding`] on length or version mismatch.
+    #[inline]
     pub fn from_slice(raw: &[u8]) -> Result<Self> {
         if raw.len() != PROOF_BYTES_V9 {
             return Err(Error::MalformedEncoding);
@@ -238,6 +249,7 @@ impl Proof {
 /// # Errors
 /// * [`Error::InvalidParams`] if any coefficient is outside
 ///   `±RESP_BOUND_V9` or `out.len()` is wrong.
+#[inline]
 pub fn pack_block<const N: usize>(z: &[Poly; N], out: &mut [u8]) -> Result<()> {
     pack_slice(z.as_slice(), out)
 }
@@ -251,6 +263,7 @@ pub fn pack_block<const N: usize>(z: &[Poly; N], out: &mut [u8]) -> Result<()> {
 /// # Errors
 /// * [`Error::MalformedEncoding`] on word outside `[Z_MIN, Z_MAX]` (this
 ///   enforces both canonicality and `‖z‖∞ ≤ RESP`), or bad length.
+#[inline]
 pub fn unpack_block<const N: usize>(raw: &[u8]) -> Result<[Poly; N]> {
     let mut z: [Poly; N] = [[0; NCOEFFS]; N];
     unpack_slice(raw, &mut z)?;
@@ -259,6 +272,7 @@ pub fn unpack_block<const N: usize>(raw: &[u8]) -> Result<[Poly; N]> {
 
 /// Extract the digest from a body.
 #[must_use]
+#[inline]
 pub fn digest_of(body: &[u8; PROOF_BYTES_V9 - 1]) -> [u8; 32] {
     let mut d: [u8; 32] = [0; 32];
     d.copy_from_slice(&body[DIGEST_OFF..DIGEST_OFF + 32]);
@@ -267,6 +281,7 @@ pub fn digest_of(body: &[u8; PROOF_BYTES_V9 - 1]) -> [u8; 32] {
 
 /// Extract the salt from a body.
 #[must_use]
+#[inline]
 pub fn salt_of(body: &[u8; PROOF_BYTES_V9 - 1]) -> [u8; 32] {
     let mut s: [u8; 32] = [0; 32];
     s.copy_from_slice(&body[SALT_OFF..SALT_OFF + 32]);

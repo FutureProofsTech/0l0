@@ -34,6 +34,7 @@ pub enum Error {
 }
 
 impl Display for Error {
+    #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         let s: &str = match self {
             Self::UnsatisfiedRelation => "unsatisfied relation",

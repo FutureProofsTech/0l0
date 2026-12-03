@@ -55,11 +55,12 @@ Command: `tools/strict_v9.sh` (root facade) and the same gates on
 | Crate | Errors | Main categories |
 |---|---:|---|
 | `sq-pq` facade (v8 + v9 mixed/transfer) | **640** | indexing 270, slicing 121, inline 112, `as` 77, expect 38, exhaustive 20 |
-| `sq-pq-core` | **317** | indexing 149, inline 49, `as` 36, slicing 28, expect 13, exhaustive 2 |
+| `sq-pq-core` | **176** | indexing 147, slicing 28 (expect/as/inline/exhaustive now zero) |
 
-The core split removes alloc/std from the proof core but **does not**
-yet satisfy the no-indexing/no-`as`/no-`expect` gates. This is the
-honest baseline.
+The core split removes alloc/std from the proof core. The core has now
+eliminated `expect`, `as`/cast lints, missing `#[inline]` and exhaustive
+public structs; only indexing/slicing remains (147/28). The facade still
+has the wider gap. This is the honest baseline.
 
 ## Core split (2026-12-03)
 

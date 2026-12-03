@@ -12,6 +12,15 @@
 use crate::error::{Error, Result};
 use crate::hash as blake3;
 
+#[inline]
+fn copy_at(buf: &mut [u8], off: usize, data: &[u8]) -> Result<()> {
+    let end: usize = off.checked_add(data.len()).ok_or(Error::TranscriptError)?;
+    buf.get_mut(off..end)
+        .ok_or(Error::TranscriptError)?
+        .copy_from_slice(data);
+    Ok(())
+}
+
 /// Round-challenge domain (v0.1 challenge seeds; reused by the JL
 /// aggregation follow-up).
 pub const TAG_PROJ: u8 = 0x50;
@@ -27,6 +36,7 @@ pub struct Transcript {
 impl Transcript {
     /// New transcript from a domain string (hashed to 32 B, stack-only).
     #[must_use]
+    #[inline]
     pub fn new(domain: &[u8]) -> Self {
         Self {
             state: blake3::hash(domain),
@@ -40,6 +50,7 @@ impl Transcript {
     ///
     /// # Errors
     /// * [`Error::TranscriptError`] if `label.len() > 64` or `data.len() > 4096`.
+    #[inline]
     pub fn absorb(&mut self, label: &[u8], data: &[u8]) -> Result<()> {
         if label.len() > 64 || data.len() > 4096 {
             return Err(Error::TranscriptError);
@@ -49,23 +60,23 @@ impl Transcript {
         // so the stack frame stays bounded either way.
         let (staging, staged_len): ([u8; 1122], usize) = if data.len() <= 1024 {
             let mut buf: [u8; 32 + 64 + 2 + 1024] = [0; 1122];
-            buf[..32].copy_from_slice(&self.state);
-            buf[32..32 + label.len()].copy_from_slice(label);
+            copy_at(&mut buf, 0, &self.state)?;
+            copy_at(&mut buf, 32, label)?;
             let lb: usize = 32 + label.len();
-            buf[lb..lb + 2].copy_from_slice(&len16.to_le_bytes());
-            buf[lb + 2..lb + 2 + data.len()].copy_from_slice(data);
+            copy_at(&mut buf, lb, &len16.to_le_bytes())?;
+            copy_at(&mut buf, lb + 2, data)?;
             (buf, lb + 2 + data.len())
         } else {
             let d: [u8; 32] = blake3::hash(data);
             let mut buf: [u8; 32 + 64 + 2 + 1024] = [0; 1122];
-            buf[..32].copy_from_slice(&self.state);
-            buf[32..32 + label.len()].copy_from_slice(label);
+            copy_at(&mut buf, 0, &self.state)?;
+            copy_at(&mut buf, 32, label)?;
             let lb: usize = 32 + label.len();
-            buf[lb..lb + 2].copy_from_slice(&len16.to_le_bytes());
-            buf[lb + 2..lb + 34].copy_from_slice(&d);
+            copy_at(&mut buf, lb, &len16.to_le_bytes())?;
+            copy_at(&mut buf, lb + 2, &d)?;
             (buf, lb + 34)
         };
-        self.state = blake3::hash(&staging[..staged_len]);
+        self.state = blake3::hash(staging.get(..staged_len).ok_or(Error::TranscriptError)?);
         Ok(())
     }
 
@@ -73,6 +84,7 @@ impl Transcript {
     ///
     /// # Errors
     /// * Propagates [`blake3::xof_into`] length errors.
+    #[inline]
     pub fn squeeze(&self, tag: u8, out: &mut [u8]) -> Result<()> {
         blake3::xof_into(&self.state, tag, out)
     }
@@ -81,6 +93,7 @@ impl Transcript {
     ///
     /// # Errors
     /// * Propagates [`blake3::xof_into`] length errors (unreachable for 32 B).
+    #[inline]
     pub fn challenge32(&self, tag: u8) -> Result<[u8; 32]> {
         let mut out: [u8; 32] = [0; 32];
         self.squeeze(tag, &mut out)?;
@@ -89,12 +102,14 @@ impl Transcript {
 
     /// Current chain bytes.
     #[must_use]
+    #[inline]
     pub const fn state(&self) -> [u8; 32] {
         self.state
     }
 }
 
 impl Default for Transcript {
+    #[inline]
     fn default() -> Self {
         Self::new(b"sq-pq/v0.1")
     }

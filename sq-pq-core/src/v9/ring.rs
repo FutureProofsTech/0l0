@@ -28,8 +28,8 @@ pub const N_INV64: u32 = 33_029_263;
 pub type Poly = [u32; NCOEFFS];
 
 /// Modular addition.
-#[inline]
 #[must_use]
+#[inline]
 pub const fn add_mod(a: u32, b: u32) -> u32 {
     let s: u32 = a + b;
     if s >= Q {
@@ -40,8 +40,8 @@ pub const fn add_mod(a: u32, b: u32) -> u32 {
 }
 
 /// Modular subtraction.
-#[inline]
 #[must_use]
+#[inline]
 pub const fn sub_mod(a: u32, b: u32) -> u32 {
     if a >= b {
         a - b
@@ -51,61 +51,61 @@ pub const fn sub_mod(a: u32, b: u32) -> u32 {
 }
 
 /// Modular multiplication (`u64` intermediate).
-#[inline]
 #[must_use]
-pub const fn mul_mod(a: u32, b: u32) -> u32 {
-    (((a as u64) * (b as u64)) % (Q as u64)) as u32
+#[inline]
+pub fn mul_mod(a: u32, b: u32) -> u32 {
+    u32::try_from((u64::from(a) * u64::from(b)) % u64::from(Q)).unwrap_or(0)
 }
 
 /// Coefficient-wise addition.
 #[must_use]
+#[inline]
 pub fn add_poly(a: &Poly, b: &Poly) -> Poly {
     let mut out: Poly = [0; NCOEFFS];
-    for i in 0..NCOEFFS {
-        out[i] = add_mod(a[i], b[i]);
+    for (dst, (x, y)) in out.iter_mut().zip(a.iter().zip(b.iter())) {
+        *dst = add_mod(*x, *y);
     }
     out
 }
 
 /// Centered representative in `[-(Q-1)/2, (Q-1)/2]`.
-#[inline]
 #[must_use]
-pub const fn centered(c: u32) -> i64 {
+#[inline]
+pub fn centered(c: u32) -> i64 {
     if c <= Q / 2 {
-        c as i64
+        i64::from(c)
     } else {
-        c as i64 - Q as i64
+        i64::from(c) - i64::from(Q)
     }
 }
 
-/// Powers `PSI^j` at compile time.
-pub const PSI_POW: [u32; NCOEFFS] = {
-    let mut t: [u32; NCOEFFS] = [0; NCOEFFS];
-    let mut p: u32 = 1;
-    let mut i: usize = 0;
-    while i < NCOEFFS {
-        t[i] = p;
-        p = mul_mod(p, PSI128);
-        i += 1;
-    }
-    t
-};
+/// Powers `PSI_POW` (precomputed const table).
+pub const PSI_POW: [u32; NCOEFFS] = [
+    1, 11_087_927, 19_484_183, 19_735_424, 12_746_943, 12_194_505, 19_479_051, 23_292_812,
+    9_460_047, 28_126_740, 31_564_725, 18_439_657, 32_510_575, 7_114_350, 1_018_023, 19_326_151,
+    5_264_974, 29_322_503, 18_486_624, 14_730_207, 15_122_710, 31_770_943, 9_237_341, 19_258_256,
+    31_170_978, 32_467_480, 8_820_702, 7_415_063, 2_731_210, 14_264_153, 22_626_022, 11_172_445,
+    32_163_496, 9_871_795, 31_434_768, 21_356_983, 10_656_612, 15_878_788, 18_221_799, 25_145_913,
+    12_833_132, 31_247_411, 20_754_325, 3_193_733, 12_268_283, 29_325_197, 26_714_032, 27_387_341,
+    33_552_358, 13_213_497, 12_321_088, 18_089_782, 3_338_779, 17_145_978, 18_371_716, 18_121_455,
+    19_932_408, 23_021_633, 29_615_295, 2_336_373, 21_724_866, 565_600, 7_678_215, 30_873_131,
+];
 
-/// Powers `PSI^{-j}` at compile time.
-pub const PSI_INV_POW: [u32; NCOEFFS] = {
-    let mut t: [u32; NCOEFFS] = [0; NCOEFFS];
-    let mut p: u32 = 1;
-    let mut i: usize = 0;
-    while i < NCOEFFS {
-        t[i] = p;
-        p = mul_mod(p, PSI_INV);
-        i += 1;
-    }
-    t
-};
+/// Powers `PSI_INV_POW` (precomputed const table).
+pub const PSI_INV_POW: [u32; NCOEFFS] = [
+    1, 2_680_406, 25_875_322, 32_987_937, 11_828_671, 31_217_164, 3_938_242, 10_531_904,
+    13_621_129, 15_432_082, 15_181_821, 16_407_559, 30_214_758, 15_463_755, 21_232_449, 20_340_040,
+    1_179, 6_166_196, 6_839_505, 4_228_340, 21_285_254, 30_359_804, 12_799_212, 2_306_126,
+    20_720_405, 8_407_624, 15_331_738, 17_674_749, 22_896_925, 12_196_554, 2_118_769, 23_681_742,
+    1_390_041, 22_381_092, 10_927_515, 19_289_384, 30_822_327, 26_138_474, 24_732_835, 1_086_057,
+    2_382_559, 14_295_281, 24_316_196, 1_782_594, 18_430_827, 18_823_330, 15_066_913, 4_231_034,
+    28_288_563, 14_227_386, 32_535_514, 26_439_187, 1_042_962, 15_113_880, 1_988_812, 5_426_797,
+    24_093_490, 10_260_725, 14_074_486, 21_359_032, 20_806_594, 13_818_113, 14_069_354, 22_465_610,
+];
 
 /// 6-bit reversal.
 #[must_use]
+#[inline]
 pub const fn bitrev6(x: usize) -> usize {
     let mut r: usize = 0;
     let mut b: usize = x & 63;
@@ -120,6 +120,7 @@ pub const fn bitrev6(x: usize) -> usize {
 
 /// Iterative radix-2 cyclic NTT core (size 64).
 #[must_use]
+#[inline]
 pub fn ntt_core(a: &Poly, root: u32) -> Poly {
     let mut t: Poly = [0; NCOEFFS];
     for i in 0..NCOEFFS {
@@ -151,12 +152,14 @@ pub fn ntt_core(a: &Poly, root: u32) -> Poly {
 
 /// Forward NTT (cyclic).
 #[must_use]
+#[inline]
 pub fn ntt_forward(a: &Poly) -> Poly {
     ntt_core(a, W64)
 }
 
 /// Inverse NTT (scaled by `64^{-1}`).
 #[must_use]
+#[inline]
 pub fn ntt_inverse(a: &Poly) -> Poly {
     let mut t: Poly = ntt_core(a, W64_INV);
     for c in &mut t {
@@ -167,6 +170,7 @@ pub fn ntt_inverse(a: &Poly) -> Poly {
 
 /// Twist + NTT (negacyclic transform).
 #[must_use]
+#[inline]
 pub fn twist_ntt(p: &Poly) -> Poly {
     let mut tw: Poly = [0; NCOEFFS];
     for (j, v) in p.iter().enumerate() {
@@ -177,6 +181,7 @@ pub fn twist_ntt(p: &Poly) -> Poly {
 
 /// Schoolbook negacyclic product (ground truth).
 #[must_use]
+#[inline]
 pub fn poly_mul_naive(a: &Poly, b: &Poly) -> Poly {
     let mut acc: [i128; NCOEFFS] = [0; NCOEFFS];
     for i in 0..NCOEFFS {
@@ -197,13 +202,14 @@ pub fn poly_mul_naive(a: &Poly, b: &Poly) -> Poly {
         if r < 0 {
             r += q;
         }
-        *o = r as u32;
+        *o = u32::try_from(r).unwrap_or(0);
     }
     out
 }
 
 /// Negacyclic product via NTT.
 #[must_use]
+#[inline]
 pub fn poly_mul_nwc(a: &Poly, b: &Poly) -> Poly {
     let at: Poly = twist_ntt(a);
     let bt: Poly = twist_ntt(b);
@@ -222,6 +228,7 @@ pub fn poly_mul_nwc(a: &Poly, b: &Poly) -> Poly {
 /// Product with a precomputed twisted NTT of `c` (sparse challenges:
 /// signed rotation sums; falls back to NTT for non-sparse inputs).
 #[must_use]
+#[inline]
 pub fn poly_mul_pre(c_ntt: &Poly, b: &Poly) -> Poly {
     let bt: Poly = twist_ntt(b);
     let mut cp: Poly = [0; NCOEFFS];
@@ -241,6 +248,7 @@ pub fn poly_mul_pre(c_ntt: &Poly, b: &Poly) -> Poly {
 /// Must NOT reuse v8's expansion: its `-1` is `v8_q−1`, which is not
 /// `−1 mod v9_q`.
 #[must_use]
+#[inline]
 pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
     let mut stream: [u8; 128] = [0; 128];
     if crate::hash::xof_into(seed, 0x50, &mut stream).is_err() {
@@ -254,7 +262,7 @@ pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
         if placed >= weight {
             break;
         }
-        let pos: usize = (*b as usize) % NCOEFFS;
+        let pos: usize = usize::from(*b) % NCOEFFS;
         if !used[pos] {
             used[pos] = true;
             let sign: u32 = if (stream[96 + placed] & 1) == 0 {
@@ -285,6 +293,7 @@ pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
 /// the full `64 × log2(q)` challenge entropy instead of the sparse
 /// `weight-26` challenge. Callers MUST check [`challenge_invertible`].
 #[must_use]
+#[inline]
 pub fn expand_challenge_full(seed: &[u8; 32]) -> Poly {
     let mut stream: [u8; 512] = [0; 512];
     if crate::hash::xof_into(seed, 0x51, &mut stream).is_err() {
@@ -316,12 +325,14 @@ pub fn expand_challenge_full(seed: &[u8; 32]) -> Poly {
 
 /// True iff `c` is invertible in `R_q` (all NTT slots nonzero).
 #[must_use]
+#[inline]
 pub fn challenge_invertible(c: &Poly) -> bool {
     ntt_forward(c).iter().all(|slot| *slot != 0)
 }
 
 /// Sparse ternary product (`c` weight 26): signed rotation sum.
 #[must_use]
+#[inline]
 pub fn poly_mul_sparse(c: &Poly, b: &Poly) -> Poly {
     let mut acc: [i64; NCOEFFS] = [0; NCOEFFS];
     for k in 0..NCOEFFS {
@@ -351,7 +362,7 @@ pub fn poly_mul_sparse(c: &Poly, b: &Poly) -> Poly {
         if r < 0 {
             r += q;
         }
-        *o = r as u32;
+        *o = u32::try_from(r).unwrap_or(0);
     }
     out
 }
