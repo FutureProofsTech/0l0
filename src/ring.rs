@@ -130,6 +130,10 @@ pub const fn sub_mod(a: u32, b: u32) -> u32 {
 }
 
 /// Modular multiplication (`u64` intermediate, exact).
+///
+/// `x = a·b < Q² < 2^60`; the `% Q` is strength-reduced by LLVM to a
+/// multiply-high sequence on this target — measured FASTER than a
+/// manual Barrett pass (prototyped, benchmarked, rejected).
 #[inline]
 #[must_use]
 pub const fn mul_mod(a: u32, b: u32) -> u64 {
@@ -295,6 +299,49 @@ pub(crate) fn twist_ntt(p: &Poly) -> Poly {
     ntt_forward(&tw)
 }
 
+/// Negacyclic product with a sparse ternary multiplier.
+///
+/// `c` comes from `expand_challenge` (exactly `CHAL_WEIGHT` nonzero
+/// entries, each `±1`). Purely additive: `c⋆b` is a signed sum of
+/// rotations (no multiplications, no NTT). Falls back to
+/// [`poly_mul_nwc`] for non-sparse callers (defensive).
+///
+/// The branch on `c` is public data (challenge from the transcript).
+#[must_use]
+pub fn poly_mul_nwc_sparse(c: &Poly, b: &Poly) -> Poly {
+    let mut acc: [i64; NCOEFFS] = [0; NCOEFFS];
+    for k in 0..NCOEFFS {
+        let ck: u32 = c[k];
+        let sign: i64 = if ck == 0 {
+            continue;
+        } else if ck == 1 {
+            1
+        } else if ck == Q - 1 {
+            -1
+        } else {
+            return poly_mul_nwc(c, b);
+        };
+        for i in 0..NCOEFFS {
+            let j: usize = i + k;
+            if j < NCOEFFS {
+                acc[j] += sign * i64::from(b[i]);
+            } else {
+                acc[j - NCOEFFS] -= sign * i64::from(b[i]);
+            }
+        }
+    }
+    let q: i64 = i64::from(Q);
+    let mut out: Poly = [0; NCOEFFS];
+    for (o, a) in out.iter_mut().zip(acc.iter()) {
+        let mut r: i64 = *a % q;
+        if r < 0 {
+            r += q;
+        }
+        *o = r as u32; // `[0,Q) ⊂ u32`, exact
+    }
+    out
+}
+
 /// Negacyclic product via Negative Wrapped Convolution:
 /// `c = psi^{-1} · INTT(NTT(psi·a) ⊙ NTT(psi·b))`.
 ///
@@ -326,8 +373,8 @@ pub fn poly_mul_nwc(a: &Poly, b: &Poly) -> Poly {
 mod tests {
     use super::{
         add_mod, bitrev6, inv_mod, mul_mod_u32, ntt_forward, ntt_inverse, poly_add, poly_mul_naive,
-        poly_mul_nwc, pow_mod, sub_mod, Poly, NCOEFFS, PSI128, PSI128_INV, PSI_POW, Q, W64,
-        W64_INV,
+        poly_mul_nwc, poly_mul_nwc_sparse, pow_mod, sub_mod, Poly, NCOEFFS, PSI128, PSI128_INV,
+        PSI_POW, Q, W64, W64_INV,
     };
 
     #[test]
@@ -338,6 +385,37 @@ mod tests {
         assert_eq!(mul_mod_u32(1, 456), 456);
         assert_eq!(inv_mod(0), 0);
         assert_eq!(mul_mod_u32(7, inv_mod(7)), 1);
+    }
+
+    /// Sparse (challenge-shaped) multiplication equals the NTT product.
+    #[test]
+    fn sparse_mul_matches_nwc() {
+        let mut s: u64 = 0x5A17_0000_1234_5678;
+        for i in 0..200u32 {
+            // Challenge-shaped multiplier (exact weight 26, ±1).
+            let mut seed: [u8; 32] = [0xC4; 32];
+            seed[..4].copy_from_slice(&i.to_le_bytes());
+            let c: Poly = crate::prover::expand_challenge(&seed);
+            let mut b: Poly = [0; NCOEFFS];
+            for v in &mut b {
+                *v = u32::try_from(rng_next(&mut s) % u64::from(Q)).expect("mod q");
+            }
+            assert_eq!(
+                poly_mul_nwc_sparse(&c, &b),
+                poly_mul_nwc(&c, &b),
+                "sparse mismatch seed {i}"
+            );
+        }
+        // Dense fallback path (defensive: caller passes a non-sparse c).
+        let mut c: Poly = [0; NCOEFFS];
+        for v in &mut c {
+            *v = u32::try_from(rng_next(&mut s) % u64::from(Q)).expect("mod q");
+        }
+        let mut b: Poly = [0; NCOEFFS];
+        for v in &mut b {
+            *v = u32::try_from(rng_next(&mut s) % u64::from(Q)).expect("mod q");
+        }
+        assert_eq!(poly_mul_nwc_sparse(&c, &b), poly_mul_nwc(&c, &b));
     }
 
     #[test]

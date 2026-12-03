@@ -14,9 +14,18 @@ use sq_pq::params::M_COLS;
 use sq_pq::ring::Poly;
 
 /// In-memory wallet: owned keys with spent flags.
-#[derive(Debug, Default)]
+///
+/// `Debug` is implemented by hand and redacts (holds [`SpendKey`]s — a
+/// derived dump would leak secrets; nothing in-tree prints wallets).
+#[derive(Default)]
 pub struct Wallet {
     keys: Vec<(SpendKey, Address, bool)>,
+}
+
+impl core::fmt::Debug for Wallet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Wallet(<redacted>)")
+    }
 }
 
 /// Wallet errors.
@@ -128,7 +137,6 @@ impl Wallet {
 #[cfg(test)]
 mod tests {
     use super::{fresh_key, Wallet};
-
     #[test]
     fn rotation_enforced() {
         let mut w: Wallet = Wallet::new();
@@ -139,6 +147,14 @@ mod tests {
         assert_eq!(s1, sk);
         assert!(w.spend_key(i).is_err());
         assert!(w.address(99).is_err());
+    }
+
+    /// WS3.6: the wallet `Debug` impl redacts (it holds spending keys).
+    #[test]
+    fn wallet_debug_redacts() {
+        let mut w: Wallet = Wallet::new();
+        let _ = w.receive(&[1; 32]);
+        assert_eq!(format!("{w:?}"), "Wallet(<redacted>)");
     }
 }
 

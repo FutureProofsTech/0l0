@@ -1,5 +1,13 @@
 # 0l0_chain TPS Estimate (measured v6, 2026-10-11)
 
+> 2026-10-12 optimization-pass deltas (release, i5-14400F): R* prepared
+> prove 115 µs / verify 28.5 µs (was 287/122); chain `validate`
+> 1-in-2-out ≈0.48 ms (was ≈1.2 ms) after cached NUMS matrices + prepared
+> mixed contexts + NTT 3×4 matvec (36 → ~6 µs); mixed-in prove
+> ≈1.5 ms. Wire sizes unchanged (1265 / 3385 / 2841 B), so the
+> storage/bandwidth tables below stand; per-core verify throughput is
+> higher (2-in-2-out ≈0.6 ms ⇒ ≈1,600 tx/s/core proof CPU).
+
 Base = MEASURED v7/v8 release numbers (i5-14400F, frozen-vector single-salt
 draws): R* prove p50 282 µs / verify 121 µs (1265 B v8);
 `R_mixed` input prove ~2.7 ms / verify 512 µs (3385 B), output prove
@@ -180,3 +188,20 @@ bandwidth, not CPU, is the frontier — same tradeoff curve, different point.
   when the consensus layer lands).
 - Block time 10 s is a recommendation, not a consensus rule (no BFT
   layer ships yet); finality/liveness numbers await that design.
+
+## v9 MLWE transfer model (measured 2026-12-03, local release)
+
+Prepared transfer proof (`src/v9/transfer.rs`), single challenge over all
+notes + aggregate value balance. Wire includes version/counts, per-note
+t1 digests, 25-bit response blocks, salt; no range proof yet.
+
+| Shape | Wire | Prove p50 | Verify p50 | Wire-limited @1 Gb/s | Verify/core |
+|---|---:|---:|---:|---:|---:|
+| 1-in-2-out | 60,923 B | ≈1.49 ms | ≈0.79 ms | ≈2,050 tx/s | ≈1,266 tx/s |
+| 2-in-2-out | 89,251 B | ≈2.15 ms | ≈1.14 ms | ≈1,400 tx/s | ≈877 tx/s |
+| max 8-in-8-out | 356,803 B | ≈8.69 ms | ≈4.16 ms | ≈350 tx/s | ≈240 tx/s |
+
+The 8×8 figure is the encoded wire-size bound (`MAX_PROOF_BYTES`), not a
+bench. v9 is **not wired into consensus**; `V9Tx::validate_consensus`
+returns `RangeUnsupported` until O-RANGE lands. v8 remains the live
+testnet wire.

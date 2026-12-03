@@ -1,0 +1,356 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 0l0 contributors. See LICENSE.
+
+//! v9 MLWE prover: proves knowledge of `(w, e)` with `A·w + e = y`,
+//! `w` ternary, `e ∈ [-5,5]`, `⟨w,w⟩ = t`.
+//!
+//! Masks `r_w, r_e ∈ [-2^24, 2^24]`; mask base is hedged over the full
+//! statement plus caller entropy (all-zero entropy refused).
+
+use crate::error::{Error, Result};
+use crate::hash::{hash, xof_into};
+use crate::params_v9::{
+    BETA_V9, B_NORM_V9, MASK_BOUND_V9, M_COLS_V9, NOISE_ETA_V9, N_ROWS_V9, PROOF_VERSION_V9, Q_V9,
+    RESP_BOUND_V9, Z_W_BYTES_V9,
+};
+use crate::transcript::Transcript;
+use crate::v9::commit::{
+    add_noise, commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA, M, N,
+};
+use crate::v9::proof::{pack_block, salt_of, ResponseBlock, ZE_OFF, ZW_OFF};
+use crate::v9::ring::{add_mod, centered, poly_mul_sparse, Poly, NCOEFFS, Q};
+
+const TAG_PROJ: u8 = 0x50;
+const TAG_WITNESS: u8 = 0x77;
+const SAMPLING_RETRIES: u8 = 8;
+const MASK_LEN: usize = M_COLS_V9 * NCOEFFS;
+
+/// Public transcript material (hoisted per call).
+#[derive(Debug, Clone, Copy)]
+pub struct Publics {
+    /// `H(flat A)`.
+    pub a_digest: [u8; 32],
+    /// `H(flat y)`.
+    pub y_digest: [u8; 32],
+}
+
+/// Flat LE32 encoding of a commitment (20 polys).
+#[must_use]
+pub fn flat_commitment(y: &Commitment) -> [u8; N * NCOEFFS * 4] {
+    let mut out: [u8; N * NCOEFFS * 4] = [0; N * NCOEFFS * 4];
+    for (r, poly) in y.iter().enumerate() {
+        for (k, c) in poly.iter().enumerate() {
+            let o: usize = r * NCOEFFS * 4 + k * 4;
+            out[o..o + 4].copy_from_slice(&c.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Centered inner product mod `q` (witness packing scalar).
+#[must_use]
+pub fn inner_prod(w: &[Poly; M]) -> u32 {
+    let mut acc: i128 = 0;
+    for poly in w {
+        for c in poly {
+            let v: i128 = i128::from(centered(*c));
+            acc += v * v;
+        }
+    }
+    let q: i128 = i128::from(Q);
+    let mut r: i128 = acc % q;
+    if r < 0 {
+        r += q;
+    }
+    r as u32
+}
+
+/// Check the v9 relation `A·w + e = y`, `w` ternary, `e ∈ [-5,5]`,
+/// `‖w‖₂ ≤ B_NORM`, `⟨w,w⟩ = t`.
+#[must_use]
+pub fn check_relation(a: &MatrixA, w: &[Poly; M], e: &[Poly; N], y: &Commitment, t: u32) -> bool {
+    let aw: Commitment = crate::v9::commit::commit(a, w);
+    let got: Commitment = add_noise(&aw, e);
+    if got != *y {
+        return false;
+    }
+    let mut sum_sq: u64 = 0;
+    for poly in w {
+        for c in poly {
+            let v: i64 = centered(*c);
+            if v < -i64::from(BETA_V9) || v > i64::from(BETA_V9) {
+                return false;
+            }
+            sum_sq += (v * v) as u64;
+        }
+    }
+    for poly in e {
+        for c in poly {
+            let v: i64 = centered(*c);
+            if v < -i64::from(NOISE_ETA_V9) || v > i64::from(NOISE_ETA_V9) {
+                return false;
+            }
+        }
+    }
+    let b2: u64 = u64::from(B_NORM_V9) * u64::from(B_NORM_V9);
+    sum_sq <= b2 && (sum_sq as u32) == t % Q_V9
+}
+
+fn params_block() -> [u8; 40] {
+    let mut p: [u8; 40] = [0; 40];
+    p[0..8].copy_from_slice(&(crate::params_v9::D_V9 as u64).to_le_bytes());
+    p[8..12].copy_from_slice(&Q_V9.to_le_bytes());
+    p[12..16].copy_from_slice(&BETA_V9.to_le_bytes());
+    p[16..20].copy_from_slice(&B_NORM_V9.to_le_bytes());
+    p[20..24].copy_from_slice(&NOISE_ETA_V9.to_le_bytes());
+    p[24..28].copy_from_slice(&MASK_BOUND_V9.to_le_bytes());
+    p[28..32].copy_from_slice(&RESP_BOUND_V9.to_le_bytes());
+    p[32] = PROOF_VERSION_V9;
+    p[33] = N_ROWS_V9 as u8;
+    p[34] = M_COLS_V9 as u8;
+    p
+}
+
+/// v9 round challenge (single round).
+pub(crate) fn round_challenge(
+    pubs: &Publics,
+    t: u32,
+    salt: &[u8; 32],
+    t1d: &[u8; 32],
+    ctx: &[u8],
+) -> Result<[u8; 32]> {
+    let mut tr: Transcript = Transcript::new(b"sq-pq/v9/R*-mlwe");
+    tr.absorb(b"params", &params_block())?;
+    tr.absorb(b"A", &pubs.a_digest)?;
+    tr.absorb(b"y", &pubs.y_digest)?;
+    tr.absorb(b"t", &t.to_le_bytes())?;
+    tr.absorb(b"ctx", ctx)?;
+    tr.absorb(b"salt", salt)?;
+    tr.absorb(b"t1", t1d)?;
+    tr.challenge32(TAG_PROJ)
+}
+
+/// Hedged mask base: full statement + entropy (zero entropy refused).
+fn hedge_digest(
+    w: &[Poly; M],
+    e: &[Poly; N],
+    pubs: &Publics,
+    t: u32,
+    ctx: &[u8],
+    salt: &[u8; 32],
+    entropy: &[u8; 32],
+) -> Result<[u8; 32]> {
+    if entropy == &[0; 32] {
+        return Err(Error::EntropyRequired);
+    }
+    let mut input: [u8; 12 + 2 * MASK_LEN * 4 + 32 * 5 + 4] = [0; 10416];
+    input[..12].copy_from_slice(b"0l0-hedge-v9");
+    let mut pos: usize = 12;
+    for poly in w.iter().chain(e.iter()) {
+        for c in poly {
+            input[pos..pos + 4].copy_from_slice(&c.to_le_bytes());
+            pos += 4;
+        }
+    }
+    input[pos..pos + 32].copy_from_slice(&pubs.a_digest);
+    pos += 32;
+    input[pos..pos + 32].copy_from_slice(&pubs.y_digest);
+    pos += 32;
+    input[pos..pos + 4].copy_from_slice(&t.to_le_bytes());
+    pos += 4;
+    let cdig: [u8; 32] = hash(ctx);
+    input[pos..pos + 32].copy_from_slice(&cdig);
+    pos += 32;
+    input[pos..pos + 32].copy_from_slice(salt);
+    pos += 32;
+    input[pos..pos + 32].copy_from_slice(entropy);
+    Ok(hash(&input[..pos + 32]))
+}
+
+/// Sample `N` uniform polynomials with coefficients in `[-bound, bound]`.
+pub(crate) fn sample_masks<const NN: usize>(
+    seed: &[u8; 32],
+    bound: u32,
+) -> Result<[[u32; NCOEFFS]; NN]> {
+    let range: u32 = 2 * bound + 1;
+    let rej: u64 = (u64::from(u32::MAX) / u64::from(range)) * u64::from(range);
+    let mut out: [[u32; NCOEFFS]; NN] = [[0; NCOEFFS]; NN];
+    for (idx, poly) in out.iter_mut().enumerate() {
+        let mut input: [u8; 34] = [0; 34];
+        input[..32].copy_from_slice(seed);
+        input[32] = u8::try_from(idx).map_err(|_| Error::InvalidParams)?;
+        input[33] = 0;
+        let mut stream: [u8; 512] = [0; 512];
+        xof_into(&input, crate::transcript::TAG_BLIND, &mut stream)?;
+        let mut cursor: usize = 0;
+        for dst in poly.iter_mut() {
+            loop {
+                if cursor + 4 > stream.len() {
+                    return Err(Error::SamplingExhausted);
+                }
+                let b: [u8; 4] = [
+                    stream[cursor],
+                    stream[cursor + 1],
+                    stream[cursor + 2],
+                    stream[cursor + 3],
+                ];
+                cursor += 4;
+                let v: u32 = u32::from_le_bytes(b);
+                if u64::from(v) < rej {
+                    let r: i64 = i64::from(v % range) - i64::from(bound);
+                    *dst = if r < 0 {
+                        Q - u32::try_from(-r).expect("bound")
+                    } else {
+                        u32::try_from(r).expect("bound")
+                    };
+                    break;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Prove the v9 relation.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if the relation does not hold.
+/// * [`Error::SamplingExhausted`] if all rejection attempts fail.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+#[allow(clippy::large_stack_arrays)]
+#[allow(clippy::too_many_arguments)] // public API mirrors the relation
+pub fn prove(
+    a: &MatrixA,
+    w: &[Poly; M],
+    e: &[Poly; N],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<crate::v9::proof::Proof> {
+    if !check_relation(a, w, e, y, t) {
+        return Err(Error::UnsatisfiedRelation);
+    }
+    if ctx.len() > 2048 {
+        return Err(Error::TranscriptError);
+    }
+    let antt = twisted_ntt_matrix(a);
+    let pubs: Publics = Publics {
+        a_digest: hash(&flat_matrix(a)),
+        y_digest: hash(&flat_commitment(y)),
+    };
+    let mask_base: [u8; 32] = hedge_digest(w, e, &pubs, t, ctx, salt, entropy)?;
+    let mut attempt: u8 = 0;
+    while attempt < SAMPLING_RETRIES {
+        let mut seed_in: [u8; 34] = [0; 34];
+        seed_in[..32].copy_from_slice(&mask_base);
+        seed_in[32] = attempt;
+        seed_in[33] = 0;
+        let seed: [u8; 32] = hash(&seed_in);
+        let rw: [Poly; M] = sample_masks::<M>(&seed, MASK_BOUND_V9)?;
+        let re: [Poly; N] = sample_masks::<N>(&seed, MASK_BOUND_V9)?;
+        let t1: Commitment = add_noise(&commit_precomputed(&antt, &rw), &re);
+        let t1d: [u8; 32] = hash(&flat_commitment(&t1));
+        let c_seed: [u8; 32] = round_challenge(&pubs, t, salt, &t1d, ctx)?;
+        let c: Poly = crate::v9::ring::expand_challenge(&c_seed);
+        let mut zw: ResponseBlock = [[0; NCOEFFS]; M];
+        for (dst, (rp, wp)) in zw.iter_mut().zip(rw.iter().zip(w.iter())) {
+            let cw: Poly = poly_mul_sparse(&c, wp);
+            for k in 0..NCOEFFS {
+                dst[k] = add_mod(rp[k], cw[k]);
+            }
+        }
+        let mut ze: ResponseBlock = [[0; NCOEFFS]; N];
+        for (dst, (rp, ep)) in ze.iter_mut().zip(re.iter().zip(e.iter())) {
+            let ce: Poly = poly_mul_sparse(&c, ep);
+            for k in 0..NCOEFFS {
+                dst[k] = add_mod(rp[k], ce[k]);
+            }
+        }
+        if !responses_ok(&zw) || !responses_ok(&ze) {
+            attempt += 1;
+            continue;
+        }
+        let mut body: [u8; crate::params_v9::PROOF_BYTES_V9 - 1] =
+            [0; crate::params_v9::PROOF_BYTES_V9 - 1];
+        body[..32].copy_from_slice(&t1d);
+        pack_block::<M>(&zw, &mut body[ZW_OFF..ZW_OFF + Z_W_BYTES_V9])?;
+        pack_block::<N>(&ze, &mut body[ZE_OFF..ZE_OFF + Z_W_BYTES_V9])?;
+        body[crate::v9::proof::SALT_OFF..crate::v9::proof::SALT_OFF + 32].copy_from_slice(salt);
+        return Ok(crate::v9::proof::Proof {
+            version: PROOF_VERSION_V9,
+            body,
+        });
+    }
+    Err(Error::SamplingExhausted)
+}
+
+fn responses_ok(z: &ResponseBlock) -> bool {
+    let bound: i64 = i64::from(RESP_BOUND_V9);
+    let mut bad: u64 = 0;
+    for poly in z {
+        for c in poly {
+            let v: i64 = centered(*c);
+            bad |= u64::from(v < -bound) | u64::from(v > bound);
+        }
+    }
+    bad == 0
+}
+
+/// Flat encoding of `A` (for the transcript digest).
+#[allow(clippy::large_stack_arrays)]
+#[must_use]
+pub fn flat_matrix(a: &MatrixA) -> [u8; N * M * NCOEFFS * 4] {
+    let mut out: [u8; N * M * NCOEFFS * 4] = [0; N * M * NCOEFFS * 4];
+    for (r, row) in a.iter().enumerate() {
+        for (c, poly) in row.iter().enumerate() {
+            for (k, v) in poly.iter().enumerate() {
+                let o: usize = (r * M + c) * NCOEFFS * 4 + k * 4;
+                out[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+    out
+}
+
+/// Deterministic witness sampler for tests/benches: ternary `w`, noise
+/// `e`, `y = A·w + e`, `t = ⟨w,w⟩`.
+///
+/// # Panics
+/// Panics only if the fixed XOF streams fail (unreachable sizes).
+#[must_use]
+#[allow(clippy::large_stack_arrays)]
+pub fn sample_witness_for(a: &MatrixA, seed: &[u8; 32]) -> ([Poly; M], [Poly; N], Commitment, u32) {
+    let mut input: [u8; 34] = [0; 34];
+    input[..32].copy_from_slice(seed);
+    input[32] = 1;
+    let mut stream: [u8; 2048] = [0; 2048];
+    xof_into(&input, TAG_WITNESS, &mut stream).expect("witness stream");
+    let mut w: [Poly; M] = [[0; NCOEFFS]; M];
+    let mut pos: usize = 0;
+    for poly in &mut w {
+        for c in poly.iter_mut() {
+            *c = match stream[pos % stream.len()] % 3 {
+                0 => 0,
+                1 => 1,
+                _ => Q - 1,
+            };
+            pos += 1;
+        }
+    }
+    let mut e: [Poly; N] = [[0; NCOEFFS]; N];
+    for (idx, poly) in e.iter_mut().enumerate() {
+        *poly = crate::v9::commit::sample_noise(seed, u8::try_from(idx % 256).expect("small"));
+    }
+    let y: Commitment = add_noise(&crate::v9::commit::commit(a, &w), &e);
+    let t: u32 = inner_prod(&w);
+    (w, e, y, t)
+}
+
+/// Salt extraction helper for tests (re-exported).
+#[must_use]
+pub fn proof_salt(p: &crate::v9::proof::Proof) -> [u8; 32] {
+    salt_of(&p.body)
+}

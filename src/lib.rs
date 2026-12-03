@@ -45,10 +45,13 @@ pub mod error;
 pub mod hash;
 pub mod mixed;
 pub mod params;
+pub mod params_v9;
 pub mod proof;
 pub mod prover;
 pub mod ring;
 pub mod transcript;
+#[cfg(feature = "std")]
+pub mod v9;
 pub mod verifier;
 
 /// Crate version string.

@@ -78,7 +78,11 @@ pub const M_SAMPLING_RETRIES: u8 = 16;
 pub const M_NORM_SQ: u64 = (1 << 40) + 1600;
 
 /// Input-note witness blocks.
-#[derive(Debug, Clone)]
+///
+/// `Debug` is implemented by hand and redacts (secret material must never
+/// reach logs, while `#![deny(missing_debug_implementations)]` requires
+/// an impl; `Clone` stays for test-side mutation). See WS3.6 triage.
+#[derive(Clone)]
 pub struct MixedWitnessIn {
     /// Amount bits (1 poly; coeffs 20..64 must be zero).
     pub b: Poly,
@@ -93,8 +97,16 @@ pub struct MixedWitnessIn {
     pub rm: [Poly; M_COLS],
 }
 
+impl core::fmt::Debug for MixedWitnessIn {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("MixedWitnessIn(<redacted>)")
+    }
+}
+
 /// Output-note witness blocks (no key).
-#[derive(Debug, Clone)]
+///
+/// Hand-redacted `Debug` like [`MixedWitnessIn`].
+#[derive(Clone)]
 pub struct MixedWitnessOut {
     /// Amount bits (1 poly).
     pub b: Poly,
@@ -104,6 +116,12 @@ pub struct MixedWitnessOut {
     pub rv: [Poly; M_COLS],
     /// Note randomness (10 ternary polys).
     pub rm: [Poly; M_COLS],
+}
+
+impl core::fmt::Debug for MixedWitnessOut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("MixedWitnessOut(<redacted>)")
+    }
 }
 
 /// 3×4 chain matrix (addresses, serials).
@@ -333,6 +351,59 @@ pub fn matvec_small(a: &ChainMat34, x: &[Poly; 4]) -> ChainCom3 {
     out
 }
 
+/// Twisted-NTT form of a 3×4 chain matrix (public data; prepared
+/// contexts cache it).
+pub(crate) type ChainMat34Ntt = [[[u32; NCOEFFS]; 4]; 3];
+
+/// Precompute the twisted-NTT image of a 3×4 matrix (12 transforms).
+#[must_use]
+pub(crate) fn twist34(a: &ChainMat34) -> ChainMat34Ntt {
+    let mut out: ChainMat34Ntt = [[[0; NCOEFFS]; 4]; 3];
+    for (r, row) in a.iter().enumerate() {
+        for (c, poly) in row.iter().enumerate() {
+            out[r][c] = twist_ntt(poly);
+        }
+    }
+    out
+}
+
+/// `A·x`: precomputed transform when available, schoolbook otherwise.
+#[must_use]
+pub(crate) fn matvec_any(antt: Option<&ChainMat34Ntt>, a: &ChainMat34, x: &[Poly; 4]) -> ChainCom3 {
+    antt.map_or_else(|| matvec_small(a, x), |t| matvec_pre(t, x))
+}
+
+/// `A·x` with the matrix's transform precomputed (7 NTTs per call vs
+/// 12 schoolbook `O(D²)` products — measured ~6× faster).
+#[must_use]
+#[allow(clippy::large_stack_arrays)]
+pub(crate) fn matvec_pre(antt: &ChainMat34Ntt, x: &[Poly; 4]) -> ChainCom3 {
+    use crate::ring::{mul_mod_u32, ntt_inverse, PSI_INV_POW};
+    let mut xt: [Poly; 4] = [[0; NCOEFFS]; 4];
+    for (dst, poly) in xt.iter_mut().zip(x.iter()) {
+        *dst = twist_ntt(poly);
+    }
+    let mut out: ChainCom3 = [[0; NCOEFFS]; 3];
+    for r in 0..3 {
+        let mut acc: [u64; NCOEFFS] = [0; NCOEFFS];
+        for c in 0..4 {
+            for j in 0..NCOEFFS {
+                acc[j] += u64::from(antt[r][c][j]) * u64::from(xt[c][j]);
+            }
+        }
+        let mut cw: Poly = [0; NCOEFFS];
+        for (j, v) in acc.iter().enumerate() {
+            cw[j] = (*v % u64::from(Q)) as u32;
+        }
+        let mut row: Poly = ntt_inverse(&cw);
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = mul_mod_u32(*v, PSI_INV_POW[j]);
+        }
+        out[r] = row;
+    }
+    out
+}
+
 /// Add scalar `a` to every constant term (`a·1`).
 #[must_use]
 pub fn add_scalar(c: &Commitment, a: u32) -> Commitment {
@@ -427,6 +498,113 @@ pub fn inner_block(a: &[Poly], b: &[Poly]) -> u32 {
         r += q;
     }
     r as u32
+}
+
+/// [`check_relation_mixed_in`] against prepared matrices (same claim).
+#[must_use]
+pub fn check_relation_mixed_in_prepared(
+    prep: &PreparedMixedIn,
+    w: &MixedWitnessIn,
+    stmt: &MixedStmtIn,
+) -> bool {
+    if !check_bits(&w.b)
+        || !check_amount_block(&w.a)
+        || !check_ternary(&w.sk)
+        || !check_ternary(&w.rv)
+        || !check_ternary(&w.rm)
+    {
+        return false;
+    }
+    if amount_scalar(&w.b) != w.a[0] {
+        return false;
+    }
+    let mut cv_got: Commitment = crate::commit::commit_precomputed(&prep.antt_v, &w.rv);
+    for poly in &mut cv_got {
+        *poly = poly_add(poly, &w.a);
+    }
+    if cv_got != stmt.cv {
+        return false;
+    }
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.pk.iter()) {
+        *dst = *src;
+    }
+    let mut cm_got: Commitment = crate::commit::commit_precomputed(&prep.antt_m, &w.rm);
+    for poly in &mut cm_got {
+        *poly = poly_add(poly, &w.a);
+    }
+    let link: Commitment = crate::commit::commit_precomputed(&prep.antt_pk, &pkpad);
+    for r in 0..crate::params::N_ROWS {
+        if poly_add(&cm_got[r], &link[r]) != stmt.cm[r] {
+            return false;
+        }
+    }
+    if matvec_pre(&prep.antt_p, &w.sk) != stmt.pk {
+        return false;
+    }
+    if matvec_pre(&prep.antt_n, &w.sk) != stmt.n {
+        return false;
+    }
+    let mut sum_sq: u64 = 0;
+    for blk in [&[w.b][..], &[w.a][..], &w.sk[..], &w.rv[..], &w.rm[..]] {
+        for poly in blk {
+            for c in *poly {
+                let v: i64 = crate::prover::centered(c);
+                sum_sq += (v * v) as u64;
+            }
+        }
+    }
+    sum_sq <= M_NORM_SQ
+}
+
+/// [`check_relation_mixed_out`] against prepared matrices.
+#[must_use]
+pub fn check_relation_mixed_out_prepared(
+    prep: &PreparedMixedOut,
+    w: &MixedWitnessOut,
+    stmt: &MixedStmtOut,
+) -> bool {
+    if !check_bits(&w.b)
+        || !check_amount_block(&w.a)
+        || !check_ternary(&w.rv)
+        || !check_ternary(&w.rm)
+    {
+        return false;
+    }
+    if amount_scalar(&w.b) != w.a[0] {
+        return false;
+    }
+    let mut cv_got: Commitment = crate::commit::commit_precomputed(&prep.antt_v, &w.rv);
+    for poly in &mut cv_got {
+        *poly = poly_add(poly, &w.a);
+    }
+    if cv_got != stmt.cv {
+        return false;
+    }
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.recipient.iter()) {
+        *dst = *src;
+    }
+    let mut cm_got: Commitment = crate::commit::commit_precomputed(&prep.antt_m, &w.rm);
+    for poly in &mut cm_got {
+        *poly = poly_add(poly, &w.a);
+    }
+    let link: Commitment = crate::commit::commit_precomputed(&prep.antt_pk, &pkpad);
+    for r in 0..crate::params::N_ROWS {
+        if poly_add(&cm_got[r], &link[r]) != stmt.cm[r] {
+            return false;
+        }
+    }
+    let mut sum_sq: u64 = 0;
+    for blk in [&[w.b][..], &[w.a][..], &w.rv[..], &w.rm[..]] {
+        for poly in blk {
+            for c in *poly {
+                let v: i64 = crate::prover::centered(c);
+                sum_sq += (v * v) as u64;
+            }
+        }
+    }
+    sum_sq <= M_NORM_SQ
 }
 
 // ---------------------------------------------------------------------------
@@ -1218,14 +1396,19 @@ fn mixed_hedge_out(
 // 19 KB proof body frame: same `no_std` rationale as the container allows.
 #[allow(clippy::large_stack_arrays)]
 fn prove_mixed_in_path(
-    a: &MixedMatsIn,
+    a: Option<&MixedMatsIn>,
+    prep: Option<&PreparedMixedIn>,
     w: &MixedWitnessIn,
     stmt: &MixedStmtIn,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
     entropy: Option<&[u8; 32]>,
 ) -> Result<MixedProofIn> {
-    if !check_relation_mixed_in(a, w, stmt) {
+    let related: bool = prep.map_or_else(
+        || check_relation_mixed_in(a.expect("mats or prepared"), w, stmt),
+        |p| check_relation_mixed_in_prepared(p, w, stmt),
+    );
+    if !related {
         return Err(Error::UnsatisfiedRelation);
     }
     if let Some(c) = ctx {
@@ -1233,7 +1416,22 @@ fn prove_mixed_in_path(
             return Err(Error::TranscriptError);
         }
     }
-    let pubs: MixedPubsIn = digest_mixed_in(a, stmt);
+    let pubs: MixedPubsIn = prep.map_or_else(
+        || digest_mixed_in(a.expect("mats or prepared"), stmt),
+        |p| pubs_in_prepared(p, stmt),
+    );
+    let (a_p, a_n, antt_p, antt_n): (
+        &ChainMat34,
+        &ChainMat34,
+        Option<&ChainMat34Ntt>,
+        Option<&ChainMat34Ntt>,
+    ) = prep.map_or_else(
+        || {
+            let m: &MixedMatsIn = a.expect("mats or prepared");
+            (&m.a_p, &m.a_n, None, None)
+        },
+        |p| (&p.a_p, &p.a_n, Some(&p.antt_p), Some(&p.antt_n)),
+    );
     let mask_base: [u8; 32] = match entropy {
         Some(e) => mixed_hedge_in(w, &pubs, ctx.unwrap_or(&[]), salt, e)?,
         None => *salt,
@@ -1254,8 +1452,8 @@ fn prove_mixed_in_path(
             for poly in t1cv.iter_mut().chain(t1cm.iter_mut()) {
                 *poly = poly_add(poly, &m.ra[0]);
             }
-            let t1pk: ChainCom3 = matvec_small(&a.a_p, &m.rsk);
-            let t1n: ChainCom3 = matvec_small(&a.a_n, &m.rsk);
+            let t1pk: ChainCom3 = matvec_any(antt_p, a_p, &m.rsk);
+            let t1n: ChainCom3 = matvec_any(antt_n, a_n, &m.rsk);
             let u: u32 = packing_u_in(&m);
             let t1d: T1DigestsIn = T1DigestsIn {
                 cv: digest9(&t1cv),
@@ -1306,7 +1504,23 @@ pub fn prove_mixed_in_hedged(
     ctx: &[u8],
     entropy: &[u8; 32],
 ) -> Result<MixedProofIn> {
-    prove_mixed_in_path(a, w, stmt, salt, Some(ctx), Some(entropy))
+    prove_mixed_in_path(Some(a), None, w, stmt, salt, Some(ctx), Some(entropy))
+}
+
+/// [`prove_mixed_in_hedged`] with a precomputed [`PreparedMixedIn`]
+/// (same proofs; removes per-call matrix hashing/transforms).
+///
+/// # Errors
+/// Same contract as [`prove_mixed_in_hedged`].
+pub fn prove_mixed_in_hedged_prepared(
+    prep: &PreparedMixedIn,
+    w: &MixedWitnessIn,
+    stmt: &MixedStmtIn,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<MixedProofIn> {
+    prove_mixed_in_path(None, Some(prep), w, stmt, salt, Some(ctx), Some(entropy))
 }
 
 /// Prove an input note with public-salt masks (SR-1).
@@ -1328,7 +1542,7 @@ pub fn prove_mixed_in(
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
 ) -> Result<MixedProofIn> {
-    prove_mixed_in_path(a, w, stmt, salt, ctx, None)
+    prove_mixed_in_path(Some(a), None, w, stmt, salt, ctx, None)
 }
 
 /// Prove an output note: knowledge of `(b, rv, rm)` for `(cv, cm)` under
@@ -1344,14 +1558,19 @@ pub fn prove_mixed_in(
 /// * [`Error::SamplingExhausted`] if rejection sampling fails.
 /// * [`Error::TranscriptError`] if `ctx` exceeds 2048 B.
 fn prove_mixed_out_path(
-    a: &MixedMatsOut,
+    a: Option<&MixedMatsOut>,
+    prep: Option<&PreparedMixedOut>,
     w: &MixedWitnessOut,
     stmt: &MixedStmtOut,
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
     entropy: Option<&[u8; 32]>,
 ) -> Result<MixedProofOut> {
-    if !check_relation_mixed_out(a, w, stmt) {
+    let related: bool = prep.map_or_else(
+        || check_relation_mixed_out(a.expect("mats or prepared"), w, stmt),
+        |p| check_relation_mixed_out_prepared(p, w, stmt),
+    );
+    if !related {
         return Err(Error::UnsatisfiedRelation);
     }
     if let Some(c) = ctx {
@@ -1359,7 +1578,10 @@ fn prove_mixed_out_path(
             return Err(Error::TranscriptError);
         }
     }
-    let pubs: MixedPubsOut = digest_mixed_out(a, stmt);
+    let pubs: MixedPubsOut = prep.map_or_else(
+        || digest_mixed_out(a.expect("mats or prepared"), stmt),
+        |p| pubs_out_prepared(p, stmt),
+    );
     let mask_base: [u8; 32] = match entropy {
         Some(e) => mixed_hedge_out(w, &pubs, ctx.unwrap_or(&[]), salt, e)?,
         None => *salt,
@@ -1425,7 +1647,22 @@ pub fn prove_mixed_out_hedged(
     ctx: &[u8],
     entropy: &[u8; 32],
 ) -> Result<MixedProofOut> {
-    prove_mixed_out_path(a, w, stmt, salt, Some(ctx), Some(entropy))
+    prove_mixed_out_path(Some(a), None, w, stmt, salt, Some(ctx), Some(entropy))
+}
+
+/// [`prove_mixed_out_hedged`] with a precomputed [`PreparedMixedOut`].
+///
+/// # Errors
+/// Same contract as [`prove_mixed_out_hedged`].
+pub fn prove_mixed_out_hedged_prepared(
+    prep: &PreparedMixedOut,
+    w: &MixedWitnessOut,
+    stmt: &MixedStmtOut,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<MixedProofOut> {
+    prove_mixed_out_path(None, Some(prep), w, stmt, salt, Some(ctx), Some(entropy))
 }
 
 /// Prove an output note with public-salt masks (SR-1).
@@ -1446,7 +1683,123 @@ pub fn prove_mixed_out(
     salt: &[u8; 32],
     ctx: Option<&[u8]>,
 ) -> Result<MixedProofOut> {
-    prove_mixed_out_path(a, w, stmt, salt, ctx, None)
+    prove_mixed_out_path(Some(a), None, w, stmt, salt, ctx, None)
+}
+
+// ---------------------------------------------------------------------------
+// Prepared mixed contexts (per-chain matrix preprocessing).
+//
+// The chain matrices are public NUMS/chain-bound derivations; verifying
+// (or proving) many notes under one chain re-hashes ~89 KB of matrix
+// material and re-transforms A_v/A_m/A_pk on every call. The prepared
+// form caches all of it. Public data only — safe to cache.
+
+/// Preprocessed input-note matrices (`a_v`, `a_m`, `a_pk` transforms +
+/// digests, plus the small `a_p`/`a_n` copies used by the verifier).
+#[derive(Clone)]
+pub struct PreparedMixedIn {
+    dv: [u8; 32],
+    dm: [u8; 32],
+    dpk: [u8; 32],
+    dp: [u8; 32],
+    dn: [u8; 32],
+    antt_v: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+    antt_m: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+    antt_pk: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+    a_p: ChainMat34,
+    a_n: ChainMat34,
+    antt_p: ChainMat34Ntt,
+    antt_n: ChainMat34Ntt,
+}
+
+impl core::fmt::Debug for PreparedMixedIn {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PreparedMixedIn(<public matrices>)")
+    }
+}
+
+/// Preprocessed output-note matrices.
+#[derive(Clone)]
+pub struct PreparedMixedOut {
+    dv: [u8; 32],
+    dm: [u8; 32],
+    dpk: [u8; 32],
+    antt_v: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+    antt_m: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+    antt_pk: [[[u32; NCOEFFS]; M_COLS]; crate::params::N_ROWS],
+}
+
+impl core::fmt::Debug for PreparedMixedOut {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("PreparedMixedOut(<public matrices>)")
+    }
+}
+
+/// Precompute [`PreparedMixedIn`] (one-time ~270 µs release).
+// 70 KB transient frames: same `no_std` rationale as `derive_matrix`.
+#[allow(clippy::large_stack_arrays)]
+#[must_use]
+pub fn prepare_mixed_in(a: &MixedMatsIn) -> PreparedMixedIn {
+    PreparedMixedIn {
+        dv: hash(&flat_mat9(&a.a_v)),
+        dm: hash(&flat_mat9(&a.a_m)),
+        dpk: hash(&flat_mat9(&a.a_pk)),
+        dp: hash(&flat_mat34(&a.a_p)),
+        dn: hash(&flat_mat34(&a.a_n)),
+        antt_v: crate::commit::twisted_ntt_matrix(&a.a_v),
+        antt_m: crate::commit::twisted_ntt_matrix(&a.a_m),
+        antt_pk: crate::commit::twisted_ntt_matrix(&a.a_pk),
+        a_p: a.a_p,
+        a_n: a.a_n,
+        antt_p: twist34(&a.a_p),
+        antt_n: twist34(&a.a_n),
+    }
+}
+
+/// Precompute [`PreparedMixedOut`] (one-time ~170 µs release).
+#[allow(clippy::large_stack_arrays)]
+#[must_use]
+pub fn prepare_mixed_out(a: &MixedMatsOut) -> PreparedMixedOut {
+    PreparedMixedOut {
+        dv: hash(&flat_mat9(&a.a_v)),
+        dm: hash(&flat_mat9(&a.a_m)),
+        dpk: hash(&flat_mat9(&a.a_pk)),
+        antt_v: crate::commit::twisted_ntt_matrix(&a.a_v),
+        antt_m: crate::commit::twisted_ntt_matrix(&a.a_m),
+        antt_pk: crate::commit::twisted_ntt_matrix(&a.a_pk),
+    }
+}
+
+/// Statement-dependent transcript material from a prepared input context
+/// (only the small statement flats are hashed per call).
+#[allow(clippy::large_stack_arrays)]
+fn pubs_in_prepared(prep: &PreparedMixedIn, stmt: &MixedStmtIn) -> MixedPubsIn {
+    MixedPubsIn {
+        dv: prep.dv,
+        dm: prep.dm,
+        dpk: prep.dpk,
+        dp: prep.dp,
+        dn: prep.dn,
+        ycv: flat9(&stmt.cv),
+        ycm: flat9(&stmt.cm),
+        ypk: flat3(&stmt.pk),
+        yn: flat3(&stmt.n),
+        antt_v: prep.antt_v,
+        antt_m: prep.antt_m,
+    }
+}
+
+fn pubs_out_prepared(prep: &PreparedMixedOut, stmt: &MixedStmtOut) -> MixedPubsOut {
+    MixedPubsOut {
+        dv: prep.dv,
+        dm: prep.dm,
+        dpk: prep.dpk,
+        ycv: flat9(&stmt.cv),
+        ycm: flat9(&stmt.cm),
+        yrc: flat3(&stmt.recipient),
+        antt_v: prep.antt_v,
+        antt_m: prep.antt_m,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1591,6 +1944,63 @@ pub fn verify_mixed_in(
     proof: &MixedProofIn,
     ctx: Option<&[u8]>,
 ) -> Result<()> {
+    let pubs: MixedPubsIn = digest_mixed_in(a, stmt);
+    // Public link term (recipient side is public — no mask involved).
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.pk.iter()) {
+        *dst = *src;
+    }
+    let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
+    verify_mixed_in_inner(
+        &a.a_p, &a.a_n, None, None, &pubs, &link_pub, stmt, proof, ctx,
+    )
+}
+
+/// [`verify_mixed_in`] with a precomputed [`PreparedMixedIn`].
+///
+/// Accepts exactly the same proofs; removes the per-call matrix hashing
+/// and `A_v`/`A_m`/`A_pk` transforms (~265 µs release, measured).
+///
+/// # Errors
+/// Same contract as [`verify_mixed_in`].
+pub fn verify_mixed_in_prepared(
+    prep: &PreparedMixedIn,
+    stmt: &MixedStmtIn,
+    proof: &MixedProofIn,
+    ctx: Option<&[u8]>,
+) -> Result<()> {
+    let pubs: MixedPubsIn = pubs_in_prepared(prep, stmt);
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.pk.iter()) {
+        *dst = *src;
+    }
+    let link_pub: Commitment = crate::commit::commit_precomputed(&prep.antt_pk, &pkpad);
+    verify_mixed_in_inner(
+        &prep.a_p,
+        &prep.a_n,
+        Some(&prep.antt_p),
+        Some(&prep.antt_n),
+        &pubs,
+        &link_pub,
+        stmt,
+        proof,
+        ctx,
+    )
+}
+
+#[allow(clippy::large_stack_arrays)]
+#[allow(clippy::too_many_arguments)]
+fn verify_mixed_in_inner(
+    a_p: &ChainMat34,
+    a_n: &ChainMat34,
+    antt_p: Option<&ChainMat34Ntt>,
+    antt_n: Option<&ChainMat34Ntt>,
+    pubs: &MixedPubsIn,
+    link_pub: &Commitment,
+    stmt: &MixedStmtIn,
+    proof: &MixedProofIn,
+    ctx: Option<&[u8]>,
+) -> Result<()> {
     if proof.version != MIXED_VERSION {
         return Err(Error::MalformedEncoding);
     }
@@ -1600,29 +2010,24 @@ pub fn verify_mixed_in(
         }
     }
     let salt: [u8; 32] = check_mixed_framing(&proof.body, M_PACK_IN, M_CHAL_IN)?;
-    let pubs: MixedPubsIn = digest_mixed_in(a, stmt);
-    // Public link term (recipient side is public — no mask involved).
-    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
-    for (dst, src) in pkpad.iter_mut().zip(stmt.pk.iter()) {
-        *dst = *src;
-    }
-    let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
     for j in 0..TAU {
         let base: usize = j * M_ROUND_IN;
         let (t1d, z): (T1DigestsIn, MixedWitnessIn) = decode_mixed_in_round(&proof.body, base)?;
         let u: u32 = crate::proof::decode_u32(
             &proof.body[M_PACK_IN + (2 * j) * 4..M_PACK_IN + (2 * j + 1) * 4],
         )?;
-        let c_seed: [u8; 32] = round_challenge_mixed_in(&pubs, &salt, j, &t1d, u, ctx)
+        let c_seed: [u8; 32] = round_challenge_mixed_in(pubs, &salt, j, &t1d, u, ctx)
             .map_err(|_| Error::VerificationFailed)?;
         let c: Poly = crate::prover::expand_challenge(&c_seed);
+        // `c` is sparse ternary: products are signed rotation sums
+        // (no NTT; measured faster than transform hoisting).
         // Recompute each `t1'` and check its digest (v7: replaces the
         // v6 equation checks, tautological under recompute).
         // cv: A_v·z_rv + z_a = t1cv + c⋆cv.
         let az_cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &z.rv);
         let mut t1cvp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cv[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.cv[r]);
             for k in 0..NCOEFFS {
                 let lhs: u32 = crate::ring::add_mod(az_cv[r][k], z.a[k]);
                 t1cvp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
@@ -1635,8 +2040,8 @@ pub fn verify_mixed_in(
         let az_cm: Commitment = crate::commit::commit_precomputed(&pubs.antt_m, &z.rm);
         let mut t1cmp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cm[r]);
-            let cyl: Poly = crate::ring::poly_mul_nwc(&c, &link_pub[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.cm[r]);
+            let cyl: Poly = crate::ring::poly_mul_nwc_sparse(&c, &link_pub[r]);
             for k in 0..NCOEFFS {
                 let mut lhs: u32 = crate::ring::add_mod(az_cm[r][k], z.a[k]);
                 lhs = crate::ring::add_mod(lhs, cyl[k]);
@@ -1647,10 +2052,10 @@ pub fn verify_mixed_in(
             return Err(Error::VerificationFailed);
         }
         // Small equations via schoolbook products (3×4 — tiny either way).
-        let pk_left: ChainCom3 = matvec_small(&a.a_p, &z.sk);
+        let pk_left: ChainCom3 = matvec_any(antt_p, a_p, &z.sk);
         let mut t1pkp: ChainCom3 = [[0; NCOEFFS]; 3];
         for r in 0..3 {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.pk[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.pk[r]);
             for k in 0..NCOEFFS {
                 t1pkp[r][k] = crate::ring::sub_mod(pk_left[r][k], cy[k]);
             }
@@ -1658,10 +2063,10 @@ pub fn verify_mixed_in(
         if digest3(&t1pkp) != t1d.pk {
             return Err(Error::VerificationFailed);
         }
-        let n_left: ChainCom3 = matvec_small(&a.a_n, &z.sk);
+        let n_left: ChainCom3 = matvec_any(antt_n, a_n, &z.sk);
         let mut t1np: ChainCom3 = [[0; NCOEFFS]; 3];
         for r in 0..3 {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.n[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.n[r]);
             for k in 0..NCOEFFS {
                 t1np[r][k] = crate::ring::sub_mod(n_left[r][k], cy[k]);
             }
@@ -1689,6 +2094,44 @@ pub fn verify_mixed_out(
     proof: &MixedProofOut,
     ctx: Option<&[u8]>,
 ) -> Result<()> {
+    let pubs: MixedPubsOut = digest_mixed_out(a, stmt);
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.recipient.iter()) {
+        *dst = *src;
+    }
+    let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
+    verify_mixed_out_inner(&pubs, &link_pub, stmt, proof, ctx)
+}
+
+/// [`verify_mixed_out`] with a precomputed [`PreparedMixedOut`].
+///
+/// Same contract; removes the per-call matrix hashing/transforms.
+///
+/// # Errors
+/// Same contract as [`verify_mixed_out`].
+pub fn verify_mixed_out_prepared(
+    prep: &PreparedMixedOut,
+    stmt: &MixedStmtOut,
+    proof: &MixedProofOut,
+    ctx: Option<&[u8]>,
+) -> Result<()> {
+    let pubs: MixedPubsOut = pubs_out_prepared(prep, stmt);
+    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
+    for (dst, src) in pkpad.iter_mut().zip(stmt.recipient.iter()) {
+        *dst = *src;
+    }
+    let link_pub: Commitment = crate::commit::commit_precomputed(&prep.antt_pk, &pkpad);
+    verify_mixed_out_inner(&pubs, &link_pub, stmt, proof, ctx)
+}
+
+#[allow(clippy::large_stack_arrays)]
+fn verify_mixed_out_inner(
+    pubs: &MixedPubsOut,
+    link_pub: &Commitment,
+    stmt: &MixedStmtOut,
+    proof: &MixedProofOut,
+    ctx: Option<&[u8]>,
+) -> Result<()> {
     if proof.version != MIXED_VERSION {
         return Err(Error::MalformedEncoding);
     }
@@ -1698,26 +2141,21 @@ pub fn verify_mixed_out(
         }
     }
     let salt: [u8; 32] = check_mixed_framing(&proof.body, M_PACK_OUT, M_CHAL_OUT)?;
-    let pubs: MixedPubsOut = digest_mixed_out(a, stmt);
-    let mut pkpad: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
-    for (dst, src) in pkpad.iter_mut().zip(stmt.recipient.iter()) {
-        *dst = *src;
-    }
-    let link_pub: Commitment = crate::commit::commit(&a.a_pk, &pkpad);
     for j in 0..TAU {
         let base: usize = j * M_ROUND_OUT;
         let (t1d, z): (T1DigestsOut, MixedWitnessOut) = decode_mixed_out_round(&proof.body, base)?;
         let u: u32 = crate::proof::decode_u32(
             &proof.body[M_PACK_OUT + (2 * j) * 4..M_PACK_OUT + (2 * j + 1) * 4],
         )?;
-        let c_seed: [u8; 32] = round_challenge_mixed_out(&pubs, &salt, j, &t1d, u, ctx)
+        let c_seed: [u8; 32] = round_challenge_mixed_out(pubs, &salt, j, &t1d, u, ctx)
             .map_err(|_| Error::VerificationFailed)?;
         let c: Poly = crate::prover::expand_challenge(&c_seed);
+        // Sparse products (same rationale as the input leg).
         // Recompute + digest-check per equation (v7, as in `verify_mixed_in`).
         let az_cv: Commitment = crate::commit::commit_precomputed(&pubs.antt_v, &z.rv);
         let mut t1cvp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cv[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.cv[r]);
             for k in 0..NCOEFFS {
                 let lhs: u32 = crate::ring::add_mod(az_cv[r][k], z.a[k]);
                 t1cvp[r][k] = crate::ring::sub_mod(lhs, cy[k]);
@@ -1729,8 +2167,8 @@ pub fn verify_mixed_out(
         let az_cm: Commitment = crate::commit::commit_precomputed(&pubs.antt_m, &z.rm);
         let mut t1cmp: Commitment = [[0; NCOEFFS]; crate::params::N_ROWS];
         for r in 0..crate::params::N_ROWS {
-            let cy: Poly = crate::ring::poly_mul_nwc(&c, &stmt.cm[r]);
-            let cyl: Poly = crate::ring::poly_mul_nwc(&c, &link_pub[r]);
+            let cy: Poly = crate::ring::poly_mul_nwc_sparse(&c, &stmt.cm[r]);
+            let cyl: Poly = crate::ring::poly_mul_nwc_sparse(&c, &link_pub[r]);
             for k in 0..NCOEFFS {
                 let mut lhs: u32 = crate::ring::add_mod(az_cm[r][k], z.a[k]);
                 lhs = crate::ring::add_mod(lhs, cyl[k]);
@@ -1902,7 +2340,7 @@ mod tests {
     use super::{
         amount_scalar, check_bits, check_relation_mixed_in, check_relation_mixed_out, matvec_small,
         sample_mixed_in_for, sample_mixed_out_for, ChainCom3, MixedMatsIn, MixedMatsOut,
-        MixedStmtIn, MixedStmtOut, MixedWitnessIn,
+        MixedStmtIn, MixedStmtOut, MixedWitnessIn, MixedWitnessOut,
     };
     use crate::params::Q;
     use crate::ring::{Poly, NCOEFFS};
@@ -1960,6 +2398,23 @@ mod tests {
         b[19] = 1;
         assert_eq!(amount_scalar(&b), 1 + 8 + (1 << 19));
         assert_eq!(amount_scalar(&[0; NCOEFFS]), 0);
+    }
+
+    /// WS3.6: witness `Debug` impls redact (a derived dump would leak
+    /// secrets into logs; the crate lint forces an impl, so it must be
+    /// this one — pinned here, gated by `tools/api_gate.py`).
+    #[test]
+    fn witness_debug_redacts() {
+        let a: MixedMatsIn = test_mats_in();
+        let (w, s): (MixedWitnessIn, MixedStmtIn) = sample_mixed_in_for(&a, &[1; 32]);
+        assert_eq!(std::format!("{w:?}"), "MixedWitnessIn(<redacted>)");
+        let ao: MixedMatsOut = MixedMatsOut {
+            a_v: a.a_v,
+            a_m: a.a_m,
+            a_pk: a.a_pk,
+        };
+        let (wo, _): (MixedWitnessOut, MixedStmtOut) = sample_mixed_out_for(&ao, &s.pk, &[3; 32]);
+        assert_eq!(std::format!("{wo:?}"), "MixedWitnessOut(<redacted>)");
     }
 
     #[test]

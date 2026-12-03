@@ -9,7 +9,7 @@ FIXED (changed in this push with test), ACCEPTED (residual, quantified).
 
 | # | Site | Verdict | Reason |
 |---|---|---|---|
-| 1 | `field`-style `Z_q` add/mul (`ring::add_mod/mul_mod_u32`) | SAFE | wrapping arithmetic, no branches |
+| 1 | `field`-style `Z_q` add/mul (`ring::add_mod/mul_mod_u32`) | SAFE | conditional-sub (cmov-class) + constant-division remainder (LLVM strength-reduces `% Q` to multiply-high; manual Barrett measured slower and was rejected) — no secret-dependent branches or memory accesses; empirically silent in situ (nwc zero-vs-max Welch `t < 10`, verify-classes dudect `t < 10`) |
 | 2 | `pow_mod`/`inv_mod` square-and-multiply | SAFE | mask-selected accumulate, fixed 32 steps |
 | 3 | `poly_add/mul_naive/mul_nwc`, NTT butterflies | SAFE | fixed bounds; measured Welch `t = 0.64` (null) |
 | 4 | `centered()` | FIXED | was `if c <= half` branch → now wrapping-sub mask arithmetic, `const fn`; behavior identical (full test suite green) |
@@ -18,8 +18,10 @@ FIXED (changed in this push with test), ACCEPTED (residual, quantified).
 | 7 | `prove_round` attempt loop (≤8) | ACCEPTED | attempt count depends on secret-derived `z`; v3 spread is wider (acceptance 0.25 vs 0.61 — see bench p99/p50 ≈ 1.9× release). Fixed-iteration (always 8) would 8× prover cost — deferred with these numbers. Salt rotation keeps trials independent. |
 | 8 | `sample_mask` rejection `continue` | SAFE | over public XOF stream; acceptance independent of secrets |
 | 9 | `expand_challenge` duplicate-skip | SAFE | over public XOF stream |
-| 10 | `inner_prod` accumulation | SAFE | straight-line, `i128` exact |
-| 11 | Transcript/hash absorbs of `t1`/`u` (mask-derived) | SAFE | fixed lengths ⇒ data-independent timing |
+| 10 | `inner_prod` accumulation + reduction | SAFE | straight-line, `i128` exact; reduction is branchless Barrett within `±2^40` (20k-case differential pinned), `%` fallback only out-of-bound (no production secrets reach it) |
+| 11 | Transcript/hash absorbs of `t1` (mask-derived) | SAFE | fixed lengths ⇒ data-independent timing (v8: no `u` absorbed anywhere) |
+| 12 | Variable-time remainder latency (`mul_mod` multiplicative inverse uses `pow_mod`; `poly_mul_naive` i128 `%` on the key path) | ACCEPTED | latency can vary with operand magnitude on secret-adjacent data (spend keys in `keys::matvec`); no secret-dependent branches or memory accesses; dudect-silent in situ; bandwidth negligible local-only. A manual Barrett pass was benchmarked and REJECTED (slower than LLVM's constant-division strength reduction on this target). |
+| 13 | Sparse challenge product (`ring::poly_mul_nwc_sparse`) | SAFE | branches only on the challenge `c` (public transcript output); response work is additive and value-independent |
 
 ## Verifier side
 

@@ -17,7 +17,10 @@
 //! (`docs/extraction.md`). Hiding: conditional-uniform responses + marginal
 //! computational leg (`docs/lattice-margin.md`).
 
-use crate::commit::{commit, commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA};
+use crate::commit::{
+    commit, commit_precomputed, prepare_matrix, twisted_ntt_matrix, Commitment, MatrixA,
+    PreparedMatrix,
+};
 use crate::error::{Error, Result};
 use crate::hash::{hash, xof_into};
 use crate::params::{
@@ -25,7 +28,7 @@ use crate::params::{
     SAMPLING_RETRIES, TAU,
 };
 use crate::proof::{round_off, Proof, CHAL_OFF};
-use crate::ring::{add_mod, poly_mul_nwc_pre, twist_ntt, Poly, NCOEFFS};
+use crate::ring::{add_mod, poly_mul_nwc_sparse, Poly, NCOEFFS};
 use crate::transcript::{Transcript, TAG_PROJ};
 
 /// XOF domain for the deterministic test/bench witness sampler.
@@ -58,8 +61,18 @@ pub const fn centered(c: u32) -> i64 {
 /// `docs/extraction.md` §7, NOT a verifier equation).
 #[must_use]
 pub fn check_relation_bin(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment) -> bool {
+    check_relation_bin_antt(&twisted_ntt_matrix(a), b, y)
+}
+
+/// [`check_relation_bin`] against a precomputed twisted-NTT matrix
+/// (same dedup as [`check_relation_antt`]).
+fn check_relation_bin_antt(
+    antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
+    b: &[Poly; M_COLS],
+    y: &Commitment,
+) -> bool {
     // Linear part (fast path).
-    let got: Commitment = commit(a, b);
+    let got: Commitment = commit_precomputed(antt, b);
     if got != *y {
         return false;
     }
@@ -98,8 +111,20 @@ pub fn check_relation_bin(a: &MatrixA, b: &[Poly; M_COLS], y: &Commitment) -> bo
 /// differential test (all profiles).
 #[must_use]
 pub fn check_relation(a: &MatrixA, w: &[Poly; M_COLS], y: &Commitment, t: u32) -> bool {
+    check_relation_antt(&twisted_ntt_matrix(a), w, y, t)
+}
+
+/// [`check_relation`] against a precomputed twisted-NTT matrix (the
+/// prover builds `A`'s transform once for both the relation gate and the
+/// proof itself — this removes the duplicate 90-NTT expansion).
+fn check_relation_antt(
+    antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+) -> bool {
     // Linear part (fast path).
-    let got: Commitment = commit(a, w);
+    let got: Commitment = commit_precomputed(antt, w);
     if got != *y {
         return false;
     }
@@ -158,11 +183,11 @@ pub fn prove(
     t: u32,
     salt: &[u8; 32],
 ) -> Result<Proof> {
-    if !check_relation(a, w, y, t) {
+    let prep: PreparedMatrix = prepare_matrix(a);
+    if !check_relation_antt(&prep.antt, w, y, t) {
         return Err(Error::UnsatisfiedRelation);
     }
-    let pubs: Publics = digest_publics(a, y);
-    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let pubs: Publics = publics_from_a_digest(&prep.a_digest, y);
     let mut body: [u8; crate::params::PROOF_BYTES - 1] = [0; crate::params::PROOF_BYTES - 1];
     for j in 0..TAU {
         let inp: RoundInputs<'_> = RoundInputs {
@@ -175,8 +200,8 @@ pub fn prove(
             ctx: None,
             bin: false,
         };
-        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1_digest(&t1), &z)?;
+        let (t1d, z): ([u8; 32], [Poly; M_COLS]) = prove_round(&prep.antt, &inp)?;
+        store_round(&mut body, j, &t1d, &z)?;
     }
     finish_proof(&mut body, salt);
     Ok(Proof {
@@ -254,11 +279,14 @@ struct RoundInputs<'a> {
 /// is always stored in the body and absorbed into the challenge (the
 /// verifier recomputes challenges from it). `ctx` selects the challenge
 /// domain: `None` = legacy `R*` domain, `Some` = `R*-ctx` domain with
-/// `ctx` absorbed (Phase 1.7).
+/// resolved challenge domain with `ctx` absorbed (Phase 1.7).
+///
+/// Returns the mask-commitment digest and the response (the full `t1` is
+/// never needed downstream — the digest IS the wire binding).
 fn prove_round(
     antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS],
     inp: &RoundInputs<'_>,
-) -> Result<(Commitment, [Poly; M_COLS])> {
+) -> Result<([u8; 32], [Poly; M_COLS])> {
     let mut attempt: u8 = 0;
     while attempt < SAMPLING_RETRIES {
         let mut seed_in: [u8; 34] = [0; 34];
@@ -279,10 +307,9 @@ fn prove_round(
         };
         let c: Poly = expand_challenge(&c_seed);
         // `cw = c⋆w`, `z = r + cw`.
-        let cntt: Poly = twist_ntt(&c);
         let mut cw: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
         for (dst, src) in cw.iter_mut().zip(inp.w.iter()) {
-            *dst = poly_mul_nwc_pre(&cntt, src);
+            *dst = poly_mul_nwc_sparse(&c, src);
         }
         let mut z: [Poly; M_COLS] = [[0; NCOEFFS]; M_COLS];
         for (dst, (rp, cp)) in z.iter_mut().zip(r.iter().zip(cw.iter())) {
@@ -297,7 +324,7 @@ fn prove_round(
         // Aggregation follow-ups must use blinded packing scalars with
         // fresh analysis.
         if response_ok(&z) {
-            return Ok((t1, z));
+            return Ok((t1d, z));
         }
         attempt += 1;
     }
@@ -503,20 +530,9 @@ pub(crate) struct Publics {
     pub ybytes: [u8; N_ROWS * NCOEFFS * 4],
 }
 
-/// Precompute per-call public transcript material from `(a, y)`.
-// 23 KB `abytes` frame: see `commit::derive_matrix` (same rationale).
+/// Publics from a cached matrix digest (prepared path).
 #[must_use]
-#[allow(clippy::large_stack_arrays)]
-pub(crate) fn digest_publics(a: &MatrixA, y: &Commitment) -> Publics {
-    let mut abytes: [u8; N_ROWS * M_COLS * NCOEFFS * 4] = [0; N_ROWS * M_COLS * NCOEFFS * 4];
-    for (r, row) in a.iter().enumerate() {
-        for (c, poly) in row.iter().enumerate() {
-            for (k, coeff) in poly.iter().enumerate() {
-                let o: usize = (r * M_COLS + c) * NCOEFFS * 4 + k * 4;
-                abytes[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
-            }
-        }
-    }
+pub(crate) fn publics_from_a_digest(a_digest: &[u8; 32], y: &Commitment) -> Publics {
     let mut ybytes: [u8; N_ROWS * NCOEFFS * 4] = [0; N_ROWS * NCOEFFS * 4];
     for (r, poly) in y.iter().enumerate() {
         for (k, coeff) in poly.iter().enumerate() {
@@ -525,7 +541,7 @@ pub(crate) fn digest_publics(a: &MatrixA, y: &Commitment) -> Publics {
         }
     }
     Publics {
-        a_digest: hash(&abytes),
+        a_digest: *a_digest,
         ybytes,
     }
 }
@@ -740,7 +756,7 @@ fn hedge_digest_bin(
 /// closed on all-zero entropy); `None` keeps the legacy public-salt masks
 /// (gated behind `legacy` with the callers).
 fn prove_path(
-    a: &MatrixA,
+    prep: &PreparedMatrix,
     w: &[Poly; M_COLS],
     y: &Commitment,
     t: u32,
@@ -748,7 +764,8 @@ fn prove_path(
     ctx: Option<&[u8]>,
     entropy: Option<&[u8; 32]>,
 ) -> Result<Proof> {
-    if !check_relation(a, w, y, t) {
+    let antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS] = &prep.antt;
+    if !check_relation_antt(antt, w, y, t) {
         return Err(Error::UnsatisfiedRelation);
     }
     if let Some(c) = ctx {
@@ -756,8 +773,7 @@ fn prove_path(
             return Err(Error::TranscriptError);
         }
     }
-    let pubs: Publics = digest_publics(a, y);
-    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let pubs: Publics = publics_from_a_digest(&prep.a_digest, y);
     let mask_base: [u8; 32] = match entropy {
         Some(e) => hedge_digest(w, &pubs, t, ctx, salt, e)?,
         None => *salt,
@@ -774,8 +790,8 @@ fn prove_path(
             ctx,
             bin: false,
         };
-        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1_digest(&t1), &z)?;
+        let (t1d, z): ([u8; 32], [Poly; M_COLS]) = prove_round(antt, &inp)?;
+        store_round(&mut body, j, &t1d, &z)?;
     }
     finish_proof(&mut body, salt);
     Ok(Proof {
@@ -806,7 +822,7 @@ pub fn prove_ctx(
     salt: &[u8; 32],
     ctx: &[u8],
 ) -> Result<Proof> {
-    prove_path(a, w, y, t, salt, Some(ctx), None)
+    prove_path(&prepare_matrix(a), w, y, t, salt, Some(ctx), None)
 }
 
 /// Prove with hedged masking randomness (Phase 1.6).
@@ -833,7 +849,7 @@ pub fn prove_hedged(
     salt: &[u8; 32],
     entropy: &[u8; 32],
 ) -> Result<Proof> {
-    prove_path(a, w, y, t, salt, None, Some(entropy))
+    prove_path(&prepare_matrix(a), w, y, t, salt, None, Some(entropy))
 }
 
 /// Prove with both context binding and hedged masks (deployment entry
@@ -857,7 +873,30 @@ pub fn prove_ctx_hedged(
     ctx: &[u8],
     entropy: &[u8; 32],
 ) -> Result<Proof> {
-    prove_path(a, w, y, t, salt, Some(ctx), Some(entropy))
+    prove_path(&prepare_matrix(a), w, y, t, salt, Some(ctx), Some(entropy))
+}
+
+/// [`prove_ctx_hedged`] with a precomputed [`PreparedMatrix`].
+///
+/// For callers producing many proofs under one `A`: removes the
+/// per-call matrix transform + digest (~86 µs release, measured).
+/// Byte-identical proofs to the unprepared entry point.
+///
+/// # Errors
+/// * [`Error::UnsatisfiedRelation`] if `!check_relation(a, w, y, t)`.
+/// * [`Error::SamplingExhausted`] if rejection sampling fails.
+/// * [`Error::EntropyRequired`] if `entropy` is all zeros (fail closed).
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn prove_ctx_hedged_prepared(
+    prep: &PreparedMatrix,
+    w: &[Poly; M_COLS],
+    y: &Commitment,
+    t: u32,
+    salt: &[u8; 32],
+    ctx: &[u8],
+    entropy: &[u8; 32],
+) -> Result<Proof> {
+    prove_path(prep, w, y, t, salt, Some(ctx), Some(entropy))
 }
 
 /// Shared body of the `R_bin` provers (binary relation for `0l0_chain`
@@ -874,7 +913,8 @@ fn prove_bin_path(
     ctx: Option<&[u8]>,
     entropy: Option<&[u8; 32]>,
 ) -> Result<Proof> {
-    if !check_relation_bin(a, b, y) {
+    let prep: PreparedMatrix = prepare_matrix(a);
+    if !check_relation_bin_antt(&prep.antt, b, y) {
         return Err(Error::UnsatisfiedRelation);
     }
     if let Some(c) = ctx {
@@ -882,8 +922,7 @@ fn prove_bin_path(
             return Err(Error::TranscriptError);
         }
     }
-    let pubs: Publics = digest_publics(a, y);
-    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    let pubs: Publics = publics_from_a_digest(&prep.a_digest, y);
     let mask_base: [u8; 32] = match entropy {
         Some(e) => hedge_digest_bin(b, &pubs, ctx, salt, e)?,
         None => *salt,
@@ -900,8 +939,8 @@ fn prove_bin_path(
             ctx,
             bin: true,
         };
-        let (t1, z): (Commitment, [Poly; M_COLS]) = prove_round(&antt, &inp)?;
-        store_round(&mut body, j, &t1_digest(&t1), &z)?;
+        let (t1d, z): ([u8; 32], [Poly; M_COLS]) = prove_round(&prep.antt, &inp)?;
+        store_round(&mut body, j, &t1d, &z)?;
     }
     finish_proof(&mut body, salt);
     Ok(Proof {
@@ -1364,7 +1403,9 @@ mod tests {
     /// statement + entropy).
     #[test]
     fn sr1_public_salt_recovers_witness_unhedged_only() {
-        use super::{digest_publics, prove_ctx_hedged, prove_path, round_challenge, t1_digest};
+        use super::{
+            prove_ctx_hedged, prove_path, publics_from_a_digest, round_challenge, t1_digest,
+        };
         use crate::commit::{commit, derive_matrix, Commitment, MatrixA};
         use crate::hash::hash;
         use crate::params::{M_COLS, T1_DIGEST_BYTES, Z_PACKED_BYTES};
@@ -1374,16 +1415,17 @@ mod tests {
         let (w, y, t): ([Poly; M_COLS], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
         // Attacker view: one legacy salt-mask proof, salt read from the body.
         let mut found: Option<Proof> = None;
+        let prep = crate::commit::prepare_matrix(&a);
         for i in 0..50u32 {
             let mut salt: [u8; 32] = [7; 32];
             salt[..4].copy_from_slice(&i.to_le_bytes());
-            if let Ok(p) = prove_path(&a, &w, &y, t, &salt, None, None) {
+            if let Ok(p) = prove_path(&prep, &w, &y, t, &salt, None, None) {
                 found = Some(p);
                 break;
             }
         }
         let p: Proof = found.expect("a working salt in 50 tries");
-        let pubs = digest_publics(&a, &y);
+        let pubs = publics_from_a_digest(&crate::commit::matrix_digest(&a), &y);
         let base: usize = round_off(0);
         let mut t1d: [u8; 32] = [0; 32];
         t1d.copy_from_slice(&p.body[base..base + T1_DIGEST_BYTES]);

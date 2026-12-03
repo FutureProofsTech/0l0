@@ -52,11 +52,26 @@ Measured release builds on i5-14400F (see [`paper/whitepaper.pdf`](paper/whitepa
 
 | Relation | Proof size | Prove | Verify |
 |---|---|---|---|
-| `R*` (v7) | **1,273 B** | 282 µs p50 | 121 µs |
-| `R_bin` (v7) | **1,273 B** | same machinery | same machinery |
-| `R_mixed` input (v7) | **3,385 B** | ~2.7 ms | 512 µs |
-| `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | 365 µs |
-| 2-in-2-out transfer | **≈ 12.5 KB proofs (≈ 29.5 KB wire)** | ~15–20 ms wallet-side | **≈ 1.8 ms** (~550 TPS/core) |
+| `R*` (v8, prepared) | **1,265 B** | 115 µs p50 | **28.5 µs** |
+| `R*` (v9 MLWE, 128-bit target) | **8,065 B** | ≈916 µs p50 | ≈485 µs |
+| `R*_mixed` in/out (v9, prepared) | **28,361 / 16,297 B** | ≈672 / 392 µs p50 | ≈336 / 193 µs |
+| `R*_transfer` 1×2 / 2×2 (v9, prepared) | **60,923 / 89,251 B** | ≈1.49 / 2.15 ms p50 | ≈0.79 / 1.14 ms |
+| `R_bin` (v8) | **1,265 B** | same machinery | same machinery |
+| `R_mixed` input (v7) | **3,385 B** | ~1.5 ms | ~410 µs unprepared / prepared in-chain |
+| `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | ~365 µs unprepared / prepared in-chain |
+| 1-in-2-out transfer | **≈ 9.1 KB proofs** | ~5–10 ms wallet-side | **≈ 0.48 ms** (~2,000 TPS/core) |
+
+v9 rows are staged and **not wired into consensus**; their verifier gate
+returns `RangeUnsupported` until O-RANGE lands. The live testnet wire is
+v8.
+
+Times: 2026-10-12 optimization pass (prepared matrices, sparse challenge
+products, cached NUMS matrices; byte-identical outputs). Prepared
+prove/verify APIs: `prove_ctx_hedged_prepared`, `verify_ctx_prepared`;
+`R_mixed` has `*_prepared` counterparts used by the chain. Batch
+verification (`verify_ctx_batch`) preprocesses `A` once per block
+(31.7 µs/proof for 4-proof batches; no super-linear gain over the
+prepared single-proof path).
 
 Measured network capacity, 10 s blocks (full derivation in
 [`0l0_chain/tps-estimate.md`](0l0_chain/tps-estimate.md)):
@@ -105,7 +120,7 @@ validation) is worked in
 | Formal bounds | Kani 11/11 harnesses VERIFIED, incl. 2 compositional `i128`-accumulator proofs + 3 mixed amount-bound harnesses (`docs/formal-bounds.md`) |
 | Hash correctness | Official BLAKE3 KATs + XOF vectors, cross-checked vs `b3sum` |
 | Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
-| Memory safety | Miri full-lib 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2541 s, v7 re-run) · libFuzzer 12.4M parse + 132M mixed-parse on v7 codec + 75M tx-deserialize, 0 crashes (corpora kept) |
+| Memory safety | Miri full-lib 46/46 (post-optimization) + v9 params 2/2; prior 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2541 s, v7 re-run) · libFuzzer 12.4M parse + 132M mixed-parse + 75M tx-deserialize, 0 crashes (corpora kept; R* parse corpus predates the v8 1265 B wire — reject-paths only until re-fuzzed) · post-optimization 61 s/target re-run: 6.17M verify-parse + 15.7k prove + 53.6M mixed-parse + 52.1M tx-deserialize, 0 crashes |
 | Side channels | Branchless core (asm-verified) · Welch + dudect harness |
 | Mutation-tested | Cutover re-triage rounds 1–5: 28/28 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) · v7 digest/recompute/schedule mutants executed live (round 4) · prune/order mutants executed live (round 5) |
 

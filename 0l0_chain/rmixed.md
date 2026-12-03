@@ -1,5 +1,11 @@
 # `R_mixed` Protocol Design v1 (LOCKED — implements `0l0_chain` notes)
 
+> **v9 staged (2026-12-03):** `sq_pq::v9::mixed` is the per-note MLWE
+> rebuild (28,361/16,297 B; see `docs/v9-mlwe.md`). The `b` block is
+> omitted until a verifier-enforced range equation consumes it; the
+> transfer-level aggregate-noise balance is still open. v8 remains the
+> live wire. The v8 design below is unchanged.
+
 Status: design locked by estimator search (`/tmp/rmixed_search.py` logic,
 rerun via `tools/lattice.py` legs). Ternary secrets throughout — the
 decision that makes one mask scale, one response bound, and v3-shaped
@@ -111,6 +117,22 @@ Bars: unique-floor + gaps ≥ 2^8 + rate ≥ 0.05 + dual-vacuous + grind.
 Chain-note hiding legs (ternary randomness, rerun 2026-10-10):
 hide-tern (9×10, `B = √640`) gap `2^25.0`, bind-tern gap `2^10.3`,
 addr-34 (3×4, ternary) gap `2^25.6` — all unique-regime (`beta=None`).
+
+### Mixed-`u` joint-distribution analysis (owed, Stage-2 follow-up)
+
+R* removed its packing scalar `u = ⟨r,r⟩` from wire and transcript in
+v8 after least-squares recovered 640/640 witness coordinates from 1000
+proofs (SR-2/D16 — the joint `(z,u)` distribution was
+witness-dependent). The mixed proofs KEEP per-round packing scalars
+(`packing_u_in/out` over the round's mask blocks, challenge-bound like
+R* `u` was). No mixed-adjoint OLS has been run: the response structure
+is multi-block with amount riding (`z_A` cancels in verification), so
+the R* equation does not transfer verbatim — but "different shape" is
+not "no leak". Owed before any confidentiality claim on transfers: a
+mixed-adjoint least-squares exhibit against real mixed proofs (same
+method as the retired R* one), then remove-or-commit the mixed `u`
+scalars on its evidence. Until then, mixed `u` is a known,
+labeled exposure, covered by the Testnet-0 non-confidential banner.
 
 ## Extraction (rewind architecture, exhibit required)
 

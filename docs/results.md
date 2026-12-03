@@ -13,11 +13,11 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: 131/131 green (dev) + full release suite green (all 19 binaries incl. sweeps; v4/v6 cutover 2026-10-10 — was
+- `cargo test`: **161/161** green (dev+release; 23 binaries incl. the v9 engine + mixed + transfer suites); v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11; v8
   pack-block removal 2026-10-12) incl. exhaustive packer sweep, 10,120-bitflip sweep,
   26,120-mixed-in + 21,768-mixed-out-constrained sweeps + O-RANGE tripwire —
-  lib 43 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
+  lib 67 (params incl. 4 KAT XOF vectors, `Z_q`/negacyclic, NTT order/roundtrip/linearity,
   NWC invertibility + 200-pair challenge-difference measurement,
   64-case NWC-vs-naive differential incl. max-coeff overflow catchers,
   matrix determinism/linearity/NUMS, fast-vs-naive commitment differential,
@@ -111,9 +111,59 @@
   unconditional joint union bound vacuous by construction (0.64) — hiding
   rests on conditional-exact + abort locality + computational mask leg at
   unique-SVP gap `2^11.3` (no longer marginal).
-- H4: PASS (`1265 B` v8 wire; R* verify 121 µs release; mixed-in
-  3385 B prove ~2.7 ms / verify 512 µs, mixed-out 2841 B prove ~1.2 ms /
-  verify 365 µs, frozen-vector single-salt draws — see `0l0_chain/rmixed.md`).
+- H4: PASS (`1265 B` v8 wire). **2026-10-12 optimization pass (prepared
+  matrices + sparse-challenge products + matrix caches):** R* prepared
+  prove p50 **115 µs**, verify p50 **28.5 µs** (3-run median, release,
+  i5-14400F; unprepared API 196/114 µs; prior 287/122 µs). Chain
+  `validate` 1-in-2-out **≈0.48 ms** (was ≈1.2 ms) after cached prepared
+  mixed contexts; mixed-in prove ≈1.5 ms (was ~2.7 ms), sparse products
+  replace 33 NTTs/round. Values byte-identical (differentials 6/6 · 1/1 ·
+  2/2 + mutants); measured via temporary in-crate profiler, engine
+  budgets pinned in CI (`prove ≤ 350 µs`, `verify ≤ 100 µs`).
+- Batch API (`verify_ctx_batch[_prepared]`): one `A` preprocessing for a
+  block's proofs, fail-fast verdicts. Measured 31.7 µs/proof for 4-proof
+  batches — no super-linear gain (the prepared single-proof path already
+  shares `A`); the API exists so validators need not manage the prepared
+  context. BLAKE3 throughput measured ~0.83 GB/s (1 KiB: 1.17 µs); only
+  one safe codegen hint (`compress_inner` force-inline, +4.6% at 4 KiB)
+  was accepted — SIMD is blocked by `forbid(unsafe_code)` and a manual
+  Barrett field pass was measured slower and rejected.
+- Post-optimization fuzz (2026-10-12, `cargo +nightly fuzz run`, 61 s per
+  target, new code): `verify_parse` 6.17M runs, `prove_roundtrip` 15.7k,
+  `mixed_parse` 53.6M, `tx_deserialize` 52.1M — **0 crashes/panics** in
+  all four; Miri full-lib re-run on the new code tracked below.
+
+## v9 milestones (2026-12-03, staged; v8 remains the live wire)
+
+- Engine (`src/v9/`): q=33,553,537, D=64, square 20×20, ternary `w` +
+  noise U[-5,5], 25-bit packing, 8,065 B, hedged masks, NTT-slot
+  invertibility. Release p50 prove ≈916 µs / verify ≈485 µs.
+- Mixed (`src/v9/mixed.rs`): per-note input/output equations with noise
+  blocks and prepared contexts; wire **28,361 B / 16,297 B**; release p50
+  prove ≈672/392 µs, verify ≈336/193 µs. The amount response uses a
+  full-field uniform mask (canonical 25-bit words < q) so it is
+  independent of the 20-bit amount; v9 has 20 in-crate tests total
+  (11 engine/proof + 2 mixed + 7 transfer) plus 4 mixed and 2 engine
+  integration tests (full-body byte-stride mutation included),
+  dev+release green.
+- Transfer balance (`src/v9/transfer.rs`): per-note equations plus one
+  aggregate balance equation under a single challenge; no
+  caller-supplied `Δe`. Wire **44,659 B 1×1 / 60,923 B 1×2 / 89,251 B
+  2×2 / 356,803 B 8×8**; release 1×2 prove/verify ≈1.49/0.79 ms, 2×2
+  ≈2.15/1.14 ms, 8×8 ≈8.69/4.16 ms. 7 in-crate tests including an
+  unchecked-prover
+  imbalance rejection and mutation sampling.
+- Chain note model (`sq-chain/src/v9.rs`): 20-wide ternary keys, noisy
+  `pk = A_p·sk + e_pk`, chain-bound noisy serials, noisy value/note
+  commitments, end-to-end note and `V9Transfer` prove/verify, and a
+  `V9Tx` model (transfer proof + Merkle paths + serial/spent set;
+  `validate_consensus` returns `RangeUnsupported`). 7 tests; chain
+  suite 64.
+- Fuzz (local, cargo-fuzz): `v9_parse` 61.8M runs + 9.7M seeded
+  exact-length runs; `v9_transfer_verify` 400k runs; 0 crashes.
+- Open (not claimed): O-RANGE verifier equation, production
+  tx/ledger/wallet wiring, Sage certification.
+  v9 is not wired into consensus and is not labelled 128-bit.
 
 ## Per-phase gates (status, Build B)
 

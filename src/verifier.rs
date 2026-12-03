@@ -17,15 +17,14 @@
 //! produce a 256-bit digest fixed point per attempt (ROM); knowledge
 //! soundness is the unchanged `2^-85.1` forking argument.
 
-use crate::commit::{commit_precomputed, twisted_ntt_matrix, Commitment, MatrixA};
+use crate::commit::{commit_precomputed, prepare_matrix, Commitment, MatrixA, PreparedMatrix};
 use crate::error::{Error, Result};
 use crate::params::{M_COLS, N_ROWS, PROOF_VERSION, RESP_BOUND, TAU};
 use crate::proof::{decode_z_packed, round_off, Proof, CHAL_OFF};
 use crate::prover::{
-    centered, digest_publics, expand_challenge, round_challenge, round_challenge_bin,
-    round_challenge_ctx, Publics,
+    centered, expand_challenge, round_challenge, round_challenge_bin, round_challenge_ctx, Publics,
 };
-use crate::ring::{poly_mul_nwc, sub_mod, Poly, NCOEFFS};
+use crate::ring::{poly_mul_nwc_sparse, sub_mod, Poly, NCOEFFS};
 
 /// Verify `proof` against `(a, y, t)`.
 ///
@@ -41,7 +40,7 @@ use crate::ring::{poly_mul_nwc, sub_mod, Poly, NCOEFFS};
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
 #[cfg(feature = "legacy")]
 pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> {
-    verify_path(a, y, t, proof, None, false)
+    verify_path(&prepare_matrix(a), y, t, proof, None, false)
 }
 
 /// Verify a context-bound proof (Phase 1.7) against `(a, y, t, ctx)`.
@@ -57,7 +56,7 @@ pub fn verify(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof) -> Result<()> 
 /// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
 /// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
 fn verify_path(
-    a: &MatrixA,
+    prep: &PreparedMatrix,
     y: &Commitment,
     t: u32,
     proof: &Proof,
@@ -72,10 +71,10 @@ fn verify_path(
     // removed them; the wire is exact).
     let mut salt: [u8; 32] = [0; 32];
     salt.copy_from_slice(&proof.body[CHAL_OFF..CHAL_OFF + 32]);
-    // Hoisted public transcript material + twisted-NTT matrix (hashed and
-    // transformed once per call, not per round).
-    let pubs: Publics = digest_publics(a, y);
-    let antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS] = twisted_ntt_matrix(a);
+    // Prepared context: `A`'s transform + digest are caller-cached
+    // (unprepared entry points build them on the fly).
+    let pubs: Publics = crate::prover::publics_from_a_digest(&prep.a_digest, y);
+    let antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS] = &prep.antt;
     for j in 0..TAU {
         let inp: VerifyRound<'_> = VerifyRound {
             pubs: &pubs,
@@ -87,7 +86,7 @@ fn verify_path(
             ctx,
             bin,
         };
-        verify_round(&antt, &inp)?;
+        verify_round(antt, &inp)?;
     }
     Ok(())
 }
@@ -105,7 +104,30 @@ pub fn verify_ctx(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]
     if ctx.len() > 2048 {
         return Err(Error::TranscriptError);
     }
-    verify_path(a, y, t, proof, Some(ctx), false)
+    verify_path(&prepare_matrix(a), y, t, proof, Some(ctx), false)
+}
+
+/// [`verify_ctx`] with a precomputed [`PreparedMatrix`].
+///
+/// For validators verifying many proofs under one `A`: removes the
+/// per-call matrix transform + digest (~86 µs release, measured).
+/// Accepts exactly the same proofs as [`verify_ctx`].
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn verify_ctx_prepared(
+    prep: &PreparedMatrix,
+    y: &Commitment,
+    t: u32,
+    proof: &Proof,
+    ctx: &[u8],
+) -> Result<()> {
+    if ctx.len() > 2048 {
+        return Err(Error::TranscriptError);
+    }
+    verify_path(prep, y, t, proof, Some(ctx), false)
 }
 
 /// Verify an `R_bin` proof (binary witness) against `(a, y)`.
@@ -124,7 +146,7 @@ pub fn verify_ctx(a: &MatrixA, y: &Commitment, t: u32, proof: &Proof, ctx: &[u8]
 /// * [`Error::VerificationFailed`] on any equation, bound, or challenge mismatch.
 #[cfg(feature = "legacy")]
 pub fn verify_bin(a: &MatrixA, y: &Commitment, proof: &Proof) -> Result<()> {
-    verify_path(a, y, 0, proof, None, true)
+    verify_path(&prepare_matrix(a), y, 0, proof, None, true)
 }
 
 /// Verify a context-bound `R_bin` proof against `(a, y, ctx)`.
@@ -140,7 +162,67 @@ pub fn verify_bin_ctx(a: &MatrixA, y: &Commitment, proof: &Proof, ctx: &[u8]) ->
     if ctx.len() > 2048 {
         return Err(Error::TranscriptError);
     }
-    verify_path(a, y, 0, proof, Some(ctx), true)
+    verify_path(&prepare_matrix(a), y, 0, proof, Some(ctx), true)
+}
+
+/// [`verify_bin_ctx`] with a precomputed [`PreparedMatrix`] (same
+/// contract and accepted proofs; see [`verify_ctx_prepared`]).
+///
+/// # Errors
+/// * [`Error::MalformedEncoding`] on version/coefficient/reserved failure.
+/// * [`Error::VerificationFailed`] on equation, bound, or context mismatch.
+/// * [`Error::TranscriptError`] if `ctx.len() > 2048`.
+pub fn verify_bin_ctx_prepared(
+    prep: &PreparedMatrix,
+    y: &Commitment,
+    proof: &Proof,
+    ctx: &[u8],
+) -> Result<()> {
+    if ctx.len() > 2048 {
+        return Err(Error::TranscriptError);
+    }
+    verify_path(prep, y, 0, proof, Some(ctx), true)
+}
+
+/// One item in a same-matrix verification batch.
+///
+/// All items in a batch share the same `A` (the prepared context);
+/// statements, proofs, and contexts may differ.
+#[derive(Debug, Clone, Copy)]
+pub struct BatchItem<'a> {
+    /// Commitment `y` of this item's statement.
+    pub y: &'a Commitment,
+    /// Packing scalar `t` (transcript-bound).
+    pub t: u32,
+    /// Proof bytes.
+    pub proof: &'a Proof,
+    /// Chain context (must match the proof's).
+    pub ctx: &'a [u8],
+}
+
+/// Verify a batch of context-bound proofs under one matrix.
+///
+/// Preprocesses `A` ONCE for the whole batch (the per-call transform +
+/// digest would otherwise be paid per proof) and verifies in order.
+/// Fails fast on the first invalid item (validate-then-accept callers get
+/// the same verdict as verifying items one by one).
+///
+/// # Errors
+/// * The first item's error, exactly as [`verify_ctx_prepared`] reports it.
+pub fn verify_ctx_batch(a: &MatrixA, items: &[BatchItem<'_>]) -> Result<()> {
+    let prep: PreparedMatrix = prepare_matrix(a);
+    verify_ctx_batch_prepared(&prep, items)
+}
+
+/// [`verify_ctx_batch`] with a precomputed [`PreparedMatrix`].
+///
+/// # Errors
+/// * The first item's error, exactly as [`verify_ctx_prepared`] reports it.
+pub fn verify_ctx_batch_prepared(prep: &PreparedMatrix, items: &[BatchItem<'_>]) -> Result<()> {
+    for item in items {
+        verify_ctx_prepared(prep, item.y, item.t, item.proof, item.ctx)?;
+    }
+    Ok(())
 }
 
 /// Per-round verifier inputs, bundled so [`verify_round`] stays under the
@@ -181,6 +263,8 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
         }
     };
     let c: Poly = expand_challenge(&c_seed);
+    // `c` is sparse ternary (weight 26): the row products are signed
+    // rotation sums (no NTT; measured faster than transform hoisting).
     // Recompute `t1' = A·z − c⋆y` per row (fast NTT path with hoisted
     // matrix; equivalence proven by `commit_fast_matches_naive`) and
     // check its digest against the proof's. This REPLACES the v6 equation
@@ -189,7 +273,7 @@ fn verify_round(antt: &[[[u32; NCOEFFS]; M_COLS]; N_ROWS], inp: &VerifyRound<'_>
     let az: Commitment = commit_precomputed(antt, &z);
     let mut t1p: Commitment = [[0; NCOEFFS]; N_ROWS];
     for r in 0..N_ROWS {
-        let cy: Poly = poly_mul_nwc(&c, &inp.y[r]);
+        let cy: Poly = poly_mul_nwc_sparse(&c, &inp.y[r]);
         for k in 0..NCOEFFS {
             t1p[r][k] = sub_mod(az[r][k], cy[k]);
         }
@@ -218,4 +302,84 @@ mod tests {
     // The retired OLS exhibit (640/640 coordinates from 1000 proofs) is
     // recorded in `docs/redteam-log.md`; the wire-absence pin lives in
     // `prover::tests::v8_wire_has_no_pack_block`.
+
+    use super::{verify_ctx, verify_ctx_batch, verify_ctx_batch_prepared, BatchItem};
+    use crate::commit::{derive_matrix, Commitment, MatrixA};
+    use crate::prover::{prove_ctx_hedged, sample_witness_for};
+    use crate::ring::Poly;
+
+    const CTX: &[u8] = b"batch-ctx";
+    const ENTROPY: [u8; 32] = [0x5B; 32];
+
+    fn proofs(
+        n: u32,
+    ) -> (
+        MatrixA,
+        [Poly; 10],
+        Commitment,
+        u32,
+        Vec<crate::proof::Proof>,
+    ) {
+        let a: MatrixA = derive_matrix(&[11; 32]).expect("matrix");
+        let (w, y, t): ([Poly; 10], Commitment, u32) = sample_witness_for(&a, &[22; 32]);
+        let mut out: Vec<crate::proof::Proof> = Vec::new();
+        for i in 0..n {
+            let mut salt: [u8; 32] = [0x91; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            let mut made: Option<crate::proof::Proof> = None;
+            for k in 0..100u32 {
+                let mut s: [u8; 32] = salt;
+                s[..4].copy_from_slice(&(i * 1000 + k).to_le_bytes());
+                if let Ok(p) = prove_ctx_hedged(&a, &w, &y, t, &s, CTX, &ENTROPY) {
+                    made = Some(p);
+                    break;
+                }
+            }
+            out.push(made.expect("working salt"));
+        }
+        (a, w, y, t, out)
+    }
+
+    /// Batch verification accepts a valid set with per-item contexts and
+    /// matches the one-by-one verdict; tampering any item fails the batch.
+    #[test]
+    fn batch_matches_individual_verdicts() {
+        let (a, _w, y, t, ps) = proofs(3);
+        let items: Vec<BatchItem<'_>> = ps
+            .iter()
+            .map(|p| BatchItem {
+                y: &y,
+                t,
+                proof: p,
+                ctx: CTX,
+            })
+            .collect();
+        verify_ctx_batch(&a, &items).expect("batch accepts");
+        let prep = crate::commit::prepare_matrix(&a);
+        verify_ctx_batch_prepared(&prep, &items).expect("prepared batch accepts");
+        for p in &ps {
+            verify_ctx(&a, &y, t, p, CTX).expect("individual accepts");
+        }
+        // Empty batch is vacuously valid.
+        verify_ctx_batch(&a, &[]).expect("empty batch");
+        // Tampering any single item rejects the whole batch.
+        for idx in 0..ps.len() {
+            let mut bad = ps[idx];
+            bad.body[40] ^= 1;
+            let items_bad: Vec<BatchItem<'_>> = ps
+                .iter()
+                .enumerate()
+                .map(|(i, p)| BatchItem {
+                    y: &y,
+                    t,
+                    proof: if i == idx { &bad } else { p },
+                    ctx: CTX,
+                })
+                .collect();
+            assert!(
+                verify_ctx_batch(&a, &items_bad).is_err(),
+                "tampered item {idx} must reject the batch"
+            );
+        }
+    }
 }

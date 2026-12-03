@@ -40,11 +40,18 @@ pub struct Address(pub [Poly; ADDR_POLYS]);
 /// Chain address matrix `A_p` (3×4): submatrix (rows 0–2, cols 0–3) of the
 /// NUMS-derived 9×10 matrix (marginals of uniform stay uniform).
 ///
+/// The full NUMS matrix is cached (public seed ⇒ pure function): the
+/// per-call derivation measured 224 µs; copying the 3×4 submatrix is
+/// negligible.
+///
 /// # Panics
 /// Panics if XOF derivation fails (unreachable for the frozen sizes).
 #[must_use]
 pub fn addr_matrix() -> [[Poly; SK_POLYS]; ADDR_POLYS] {
-    let full = sq_pq::commit::derive_matrix(&hash(ADDR_MATRIX_SEED)).expect("chain matrix derives");
+    static FULL_CACHE: std::sync::OnceLock<sq_pq::commit::MatrixA> = std::sync::OnceLock::new();
+    let full: &sq_pq::commit::MatrixA = FULL_CACHE.get_or_init(|| {
+        sq_pq::commit::derive_matrix(&hash(ADDR_MATRIX_SEED)).expect("chain matrix derives")
+    });
     let mut out: [[Poly; SK_POLYS]; ADDR_POLYS] = [[[0; NCOEFFS]; SK_POLYS]; ADDR_POLYS];
     for (r, row) in out.iter_mut().enumerate() {
         for (c, poly) in row.iter_mut().enumerate() {

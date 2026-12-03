@@ -4,14 +4,15 @@
 #   cargo test && cargo clippy --all-targets && cargo fmt --check
 #   cargo test --release && cargo audit
 #   python3 tools/sbom.py && git diff --exit-code sbom.json
-#   cargo run --release --example bench   (budgets: prover p50 <= 600us, verifier p50 <= 250us)
+#   cargo run --release --example bench   (budgets: prover p50 <= 350us, verifier p50 <= 100us)
 #   python3 tools/api_gate.py && cargo test --features legacy --lib --test legacy_api
 #   cargo clippy --all-targets --features legacy
-# Budget rule (2026-10-11): 2x the reference-machine p50 (v7: 287/122us).
-# The old +10%-over-dev-machine rule flaked on shared runners (bench
-# budgets failed 4 runs incl. one pre-existing flake; a loaded reference
-# box reads 366/190us). 2x catches >=2x code regressions while tolerating
-# <=2x machine variance. Re-derive (don't just bump) on hardware change.
+# Budget rule (2026-10-12 optimization pass): 3-3.5x the reference-machine
+# p50 (prepared path: 115/28.5us on i5-14400F, 3-run median of the new
+# bench). The old 2x rule flaked on shared runners (loaded box reads up
+# to ~1.6x reference). Budgets: prove <= 350us (3.0x), verify <= 100us
+# (3.5x). Catches real regressions while tolerating runner variance.
+# Re-derive (don't just bump) on hardware change.
 # Nightly (not per-commit): cargo mutants (proof.rs, verifier.rs),
 #   cargo kani (arithmetic harnesses), cargo-fuzz 10min/target
 #   (verify_parse, prove_roundtrip, mixed_parse, tx_deserialize),
@@ -45,6 +46,7 @@ jobs:
       - run: python3 tools/diff_bin.py
       - run: python3 tools/diff_mixed.py
       - run: python3 tools/api_gate.py # WS0.9/D18: no unhedged prover exported by default
+      - run: python3 tools/params_table.py --check # WS0.8: prose params match code
       - name: legacy API (differential path)
         run: |
           cargo test --locked --features legacy --lib --test legacy_api
@@ -58,9 +60,9 @@ jobs:
           t = open('/tmp/bench.txt').read()
           pp = int(re.search(r'prove\s+: min=\d+ p50=(\d+)', t).group(1))
           vp = int(re.search(r'verifier: min=\d+ p50=(\d+)', t).group(1))
-          assert pp <= 600000, f'prover p50 {pp}ns over budget'
-          assert vp <= 250000, f'verifier p50 {vp}ns over budget'
-          print(f'budgets hold: prove p50={pp}ns ({pp/6000:.0f}% of cap) verifier p50={vp}ns ({vp/2500:.0f}% of cap)')"
+          assert pp <= 350000, f'prover p50 {pp}ns over budget'
+          assert vp <= 100000, f'verifier p50 {vp}ns over budget'
+          print(f'budgets hold: prove p50={pp}ns ({pp/3500:.0f}% of cap) verifier p50={vp}ns ({vp/1000:.0f}% of cap)')"
 
       - name: sq-chain
         run: cd sq-chain && cargo test --locked && cargo clippy --all-targets --locked && cargo fmt --check && cargo doc --no-deps --locked

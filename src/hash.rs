@@ -64,7 +64,10 @@ const fn g(state: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize, mx: u3
     state[b] = (state[b] ^ state[c]).rotate_right(7);
 }
 
-#[inline]
+// Force-inline benchmarked: +4.6% at 4 KiB input (hash/4096 5.14→4.93 µs);
+// forcing `g` inline measured 1.5x WORSE and was reverted.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn compress_inner(
     cv: &[u32; 8],
     block_words: &[u32; 16],

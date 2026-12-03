@@ -8,7 +8,8 @@
 //! commitments ([`commitments`]), nullifier serials ([`nullifier`]),
 //! membership Merkle tree ([`merkle`]), transfer transactions with the full
 //! validator pipeline ([`tx`]), wallet helpers ([`wallet`]), the proof
-//! interface ([`proof`]), and its real `R_mixed` implementation ([`real`]).
+//! interface ([`proof`]), its real `R_mixed` implementation ([`real`]), and
+//! the staged v9 note model ([`v9`], not wired into validation).
 //!
 //! Status: the statement layer, validation logic, and serialization are
 //! production code (tested). ZERO-KNOWLEDGE PROOFS ARE REAL: [`real`] wires
@@ -32,6 +33,7 @@ pub mod nullifier;
 pub mod proof;
 pub mod real;
 pub mod tx;
+pub mod v9;
 pub mod wallet;
 
 /// Max transferable amount per note (base units). Balance overflow safety

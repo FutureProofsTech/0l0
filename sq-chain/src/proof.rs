@@ -80,7 +80,9 @@ pub trait TransferProver {
 }
 
 /// Secret opening material for an input note (prover-side only).
-#[derive(Debug, Clone)]
+///
+/// `Debug` is implemented by hand and redacts (secret material must never
+/// reach logs; the crate lint requires an impl).
 pub struct InputRandomness {
     /// Value-commitment randomness.
     pub rcv: [sq_pq::ring::Poly; 10],
@@ -90,8 +92,16 @@ pub struct InputRandomness {
     pub rhom: [sq_pq::ring::Poly; 10],
 }
 
+impl core::fmt::Debug for InputRandomness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("InputRandomness(<redacted>)")
+    }
+}
+
 /// Secret opening material for an output note (prover-side only).
-#[derive(Debug, Clone)]
+///
+/// Hand-redacted `Debug` like [`InputRandomness`]; no `Clone` (nothing
+/// in-tree copies openings).
 pub struct OutputRandomness {
     /// Value-commitment randomness.
     pub rcv: [sq_pq::ring::Poly; 10],
@@ -99,6 +109,12 @@ pub struct OutputRandomness {
     pub bits: [u32; 64],
     /// Note-commitment randomness.
     pub rhom: [sq_pq::ring::Poly; 10],
+}
+
+impl core::fmt::Debug for OutputRandomness {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("OutputRandomness(<redacted>)")
+    }
 }
 
 /// Verifier side: check opaque proof bytes against public statements.

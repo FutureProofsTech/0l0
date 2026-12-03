@@ -14,13 +14,14 @@
 #![allow(clippy::cast_sign_loss)]
 #![allow(clippy::cast_precision_loss)]
 #![allow(clippy::missing_panics_doc)]
+#![allow(clippy::too_many_lines)] // measurement driver
 
-use sq_pq::commit::derive_matrix;
+use sq_pq::commit::{derive_matrix, prepare_matrix};
 use sq_pq::hash::hash;
 use sq_pq::params::{CHALLENGE_BYTES, PROOF_BYTES, QUAD_OPEN_BYTES, T1_DIGEST_BYTES, Z_BYTES};
-use sq_pq::prover::{prove_ctx_hedged, sample_witness_for};
+use sq_pq::prover::{prove_ctx_hedged_prepared, sample_witness_for};
 use sq_pq::ring::{poly_mul_naive, poly_mul_nwc, Poly, NCOEFFS};
-use sq_pq::verifier::verify_ctx;
+use sq_pq::verifier::{verify_ctx_batch_prepared, verify_ctx_prepared, BatchItem};
 use std::time::Instant;
 
 fn stats(mut v: Vec<f64>) -> (f64, f64, f64, f64) {
@@ -90,6 +91,8 @@ fn main() {
     // End-to-end distributions (deployment path: ctx-bound + hedged).
     let amat = derive_matrix(&[11; 32]).expect("matrix");
     let (w, y, t) = sample_witness_for(&amat, &[22; 32]);
+    // Production path: preprocess `A` once for all proofs below.
+    let prep = prepare_matrix(&amat);
     // v3 acceptance ≈ 0.25: scan a deterministic salt sequence for working
     // salts (frozen params ⇒ frozen choices).
     let mut working: [[u8; 32]; 201] = [[0x51; 32]; 201];
@@ -97,7 +100,7 @@ fn main() {
     for i in 0..1000u32 {
         let mut salt: [u8; 32] = [0x51; 32];
         salt[..4].copy_from_slice(&i.to_le_bytes());
-        if prove_ctx_hedged(&amat, &w, &y, t, &salt, BENCH_CTX, &BENCH_ENTROPY).is_ok() {
+        if prove_ctx_hedged_prepared(&prep, &w, &y, t, &salt, BENCH_CTX, &BENCH_ENTROPY).is_ok() {
             working[nwork] = salt;
             nwork += 1;
             if nwork == 201 {
@@ -106,22 +109,23 @@ fn main() {
         }
     }
     assert!(nwork == 201, "sampler suspect");
-    let p0 =
-        prove_ctx_hedged(&amat, &w, &y, t, &working[0], BENCH_CTX, &BENCH_ENTROPY).expect("prove");
-    verify_ctx(&amat, &y, t, &p0, BENCH_CTX).expect("verify");
+    let p0 = prove_ctx_hedged_prepared(&prep, &w, &y, t, &working[0], BENCH_CTX, &BENCH_ENTROPY)
+        .expect("prove");
+    verify_ctx_prepared(&prep, &y, t, &p0, BENCH_CTX).expect("verify");
     println!("proof_bytes = {}", p0.to_bytes().len());
     let mut tp: Vec<f64> = Vec::with_capacity(200);
     for salt in working.iter().skip(1) {
         let t0 = Instant::now();
         std::hint::black_box(
-            prove_ctx_hedged(&amat, &w, &y, t, salt, BENCH_CTX, &BENCH_ENTROPY).expect("prove"),
+            prove_ctx_hedged_prepared(&prep, &w, &y, t, salt, BENCH_CTX, &BENCH_ENTROPY)
+                .expect("prove"),
         );
         tp.push(t0.elapsed().as_nanos() as f64);
     }
     let mut tv: Vec<f64> = Vec::with_capacity(200);
     for _ in 0..200 {
         let t0 = Instant::now();
-        assert!(verify_ctx(&amat, &y, t, &p0, BENCH_CTX).is_ok());
+        assert!(verify_ctx_prepared(&prep, &y, t, &p0, BENCH_CTX).is_ok());
         std::hint::black_box(&p0);
         tv.push(t0.elapsed().as_nanos() as f64);
     }
@@ -129,4 +133,20 @@ fn main() {
     let (v0n, v05, v09, v0x) = stats(tv);
     println!("prove   : min={p0n:.0} p50={p05:.0} p99={p09:.0} max={p0x:.0} ns (n=200)");
     println!("verifier: min={v0n:.0} p50={v05:.0} p99={v09:.0} max={v0x:.0} ns (n=200)");
+    // Block-style batch: 4 proofs under one prepared matrix, one call.
+    let items: [BatchItem<'_>; 4] = std::array::from_fn(|_| BatchItem {
+        y: &y,
+        t,
+        proof: &p0,
+        ctx: BENCH_CTX,
+    });
+    let t0 = Instant::now();
+    for _ in 0..200 {
+        verify_ctx_batch_prepared(&prep, &items).expect("batch verifies");
+    }
+    let batch: f64 = t0.elapsed().as_nanos() as f64 / 200.0;
+    println!(
+        "batch(4)  : {batch:.0} ns ({:.1} ns/proof, amortized prepare)",
+        batch / 4.0
+    );
 }

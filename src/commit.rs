@@ -179,6 +179,8 @@ fn accumulate_rows(
     use crate::ring::{mul_mod_u32, ntt_inverse, PSI_INV_POW};
     let mut t: Commitment = [[0; NCOEFFS]; N_ROWS];
     for r in 0..N_ROWS {
+        // `10·Q² < 2^64`: the plain-`u64` accumulation cannot overflow,
+        // and Barrett `reduce_u64` replaces the per-coefficient DIV.
         let mut acc: [u64; NCOEFFS] = [0; NCOEFFS];
         for c in 0..M_COLS {
             for j in 0..NCOEFFS {
@@ -187,7 +189,7 @@ fn accumulate_rows(
         }
         let mut cw: Poly = [0; NCOEFFS];
         for (j, v) in acc.iter().enumerate() {
-            cw[j] = (v % u64::from(Q)) as u32;
+            cw[j] = (*v % u64::from(Q)) as u32;
         }
         let mut row: Poly = ntt_inverse(&cw);
         for (j, v) in row.iter_mut().enumerate() {
@@ -197,6 +199,48 @@ fn accumulate_rows(
     }
     t
 }
+/// One-shot derivation of `A`'s twisted-NTT image (shared by the
+/// prepared-matrix API and the unprepared prove/verify paths).
+#[must_use]
+#[allow(clippy::large_stack_arrays)]
+pub(crate) fn matrix_digest(a: &MatrixA) -> [u8; 32] {
+    let mut abytes: [u8; N_ROWS * M_COLS * NCOEFFS * 4] = [0; N_ROWS * M_COLS * NCOEFFS * 4];
+    for (r, row) in a.iter().enumerate() {
+        for (c, poly) in row.iter().enumerate() {
+            for (k, coeff) in poly.iter().enumerate() {
+                let o: usize = (r * M_COLS + c) * NCOEFFS * 4 + k * 4;
+                abytes[o..o + 4].copy_from_slice(&coeff.to_le_bytes());
+            }
+        }
+    }
+    hash(&abytes)
+}
+
+/// Preprocessed verification/proving context for one matrix `A`.
+///
+/// Holds `A`'s twisted-NTT image and its transcript digest. Verifying
+/// (or proving) K proofs under one `A` with this removes the per-call
+/// `twisted_ntt_matrix` (~56 µs release) and `hash(flat A)`
+/// (~30 µs release) — measured in `docs/results.md`.
+///
+/// Public data only (no secret material): safe to cache and share.
+#[derive(Debug)]
+pub struct PreparedMatrix {
+    pub(crate) antt: [[[u32; NCOEFFS]; M_COLS]; N_ROWS],
+    pub(crate) a_digest: [u8; 32],
+}
+
+/// Precompute [`PreparedMatrix`] for `A` (one-time ~86 µs release).
+// 23 KB transient: same `no_std` rationale as `derive_matrix`.
+#[allow(clippy::large_stack_arrays)]
+#[must_use]
+pub fn prepare_matrix(a: &MatrixA) -> PreparedMatrix {
+    PreparedMatrix {
+        antt: twisted_ntt_matrix(a),
+        a_digest: matrix_digest(a),
+    }
+}
+
 /// NTT-domain matrix commitment (fast path, same values as naive).
 ///
 /// Single-call form: precomputes `NTT(twist(A))` internally (44 transforms

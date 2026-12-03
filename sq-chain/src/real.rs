@@ -41,9 +41,10 @@ use sq_pq::commit::Commitment;
 use sq_pq::error::Error as SqError;
 use sq_pq::hash::hash;
 use sq_pq::mixed::{
-    check_relation_mixed_in, check_relation_mixed_out, prove_mixed_in_hedged,
-    prove_mixed_out_hedged, verify_mixed_in, verify_mixed_out, MixedMatsIn, MixedMatsOut,
-    MixedProofIn, MixedProofOut, MixedStmtIn, MixedStmtOut, MixedWitnessIn, MixedWitnessOut,
+    prepare_mixed_in, prepare_mixed_out, prove_mixed_in_hedged_prepared,
+    prove_mixed_out_hedged_prepared, verify_mixed_in_prepared, verify_mixed_out_prepared,
+    MixedMatsIn, MixedMatsOut, MixedProofIn, MixedProofOut, MixedStmtIn, MixedStmtOut,
+    MixedWitnessIn, MixedWitnessOut, PreparedMixedIn, PreparedMixedOut,
 };
 use sq_pq::ring::Poly;
 
@@ -57,6 +58,8 @@ use crate::proof::{
     TransferVerifier,
 };
 use crate::tx::ctx_chain_id;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Prover-side salt-search budget (see module docs).
 pub const SALT_SEARCH: u8 = 64;
@@ -206,12 +209,9 @@ impl TransferProver for MixedProver {
             pk: pk.0,
             n: serial.0,
         };
-        // Hoisted: the NUMS matrices re-expand kilobytes of XOF per
-        // derivation — derive once, search salts against the same mats.
-        let mats: MixedMatsIn = mixed_mats_in(&cid)?;
-        if !check_relation_mixed_in(&mats, &witness, &statement) {
-            return Err(RealError::Relation);
-        }
+        // Prepared context (cached per chain): matrices are public
+        // constants; the prepared path also runs the relation gate.
+        let prep: Arc<PreparedMixedIn> = prepared_in(&cid)?;
         let base: [u8; 32] = prove_salt(0xA1, ctx, &stmt.cv, &stmt.cm);
         for nonce in 0..SALT_SEARCH {
             let mut salt_input: [u8; 33] = [0; 33];
@@ -219,9 +219,11 @@ impl TransferProver for MixedProver {
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
             let entropy: [u8; 32] = chain_entropy(0xA1, nonce, ctx);
-            match prove_mixed_in_hedged(&mats, &witness, &statement, &salt, ctx, &entropy) {
+            match prove_mixed_in_hedged_prepared(&prep, &witness, &statement, &salt, ctx, &entropy)
+            {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
+                Err(SqError::UnsatisfiedRelation) => return Err(RealError::Relation),
                 Err(_) => return Err(RealError::Proving),
             }
         }
@@ -258,11 +260,8 @@ impl TransferProver for MixedProver {
             cm: stmt.cm,
             recipient: stmt.recipient.0,
         };
-        // Hoisted: derive once, search salts against the same mats.
-        let mats: MixedMatsOut = mixed_mats_out();
-        if !check_relation_mixed_out(&mats, &witness, &statement) {
-            return Err(RealError::Relation);
-        }
+        // Prepared context (chain-independent, cached).
+        let prep: Arc<PreparedMixedOut> = prepared_out();
         let base: [u8; 32] = prove_salt(0xA2, ctx, &stmt.cv, &stmt.cm);
         for nonce in 0..SALT_SEARCH {
             let mut salt_input: [u8; 33] = [0; 33];
@@ -270,14 +269,51 @@ impl TransferProver for MixedProver {
             salt_input[32] = nonce;
             let salt: [u8; 32] = hash(&salt_input);
             let entropy: [u8; 32] = chain_entropy(0xA2, nonce, ctx);
-            match prove_mixed_out_hedged(&mats, &witness, &statement, &salt, ctx, &entropy) {
+            match prove_mixed_out_hedged_prepared(&prep, &witness, &statement, &salt, ctx, &entropy)
+            {
                 Ok(proof) => return Ok(proof.to_bytes().to_vec()),
                 Err(SqError::SamplingExhausted) => {}
+                Err(SqError::UnsatisfiedRelation) => return Err(RealError::Relation),
                 Err(_) => return Err(RealError::Proving),
             }
         }
         Err(RealError::Proving)
     }
+}
+
+/// Prepared-matrix cache (bounded): deriving/hashing the five chain
+/// matrices per verify call was measured ~265 µs of pure repetition
+/// (the matrices are public NUMS/chain-bound constants).
+const PREP_CACHE_MAX: usize = 8;
+
+fn prepared_in(chain_id: &[u8]) -> Result<Arc<PreparedMixedIn>, RealError> {
+    static CACHE: OnceLock<Mutex<HashMap<Vec<u8>, Arc<PreparedMixedIn>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(g) = cache.lock() {
+        if let Some(hit) = g.get(chain_id) {
+            return Ok(Arc::clone(hit));
+        }
+    }
+    let mats: MixedMatsIn = mixed_mats_in(chain_id)?;
+    let prep: Arc<PreparedMixedIn> = Arc::new(prepare_mixed_in(&mats));
+    if let Ok(mut g) = cache.lock() {
+        if g.len() >= PREP_CACHE_MAX {
+            g.clear();
+        }
+        g.insert(chain_id.to_vec(), Arc::clone(&prep));
+    }
+    Ok(prep)
+}
+
+fn prepared_out() -> Arc<PreparedMixedOut> {
+    static CACHE: OnceLock<Arc<PreparedMixedOut>> = OnceLock::new();
+    if let Some(hit) = CACHE.get() {
+        return Arc::clone(hit);
+    }
+    // `mixed_mats_out` is chain-independent (public constants only).
+    let prep: Arc<PreparedMixedOut> = Arc::new(prepare_mixed_out(&mixed_mats_out()));
+    let _ = CACHE.set(Arc::clone(&prep));
+    prep
 }
 
 /// Real `R_mixed` transfer verifier (checks opaque bytes, learns nothing).
@@ -302,8 +338,8 @@ impl TransferVerifier for MixedVerifier {
             pk: stmt.pk.0,
             n: stmt.nullifier.0,
         };
-        verify_mixed_in(&mixed_mats_in(&cid)?, &s, &p, Some(ctx))
-            .map_err(|_| RealError::RejectedProof)
+        let prep: Arc<PreparedMixedIn> = prepared_in(&cid)?;
+        verify_mixed_in_prepared(&prep, &s, &p, Some(ctx)).map_err(|_| RealError::RejectedProof)
     }
 
     fn verify_output(
@@ -319,6 +355,7 @@ impl TransferVerifier for MixedVerifier {
             cm: stmt.cm,
             recipient: stmt.recipient.0,
         };
-        verify_mixed_out(&mixed_mats_out(), &s, &p, Some(ctx)).map_err(|_| RealError::RejectedProof)
+        let prep: Arc<PreparedMixedOut> = prepared_out();
+        verify_mixed_out_prepared(&prep, &s, &p, Some(ctx)).map_err(|_| RealError::RejectedProof)
     }
 }

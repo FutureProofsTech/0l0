@@ -1,5 +1,82 @@
 # Changelog (`0l0`)
 
+## Unreleased — performance pass: prepared matrices, sparse challenge products, cached NUMS
+
+- R* (engine): `prove_ctx_hedged_prepared` / `verify_ctx_prepared` (and bin
+  counterparts) preprocess `A` once (`twisted_ntt_matrix` + digest ~86 µs);
+  prove/verify APIs unchanged otherwise. Benchmark (release, i5-14400F,
+  3-run median): prove p50 **287 → 115 µs**, verify **122 → 28.5 µs**.
+  Unprepared APIs also improve (dedup A-NTT in the prover, sparse
+  challenge products in the verifier): 196/114 µs.
+- Sparse challenge products: `c` is weight-26 ternary, so `c⋆x` is a
+  signed rotation sum — `poly_mul_nwc_sparse` replaces per-row NTTs in
+  verifiers (and prover responses), pinned equal to the NTT product on
+  200 challenge seeds + a dense fallback.
+- Prover: one `A` transform per proof (relation gate reuses it), one `t1`
+  digest per accepted round, no duplicate response hashing.
+- Chain: NUMS matrices cached (`OnceLock`; derivation measured 224 µs
+  each, 5 per call), prepared mixed contexts cached per chain id, and
+  `matvec_small` replaced by NTT-precomputed 3×4 products in the prepared
+  path (36 → ~6 µs each; input proving runs ~2 products per rejected
+  attempt). `validate` 1-in-2-out **≈1.2 ms → ≈0.48 ms**; mixed-in prove
+  ≈2.7 → ≈1.5 ms. All outputs byte-identical (differentials + suits).
+- CI: bench budgets re-derived to prove ≤ 350 µs / verify ≤ 100 µs
+  (3–3.5× the new reference p50; shared-runner tolerance).
+- Batch verification API: `BatchItem` + `verify_ctx_batch[_prepared]`
+  (one matrix preprocessing per block, fail-fast, same per-item
+  verdicts). Measured 31.7 µs/proof on 4-proof batches — the prepared
+  path already shares `A`, so no super-linear gain (documented honestly).
+- BLAKE3: measured ~0.83 GB/s; one accepted hint (`compress_inner`
+  force-inline, +4.6% at 4 KiB); forcing `g` inline measured WORSE
+  (1.5×) and was reverted. SIMD remains blocked by `forbid(unsafe_code)`.
+- Verification on the new code: 61 s/target fuzz re-run — 6.17M
+  verify-parse, 15.7k prove-roundtrip (full proving), 53.6M mixed-parse,
+  52.1M tx-deserialize, 0 crashes; Miri full-lib 46/46 passed (6,843 s)
+  plus v9 parameter tests 2/2.
+- v9 MLWE engine landed (module `src/v9/`, non-breaking): q=33,553,537,
+  D=64, square 20×20, ternary w + noise U[-5,5], 25-bit packing, 8065 B
+  proof, hedged masks, slot-invertibility enforced at matrix derivation.
+  Measured release prove p50 ≈916 µs / verify ≈485 µs. Tests: 11 in-crate
+  (+2 integration mutation/determinism) green dev+release; v8 suite
+  untouched.
+- v9 mixed landed (`src/v9/mixed.rs`): per-note input/output equations
+  over the five 20×20 chain matrices, independent noise blocks, 25-bit
+  responses, prepared contexts, statement-bound hedged masks. Wire
+  **28,361 B input / 16,297 B output**; release p50 prove ≈672/392 µs,
+  verify ≈336/193 µs. The amount response uses a full-field uniform
+  mask (canonical 25-bit words `< q`), statistically hiding the 20-bit
+  amount; small secret blocks keep the bounded masks. Tests: v9 total
+  20 in-crate (11 engine/proof + 2 mixed + 7 transfer; full 28,361 B
+  mutation stride) + 4 mixed and 2 engine integration, dev+release
+  green. The bit block is omitted until a
+  verifier-enforced range equation consumes it (O-RANGE unchanged).
+- v9 transfer balance landed (`src/v9/transfer.rs`): all input/output
+  note equations plus an aggregate balance equation under one challenge.
+  The aggregate `t1` is recomputed from the same responses against
+  `Σcv_in − Σcv_out − fee`; no caller-supplied `Δe`. Wire **44,659 B
+  1×1 / 60,923 B 1×2 / 89,251 B 2×2 / 356,803 B 8×8**; release 1×2
+  prove/verify ≈1.49/0.79 ms, 2×2 ≈2.15/1.14 ms, 8×8 ≈8.69/4.16 ms.
+  7 in-crate tests
+  including an unchecked-prover imbalance rejection; dev+release green.
+- v9 chain note/transfer/tx model (`sq-chain/src/v9.rs`, not wired):
+  20-wide ternary keys, noisy addresses/serials, noisy value/note
+  commitments, amount codec, end-to-end note and `V9Transfer`
+  prove/verify; `V9Tx::validate_linear` checks the transfer proof,
+  Merkle paths and serial/spent set, while `validate_consensus` returns
+  `RangeUnsupported` (O-RANGE). 7 tests; chain suite 64. Fuzz: v9
+  parse 61.8M + 9.7M seeded runs, transfer verify 400k runs, 0 crashes.
+  Production tx/ledger/wallet wiring remains; v9 is not labelled
+  128-bit or wired into v8 validation.
+- 128-bit PQ program started (`docs/security-128.md`, `docs/v9-mlwe.md`):
+  official `lattice-estimator` run (numeric Sage shim) shows v8's digest
+  fixed point already gives 2^-128 quantum existential soundness, while
+  zero-noise commitments are the weak hiding leg. v9 MLWE parameters
+  frozen in `src/params_v9.rs` (q=33,553,537; D=64; 20×20 square; ternary
+  w; noise U[-5,5]; 25-bit masks; 8065 B wire) with estimator-priced
+  β=517 (≈137-bit quantum) for witness/keys, no admissible reduction for
+  mask recovery or binding. Engine/mixed/chain cutover is staged; v8
+  remains the live non-confidential wire until then.
+
 ## Unreleased — side-channel reduction + testnet-0 paper trail (WS4/WS2/WS1.1)
 
 - `inner_prod` reduces via exact branchless Barrett (`|acc| < 2^40`,

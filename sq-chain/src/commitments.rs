@@ -24,6 +24,7 @@ use sq_pq::ring::{Poly, NCOEFFS};
 
 use crate::keys::Address;
 use crate::{MAX_AMOUNT, MAX_FEE};
+use std::sync::OnceLock;
 
 /// NUMS seeds for the chain matrices (hashed to 32 B for `derive_matrix`).
 pub const VALUE_MATRIX_SEED: &[u8] = b"0l0-chain/value-commitment/v0";
@@ -44,22 +45,30 @@ pub fn chain_matrix(seed: &[u8]) -> MatrixA {
     sq_pq::commit::derive_matrix(&hash(seed)).expect("chain matrix derives")
 }
 
-/// Value-commitment matrix.
+/// Cached chain matrices: the NUMS derivations are pure functions of
+/// public seeds, so re-deriving them per prove/verify call (measured
+/// 224 µs each) is pure waste. Copy-on-return keeps the API unchanged
+/// (23 KB memcpy ≪ 224 µs XOF expansion).
+static VALUE_CACHE: OnceLock<MatrixA> = OnceLock::new();
+static NOTE_CACHE: OnceLock<MatrixA> = OnceLock::new();
+static ADDR_LINK_CACHE: OnceLock<MatrixA> = OnceLock::new();
+
+/// Value-commitment matrix (cached NUMS).
 #[must_use]
 pub fn value_matrix() -> MatrixA {
-    chain_matrix(VALUE_MATRIX_SEED)
+    *VALUE_CACHE.get_or_init(|| chain_matrix(VALUE_MATRIX_SEED))
 }
 
-/// Note-commitment matrix.
+/// Note-commitment matrix (cached NUMS).
 #[must_use]
 pub fn note_matrix() -> MatrixA {
-    chain_matrix(NOTE_MATRIX_SEED)
+    *NOTE_CACHE.get_or_init(|| chain_matrix(NOTE_MATRIX_SEED))
 }
 
 /// Address-link matrix (maps zero-padded `pk` into note space).
 #[must_use]
 pub fn addr_link_matrix() -> MatrixA {
-    chain_matrix(ADDR_LINK_MATRIX_SEED)
+    *ADDR_LINK_CACHE.get_or_init(|| chain_matrix(ADDR_LINK_MATRIX_SEED))
 }
 
 /// Ternary note randomness (10 polys, `‖·‖∞ ≤ 1`).

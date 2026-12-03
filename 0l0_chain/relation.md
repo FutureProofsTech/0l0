@@ -36,10 +36,15 @@ of spent serials (below).
 
 ## 4. Nullifiers
 
-Serial for spending with key `sk`: `N = A_n·sk ∈ R_q^2` (fixed public
-`A_n`). Deterministic per key (double-spend detectable), unlinkable to
-any `(cv, cm)` without recovering `sk` (ternary-secret leg). Freshness:
-ledger rejects duplicate `N`.
+Serial for spending with key `sk` on chain `cid`:
+`N = A_n(cid)·sk ∈ R_q^3` (`A_n` = 3×4 NUMS submatrix seeded by
+`H(seed ‖ cid)`). Deterministic per (key, chain) — double-spend
+detectable, and one key yields different serials on different chains
+(no cross-network collision). Unlinkable to any `(cv, cm)` without
+recovering `sk` (ternary-secret leg — but the serial is LINEAR in
+`sk`, not a PRF: key relations stay visible through public serials).
+Ledger keys serials by domain-tagged `serial_id`. Freshness: ledger
+rejects duplicate `N`.
 
 NOTE (design consequence): one key ⇒ one serial ⇒ one spend EVER per key
 under this exact scheme. Key rotation per note is REQUIRED (each received

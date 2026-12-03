@@ -36,6 +36,26 @@
   soundness is the owner-accepted level, below the former `2^-128`
   target; QROM stays heuristic — `docs/qrom.md`).
 
+### D6' soundness target (decision input — decided in Stage 2, not here)
+
+Challenge-space ceiling for `D = 64` (recomputed `log2(C(64,w)·2^w)`):
+
+| weight | bits/round | TAU=1 | TAU=2 |
+|---|---|---|---|
+| 26 (current) | 85.1 | `2^-85` | `2^-170` |
+| 40 | 97.8 | `2^-98` | `2^-196` |
+| 44 | 98.1 (max) | `2^-98` | `2^-196` |
+| 48 | 96.8 | `2^-97` | `2^-194` |
+
+Costs of moving (measure each in the bench harness before deciding):
+slack `MASK − RESP` must grow to `≥` weight (44 needs `≥ 44` vs 28
+today — acceptance rate falls, retries rise); `TAU = 2` doubles proof
+bytes (`≈ 2497 B` R*) and verify time; both change the lattice margins
+and the capacity table. Plan recommendation (owner to sign with the
+estimator report): weight `≈ 44` with `TAU = 2` for mainnet; at minimum
+the weight increase for Testnet-1. Do NOT decide before SR-3 — new
+dimensions change all costs.
+
 ## Budget (`1265 B`, was `1273 B` at v7, `3545 B` at v4/v6, `7361 B` at v3)
 
 - One round `H(t1)` digest (32 B) `‖ z (1200 B)` + challenge block 32
