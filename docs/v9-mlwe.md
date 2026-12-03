@@ -92,8 +92,8 @@ of the 20-bit amount; small secret blocks keep the bounded `±2^24`
 masks/bounds. Wire: **28,361 B input / 16,297 B output** (not the
 earlier ~30 KB estimate; the per-note proofs are separate). Measured release
 (`examples/bench_v9_mixed`, prepared): **prove ≈672 µs input / ≈392 µs
-output; verify ≈336 µs / ≈193 µs**. Tests: 2 in-crate mixed (plus the
-11 engine/proof and 8 transfer tests; 21 v9 in-crate total) and 4 integration
+output; verify ≈336 µs / ≈193 µs**. Tests: 2 in-crate mixed + 8 transfer in `sq-pq`,
+plus 21 `sq-pq-core` tests (18 engine/proof + 3 proptest), and 4 integration
 (`tests/v9_mixed.rs`: wire pins, determinism, entropy, statement/matrix
 binding, witness-class refusal; the unit sweep covers a byte-stride
 mutation over the full 28,361 B body) — green dev+release.

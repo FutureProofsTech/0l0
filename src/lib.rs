@@ -45,15 +45,14 @@
 )]
 
 pub mod commit;
-pub mod error;
-pub mod hash;
 pub mod mixed;
 pub mod params;
-pub mod params_v9;
 pub mod proof;
 pub mod prover;
 pub mod ring;
-pub mod transcript;
+
+// v9 no_std/no-alloc core (shared with `sq-pq-core`).
+pub use sq_pq_core::{error, hash, params_v9, transcript};
 #[cfg(feature = "std")]
 pub mod v9;
 pub mod verifier;

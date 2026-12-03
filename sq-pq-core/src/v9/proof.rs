@@ -177,8 +177,12 @@ pub const ZE_OFF: usize = ZW_OFF + Z_W_BYTES_V9;
 /// Salt offset.
 pub const SALT_OFF: usize = ZE_OFF + Z_E_BYTES_V9;
 
-const _: () = assert!(SALT_OFF + SALT_BYTES_V9 == PROOF_BYTES_V9 - 1);
-const _: () = assert!(MASK_BOUND_V9 == 1 << 24);
+const _: () = {
+    assert!(SALT_OFF + SALT_BYTES_V9 == PROOF_BYTES_V9 - 1);
+};
+const _: () = {
+    assert!(MASK_BOUND_V9 == 1 << 24);
+};
 
 /// Versioned v9 proof container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

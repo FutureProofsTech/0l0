@@ -77,22 +77,39 @@ pub const MAX_FEE_V9: u32 = 1 << 20;
 /// Amount headroom check basis: `(MAX_IN + MAX_OUT)·MAX_AMOUNT + fee`.
 pub const MAX_AMOUNT_V9: u32 = 1 << 20;
 
-const _: () = assert!(Q_V9 % 128 == 1, "NTT root of order 128 exists");
-const _: () = assert!(Q_V9.bit_width() == 25, "25-bit modulus, 25-bit packing");
-const _: () = assert!(
-    ((17 * MAX_AMOUNT_V9 as u64) + MAX_FEE_V9 as u64) < (Q_V9 as u64),
-    "amount sums must not wrap the v9 modulus"
-);
-const _: () = assert!(
-    (M_COLS_V9 * D_V9 * (PACK_BITS_V9 as usize)).is_multiple_of(8),
-    "exact 25-bit packing"
-);
-const _: () = assert!(
-    Z_W_BYTES_V9 == 4000 && Z_E_BYTES_V9 == 4000,
-    "v9 response blocks"
-);
-const _: () = assert!(PROOF_BYTES_V9 == 8065, "v9 wire size");
-const _: () = assert!(PROOF_BYTES_V9 <= 10_240, "10 KB envelope");
+const _: () = {
+    assert!(Q_V9 % 128 == 1, "NTT root of order 128 exists");
+};
+const _: () = {
+    assert!(Q_V9.bit_width() == 25, "25-bit modulus, 25-bit packing");
+};
+const _: () = {
+    assert!(
+        ((17 * MAX_AMOUNT_V9 as u64) + MAX_FEE_V9 as u64) < (Q_V9 as u64),
+        "amount sums must not wrap the v9 modulus"
+    );
+};
+const _: () = {
+    assert!(
+        (M_COLS_V9 * D_V9 * (PACK_BITS_V9 as usize)).is_multiple_of(8),
+        "exact 25-bit packing"
+    );
+};
+const _: () = {
+    assert!(
+        Z_W_BYTES_V9 == 4000 && Z_E_BYTES_V9 == 4000,
+        "v9 response blocks"
+    );
+};
+const _: () = {
+    assert!(PROOF_BYTES_V9 == 8065, "v9 wire size");
+};
+const _: () = {
+    assert!(PROOF_BYTES_V9 <= 10_240, "10 KB envelope");
+};
+
+/// Challenge weight (sparse ternary), frozen with the v9 parameters.
+pub const CHAL_WEIGHT_V9: usize = 26;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,33 @@
+[package]
+name = "sq-pq-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.97"
+description = "v9 no_std, no-alloc core: ring, commitments, R* proof/verify, hashing, transcript"
+license = "GPL-3.0-only"
+readme = "README.md"
+repository = "https://github.com/FutureProofsTech/0l0"
+keywords = ["post-quantum", "lattice", "no-std", "zero-knowledge"]
+categories = ["cryptography", "no-std"]
+
+[dependencies]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(kani)"] }
+unsafe_code = "forbid"
+warnings = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "deny"
+
+[lints.clippy]
+pedantic = "warn"
+nursery = "warn"
+cargo = "deny"
+correctness = "deny"
+suspicious = "deny"
+complexity = "warn"
+perf = "warn"
+style = "warn"
+
+[dev-dependencies]
+proptest = "1"

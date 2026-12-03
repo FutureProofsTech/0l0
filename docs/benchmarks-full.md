@@ -239,7 +239,7 @@ the Path-A range proof.
 
 | Gate | Result |
 |---|---|
-| Engine tests (release) | **162/162** in 47.7 s |
+| Engine tests (release) | **144 root + 21 core = 165/165** |
 | Legacy-feature tests | **169/169** |
 | Chain tests (release) | **64/64** in 0.97 s |
 | Clippy (all targets, legacy) | 0 errors |

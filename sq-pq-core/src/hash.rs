@@ -15,7 +15,7 @@
 //! double feedforward (`out[0..8] = s[0..8]^s[8..16]`,
 //! `out[8..16] = s[8..16]^root_cv`). Pinned against the official extended
 //! outputs (`xof_seek_kat`). Domain separation is by tag-prefixed preimage
-//! (`tag ‖ input`), so every [`xof_into`] caller keeps its own stream.
+//! (`tag ‖ input`), so every [`crate::hash::xof_into`] caller keeps its own stream.
 
 use crate::error::{Error, Result};
 

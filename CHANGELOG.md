@@ -1,5 +1,14 @@
 # Changelog (`0l0`)
 
+## Unreleased — v9 core split
+
+- Added `sq-pq-core`: `no_std`, no-alloc, no-unsafe v9 ring/commitment/
+  `R*` proof/verify + BLAKE3/transcript. `sq-pq` re-exports core; mixed/
+  transfer and `sq-chain` remain std/alloc.
+- Core: 21 tests (18 unit + 3 proptest), 3 Kani harnesses, no_std check.
+- Root 144 + core 21 = 165 engine tests; chain 64.
+- Strict clippy still fails (core 317, facade 640); no compliance claim.
+
 ## Unreleased — v9-only policy
 
 - v9 is now the only active protocol; v8 source/tests remain frozen as
@@ -54,8 +63,9 @@
   verify ≈336/193 µs. The amount response uses a full-field uniform
   mask (canonical 25-bit words `< q`), statistically hiding the 20-bit
   amount; small secret blocks keep the bounded masks. Tests: v9 total
-  21 in-crate (11 engine/proof + 2 mixed + 8 transfer; full 28,361 B
-  mutation stride) + 4 mixed and 2 engine integration, dev+release
+  v9 root 10 in-crate (2 mixed + 8 transfer; full 28,361 B mutation
+  stride) + 21 core tests (18 engine/proof + 3 proptest) + 4 mixed and
+  2 engine integration, dev+release
   green. The bit block is omitted until a
   verifier-enforced range equation consumes it (O-RANGE unchanged).
 - v9 transfer balance landed (`src/v9/transfer.rs`): all input/output

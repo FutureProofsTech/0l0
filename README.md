@@ -29,11 +29,12 @@
 > range** stack. The v8 `R_bin`/`R_mixed` text below is retained as
 > frozen historical context; it is no longer the development target.
 
-1. **`sq-pq` — a post-quantum ZK proof engine.** The active v9 stack uses
+1. **`sq-pq-core` + `sq-pq` — a post-quantum ZK proof engine.** The active v9 stack uses
    20×20 MLWE commitments over `R_q = Z_q[X]/(X⁶⁴+1)`: `R*` short-preimage
    proofs, per-note mixed proofs, and transfer-level balance plus Path-A
-   unit range equations. v8 `R_bin`/`R_mixed` are frozen historical
-   reference code.
+   unit range equations. `sq-pq-core` is the no_std/no-alloc proof core;
+   the `sq-pq` facade owns mixed/transfer. v8 `R_bin`/`R_mixed` are frozen
+   historical reference code.
 2. **`sq-chain` — a confidential-transfer layer.** v9 keys, noisy
    addresses/serials, notes, `V9Tx` with transfer proof + Merkle/nullifier/
    spent validation. The v8 validator is frozen historical code.

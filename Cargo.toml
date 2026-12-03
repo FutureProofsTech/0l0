@@ -10,6 +10,7 @@ keywords = ["zero-knowledge", "post-quantum", "lattice", "no-std"]
 categories = ["cryptography", "no-std"]
 
 [dependencies]
+sq-pq-core = { path = "sq-pq-core", version = "0.1.0" }
 
 [features]
 default = ["std"]

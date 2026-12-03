@@ -21,7 +21,9 @@ made from this point.
 
 ## Active v9 surface
 
-- `sq_pq::v9::ring` / `commit` / `proof` / `prover` / `verifier`:
+- `sq-pq-core`: no_std/no-alloc v9 ring, commitments, `R*` proof/verify,
+  BLAKE3, transcript (physical split, 2026-12-03).
+- `sq_pq::v9::ring` / `commit` / `proof` / `prover` / `verifier` (re-exported):
   20×20 MLWE engine, 8,065 B R* proof.
 - `sq_pq::v9::mixed`: per-note input/output proofs (28,361/16,297 B).
 - `sq_pq::v9::transfer`: transfer-level balance + Path-A unit range

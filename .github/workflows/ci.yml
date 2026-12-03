@@ -38,6 +38,14 @@ jobs:
       - run: cargo clippy --all-targets --locked
       - run: cargo fmt --check
       - run: cargo doc --no-deps --locked # intra-doc links rotted silently before
+      - name: v9 no_std core
+        run: |
+          cargo test --manifest-path sq-pq-core/Cargo.toml --locked
+          cargo test --release --manifest-path sq-pq-core/Cargo.toml --locked
+          cargo clippy --manifest-path sq-pq-core/Cargo.toml --all-targets --locked
+          cargo fmt --manifest-path sq-pq-core/Cargo.toml --check
+          cargo doc --manifest-path sq-pq-core/Cargo.toml --no-deps --locked
+          cargo check --manifest-path sq-pq-core/Cargo.toml --locked
       - run: cargo install --locked cargo-audit # not preinstalled on runners
       - run: cargo audit # no --locked flag exists; reads Cargo.lock by default
       - run: python3 tools/sbom.py && git diff --exit-code sbom.json

@@ -167,11 +167,18 @@ fn hedge_digest(
     Ok(hash(&input[..pos + 32]))
 }
 
-/// Sample `N` uniform polynomials with coefficients in `[-bound, bound]`.
-pub(crate) fn sample_masks<const NN: usize>(
-    seed: &[u8; 32],
-    bound: u32,
-) -> Result<[[u32; NCOEFFS]; NN]> {
+/// Sample `NN` uniform polynomials with coefficients in `[-bound, bound]`.
+///
+/// # Errors
+/// * [`Error::InvalidParams`] if `NN > 256` or `bound` is too large.
+///
+/// # Panics
+/// Never in practice: the fixed 34/512-byte streams are bounds-checked by
+/// construction.
+pub fn sample_masks<const NN: usize>(seed: &[u8; 32], bound: u32) -> Result<[[u32; NCOEFFS]; NN]> {
+    if bound > (u32::MAX - 1) / 2 {
+        return Err(Error::InvalidParams);
+    }
     let range: u32 = 2 * bound + 1;
     let rej: u64 = (u64::from(u32::MAX) / u64::from(range)) * u64::from(range);
     let mut out: [[u32; NCOEFFS]; NN] = [[0; NCOEFFS]; NN];

@@ -246,7 +246,7 @@ pub fn expand_challenge(seed: &[u8; 32]) -> Poly {
     if crate::hash::xof_into(seed, 0x50, &mut stream).is_err() {
         return [0; NCOEFFS];
     }
-    let weight: usize = crate::params::CHAL_WEIGHT;
+    let weight: usize = crate::params_v9::CHAL_WEIGHT_V9;
     let mut used: [bool; NCOEFFS] = [false; NCOEFFS];
     let mut out: Poly = [0; NCOEFFS];
     let mut placed: usize = 0;
@@ -416,7 +416,77 @@ mod tests {
                     nz += 1;
                 }
             }
-            assert_eq!(nz as usize, crate::params::CHAL_WEIGHT);
+            assert_eq!(nz as usize, crate::params_v9::CHAL_WEIGHT_V9);
+        }
+    }
+}
+
+#[cfg(kani)]
+mod kani_v9 {
+    use super::{add_mod, mul_mod, sub_mod, Q};
+
+    /// `add_mod` is exact on reduced inputs (`2·(Q−1) < 2^32`).
+    #[kani::proof]
+    fn h_v9_add_mod_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = add_mod(a, b);
+        assert!(s < Q);
+        assert_eq!(s, (a + b) % Q);
+    }
+
+    /// `sub_mod` is exact on reduced inputs.
+    #[kani::proof]
+    fn h_v9_sub_mod_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = sub_mod(a, b);
+        assert!(s < Q);
+        assert_eq!(s, (a + Q - b) % Q);
+    }
+
+    /// `mul_mod` is exact on reduced inputs (`(Q−1)² < 2^60`).
+    #[kani::proof]
+    fn h_v9_mul_mod_bounded() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(a < Q && b < Q);
+        let s: u32 = mul_mod(a, b);
+        assert!(s < Q);
+        assert_eq!(u64::from(s), (u64::from(a) * u64::from(b)) % u64::from(Q));
+    }
+}
+
+#[cfg(test)]
+mod proptests {
+    use super::{add_mod, mul_mod, sub_mod, Q};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn prop_add_mod(a in 0u32..Q, b in 0u32..Q) {
+            let s = add_mod(a, b);
+            prop_assert!(s < Q);
+            prop_assert_eq!(u64::from(s), (u64::from(a) + u64::from(b)) % u64::from(Q));
+        }
+
+        #[test]
+        fn prop_sub_mod(a in 0u32..Q, b in 0u32..Q) {
+            let s = sub_mod(a, b);
+            prop_assert!(s < Q);
+            prop_assert_eq!(
+                u64::from(s),
+                (u64::from(a) + u64::from(Q) - u64::from(b)) % u64::from(Q)
+            );
+        }
+
+        #[test]
+        fn prop_mul_mod(a in 0u32..Q, b in 0u32..Q) {
+            let s = mul_mod(a, b);
+            prop_assert!(s < Q);
+            prop_assert_eq!(u64::from(s), (u64::from(a) * u64::from(b)) % u64::from(Q));
         }
     }
 }

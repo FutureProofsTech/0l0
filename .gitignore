@@ -9,3 +9,4 @@ __pycache__/
 sq-chain/target
 mutants.out/
 mutants.out.old/
+sq-pq-core/target

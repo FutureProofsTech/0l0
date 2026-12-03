@@ -13,7 +13,7 @@
 
 ## Current (Phase 2 hardened, 2026-10-10)
 
-- `cargo test`: **162/162** green (dev+release; 23 binaries incl. the v9 engine + mixed + transfer suites); v4/v6 cutover 2026-10-10 — was
+- `cargo test`: **144 root + 21 core = 165/165** green (dev+release; 23 binaries incl. the v9 engine + mixed + transfer suites); v4/v6 cutover 2026-10-10 — was
   111/111 at v3/v5; v7 digest cutover + leaf-ref codec 2026-10-11; v8
   pack-block removal 2026-10-12) incl. exhaustive packer sweep, 10,120-bitflip sweep,
   26,120-mixed-in + 21,768-mixed-out-constrained sweeps + O-RANGE tripwire —
@@ -147,9 +147,9 @@ Full project benchmark report: [`docs/benchmarks-full.md`](benchmarks-full.md).
   blocks and prepared contexts; wire **28,361 B / 16,297 B**; release p50
   prove ≈672/392 µs, verify ≈336/193 µs. The amount response uses a
   full-field uniform mask (canonical 25-bit words < q) so it is
-  independent of the 20-bit amount; v9 has 21 in-crate tests total
-  (11 engine/proof + 2 mixed + 8 transfer) plus 4 mixed and 2 engine
-  integration tests (full-body byte-stride mutation included),
+  independent of the 20-bit amount; v9 root has 10 in-crate tests
+  (2 mixed + 8 transfer) plus 21 `sq-pq-core` tests (18 engine/proof +
+  3 proptest), 4 mixed and 2 engine integration tests (full-body byte-stride mutation included),
   dev+release green.
 - Transfer balance (`src/v9/transfer.rs`): per-note equations plus one
   aggregate balance equation under a single challenge; no

@@ -22,8 +22,8 @@ standard is met.
 | `unsafe_code` forbidden | **MET** | `#![forbid(unsafe_code)]` in both crates |
 | `panic = "abort"`, `opt=3`, `lto`, `cg=1` | **MET** | `Cargo.toml` |
 | `strip = true` | **MET (2026-12-03)** | release profile |
-| `no_std` core | **PARTIAL** | `sq-pq` is `no_std` with `--no-default-features`; v9 modules are `std`-gated and absent from that build |
-| no dynamic heap | **NOT MET** | v9 wire/proofs use `Vec`/`Box`; up to 558,915 B per transfer proof; chain uses `Vec`, `HashMap`, `Mutex`, `Arc` |
+| `no_std` core | **MET (proof core)** | `sq-pq-core` is `no_std`; mixed/transfer facade and `sq-chain` remain std/alloc by design |
+| no dynamic heap | **MET (proof core) / NOT MET (facade+chain)** | `sq-pq-core` has no `Vec`/`Box` in production; v9 transfer wire up to 558,915 B and chain ledger use `Vec`/`HashMap`/`Mutex`/`Arc` |
 | `deny(unsafe_code)` | **MET** | both crates |
 | pedantic/nursery/all | **MET** | CI `-D warnings`; `cargo` lint currently allowed |
 | `deny(clippy::cargo)` | **NOT MET** | package metadata (repository URL) incomplete; not enabled |
@@ -35,42 +35,44 @@ standard is met.
 | `deny(exhaustive_structs)` | **NOT MET** | 12 v9 public structs; many are constructed by `sq-chain` |
 | `deny(std_instead_of_core/alloc)` | **NOT MET** | v9 uses `std::` paths; chain is a std crate by design |
 | `deny(float_arithmetic)` | **PASS for production v9** | floats only in benchmark/test statistics |
-| Kani | **PARTIAL** | v8 harnesses exist (`src/prover.rs`, `src/ring.rs`); no v9 harnesses |
+| Kani | **PARTIAL** | v8 harnesses; **v9 core 3/3** (`add_mod`, `sub_mod`, `mul_mod`) verified |
 | Creusot | **NOT AVAILABLE** | `creusot` not installed |
 | AORAI | **NOT AVAILABLE** | no tool/integration present |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
-| proptest | **NOT PRESENT** | deterministic/property-style Rust tests only |
-| tarpaulin 100% | **NOT MET** | `cargo-tarpaulin 0.37.6` installed; no 100% path baseline |
+| proptest | **MET (v9 core)** | 3 ring-arithmetic property tests (`prop_add/sub/mul_mod`) |
+| tarpaulin 100% | **NOT MET** | baseline: root lib **81.60%**, `sq-pq-core` **72.02%** |
 | Loom | **NOT PRESENT** | no Loom model tests |
 | dudect | **PARTIAL** | v8 timing suite exists; v9 not dudect-profiled |
-| cargo-show-asm | **NOT AVAILABLE** | not installed |
+| cargo-show-asm | **AVAILABLE** | installed as `cargo asm`; used on v9 core challenge expansion |
 | speculative fences | **NOT POSSIBLE IN SAFE RUST** | requires asm/unsafe, violating `forbid(unsafe_code)` |
 | Ferrocene | **NOT AVAILABLE** | commercial/toolchain not installed |
 
-## Strict v9 clippy baseline
+## Strict v9 clippy baseline (after the core split)
 
-Command:
+Command: `tools/strict_v9.sh` (root facade) and the same gates on
+`sq-pq-core`.
 
-```text
-cargo clippy --lib -- -D clippy::unwrap_used -D clippy::expect_used \
-  -D clippy::indexing_slicing -D clippy::panic -D clippy::todo \
-  -D clippy::unimplemented -D clippy::unreachable -D clippy::as_conversions \
-  -D clippy::cast_lossless -D clippy::cast_possible_truncation \
-  -D clippy::cast_possible_wrap -D clippy::float_arithmetic \
-  -D clippy::missing_inline_in_public_items -D clippy::exhaustive_structs \
-  -D clippy::std_instead_of_core -D clippy::std_instead_of_alloc \
-  -D clippy::alloc_instead_of_core
-```
+| Crate | Errors | Main categories |
+|---|---:|---|
+| `sq-pq` facade (v8 + v9 mixed/transfer) | **640** | indexing 270, slicing 121, inline 112, `as` 77, expect 38, exhaustive 20 |
+| `sq-pq-core` | **317** | indexing 149, inline 49, `as` 36, slicing 28, expect 13, exhaustive 2 |
 
-Result: **916 errors total; 423 in `src/v9/`**. Breakdown (v9):
-- 191 indexing, 78 slicing
-- 69 missing `#[inline]`
-- 38 `expect` on `Result`
-- 34 `as` conversions
-- 12 exhaustive public structs
-- 1 std/alloc import
+The core split removes alloc/std from the proof core but **does not**
+yet satisfy the no-indexing/no-`as`/no-`expect` gates. This is the
+honest baseline.
 
-This is the honest baseline, not a pass.
+## Core split (2026-12-03)
+
+- **`sq-pq-core`**: `no_std`, no alloc, no unsafe. Contains the v9 ring,
+  commitments, 8,065 B `R*` wire, prover/verifier, BLAKE3 and transcript.
+  Verified by 21 in-crate tests (including 3 proptest properties), 3
+  Kani harnesses, and `cargo check` without std.
+- **`sq-pq`**: std/alloc facade. Re-exports the core; owns mixed-note
+  and transfer aggregation (wire/response `Vec`s).
+- **`sq-chain`**: std ledger/persistence/tx layer.
+
+This is the requested split; the facade and chain intentionally remain
+std/alloc.
 
 ## Blocking conflicts that need an owner decision
 
