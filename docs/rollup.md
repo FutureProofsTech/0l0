@@ -60,6 +60,13 @@ With a 10 MB block and batches of ~10,000 transfers:
 The on-chain block is no longer proof-bound; the 10 MB block is filled
 with compact diffs. Wire/DA capacity for the off-chain blobs is separate.
 
+At ~10k TPS the off-chain DA layer must carry roughly 30 KB/tx of note
+bodies (two outputs) plus witnesses/proofs on demand — on the order of
+**300 MB/s**. If all of that data must also be posted on L1, the 10 MB
+block cap returns and throughput collapses to the full-proof numbers in
+`docs/tps.md`. The rollup only reaches ~10k TPS with an off-chain or
+blob-based DA layer that actually sustains that bandwidth.
+
 ## Why this works
 
 The current L1 carries ~99 KB per 1×2 transaction: full commitments,
