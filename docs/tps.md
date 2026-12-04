@@ -74,10 +74,27 @@ batched block write is required. The in-memory note map also grows with
 the unspent set, so pruning/aggregation is a hard requirement for a
 long-running chain.
 
+## Rollup alternative
+
+The on-chain rollup in `docs/rollup.md` stores ~96 B of state diff per
+1-in-2-out transfer (one spent serial + two created note ids) plus an
+amortized batch header. At 10 MB / 10 s:
+
+```text
+10 MB / ~100 B ≈ 100,000 tx per block
+100,000 / 10 s ≈ 10,000 TPS
+```
+
+That is the settlement-layer ceiling; full note bodies, witnesses and
+v9 proofs move to the DA layer. It requires the optimistic challenge/DA
+machinery, not just the batch format.
+
 ## Practical answer
 
-- **Current single-threaded validator**: ~676 TPS for 1×2, ~490 for
-  2×2, ~132 for 8×8, before network/block limits.
+- **Current full-proof L1**: ~676 TPS for 1×2, ~490 for 2×2, ~132 for
+  8×8, before network/block limits.
+- **Rollup settlement L1**: ~10,000 TPS at 10 MB / 10 s, because only
+  ~100 B of state diff hits L1 per transfer.
 - **8-core patched parallel verifier**: ~3.8k / 2.7k / 0.74k TPS for
   1×2 / 2×2 / 8×8, if the link and block size allow it.
 - **1 Gb/s network**: ~1.27k / 894 / 224 TPS respectively.

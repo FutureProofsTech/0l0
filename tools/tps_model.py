@@ -51,6 +51,13 @@ def tps(shape: Shape, block_bytes: int, network_gbps: float) -> dict[str, float]
 def main() -> None:
     print(f"cores={CORES} efficiency={EFFICIENCY:.0%} block={BLOCK_SECONDS}s "
           f"network={NETWORK_GBPS:g} Gb/s")
+    print("\nrollup settlement (96 B diff + 141 B header / batch):")
+    for mb in (1, 10, 100):
+        per_tx = 96.0 + 141.0 / 10_000.0
+        rollup = mb * 1_000_000 / per_tx / BLOCK_SECONDS
+        print(f"  {mb:>4} MB block: {rollup:>10.0f} TPS "
+              f"(~{mb * 1_000_000 / per_tx:,.0f} tx/block)")
+
     for shape in SHAPES:
         print(f"\n{shape.name}: {shape.wire_bytes} B, verify {shape.verify_ms} ms")
         for mb in (1, 10, 100, 1000):

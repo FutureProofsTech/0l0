@@ -31,6 +31,7 @@ pub mod merkle;
 pub mod nullifier;
 pub mod proof;
 pub mod real;
+pub mod rollup;
 #[path = "tx_v9.rs"]
 pub mod tx;
 #[path = "ledger.rs"]

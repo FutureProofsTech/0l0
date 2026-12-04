@@ -30,6 +30,8 @@ made from this point.
   equations; 69,923–558,915 B depending on shape.
 - `sq_chain::tx` / `ledger` / `wallet`: live v9 transaction pipeline,
   persistent note/spent storage, and v9 key rotation.
+- `sq_chain::rollup`: compact rollup settlement state (optimistic L1
+  direction; see `docs/rollup.md`).
 - `sq_chain::v9`: 20-wide keys, noisy addresses/serials, notes,
   `V9Transfer`, `V9Tx`, Merkle/nullifier/spent validation.
 - `docs/v9-mlwe.md`, `docs/security-128.md`,

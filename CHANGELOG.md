@@ -1,5 +1,14 @@
 # Changelog (`0l0`)
 
+## Unreleased — rollup settlement skeleton
+
+- New `sq-chain::rollup`: compact batch header + state diff (~96 B per
+  1-in-2-out transfer), DA commitment, append-only note/spent Merkle
+  roots, batch-chain validation, wire codec and adversarial length caps.
+- `docs/rollup.md`: optimistic rollup design, 10 MB/10 s ≈ 10k TPS
+  settlement ceiling, DA/challenge/bridge work remaining.
+- `docs/tps.md` + `tools/tps_model.py` updated with rollup numbers.
+
 ## Unreleased — formal toolchain install
 
 - Sage 10.10 installed via conda-forge (`/home/workstation/miniforge3/envs/sage`);
