@@ -78,7 +78,7 @@ use sq_pq::v9::commit::{
 };
 use sq_pq::v9::mixed::{
     prepare_in, prepare_out, prove_in_prepared, verify_in_prepared, MatsIn, MatsOut, MixedProofIn,
-    StmtIn, StmtOut, WitnessIn, WitnessOut,
+    PreparedIn, PreparedOut, StmtIn, StmtOut, WitnessIn, WitnessOut,
 };
 use sq_pq::v9::prover::flat_commitment;
 use sq_pq::v9::ring::{add_mod, centered, Poly, NCOEFFS, Q};
@@ -849,10 +849,10 @@ impl V9Transfer {
         ctx: &[u8],
         entropy: &[u8; 32],
     ) -> Result<TransferProof> {
-        let (pin, pout) = prepared_pair(chain_id)?;
+        let pair = prepared_pair(chain_id)?;
         prove_transfer(
-            &pin,
-            &pout,
+            &pair.0,
+            &pair.1,
             &self.statement(),
             &self.witness()?,
             salt,
@@ -873,8 +873,8 @@ pub fn verify_transfer_model(
     proof: &TransferProof,
     ctx: &[u8],
 ) -> Result<()> {
-    let (pin, pout) = prepared_pair(chain_id)?;
-    verify_transfer(&pin, &pout, stmt, proof, ctx)
+    let pair = prepared_pair(chain_id)?;
+    verify_transfer(&pair.0, &pair.1, stmt, proof, ctx)
 }
 
 /// v9 tx input: note opening + membership path.
@@ -1121,13 +1121,33 @@ impl V9Tx {
     }
 }
 
+/// Prepared transfer contexts per chain id (bounded; clear-on-overflow).
+const PREPARED_CACHE_MAX: usize = 8;
+
+type PreparedPair = (PreparedIn, PreparedOut);
+
+fn prepared_cache() -> &'static Mutex<HashMap<Vec<u8>, Arc<PreparedPair>>> {
+    static CACHE: OnceLock<Mutex<HashMap<Vec<u8>, Arc<PreparedPair>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[allow(clippy::large_stack_frames)]
-fn prepared_pair(
-    chain_id: &[u8],
-) -> Result<(sq_pq::v9::mixed::PreparedIn, sq_pq::v9::mixed::PreparedOut)> {
+fn prepared_pair(chain_id: &[u8]) -> Result<Arc<PreparedPair>> {
+    if let Ok(cache) = prepared_cache().lock() {
+        if let Some(hit) = cache.get(chain_id) {
+            return Ok(Arc::clone(hit));
+        }
+    }
     let mi = mixed_mats(chain_id)?;
     let mo = MatsOut::from_boxed(mi.av.clone(), mi.am.clone(), mi.apk.clone());
-    Ok((prepare_in(&mi), prepare_out(&mo)))
+    let pair: Arc<PreparedPair> = Arc::new((prepare_in(&mi), prepare_out(&mo)));
+    if let Ok(mut cache) = prepared_cache().lock() {
+        if cache.len() >= PREPARED_CACHE_MAX {
+            cache.clear();
+        }
+        cache.insert(chain_id.to_vec(), Arc::clone(&pair));
+    }
+    Ok(pair)
 }
 
 /// Build the five v9 mixed matrices for a chain id from the chain NUMS
@@ -1162,10 +1182,9 @@ pub fn prove_note(
     ctx: &[u8],
     entropy: &[u8; 32],
 ) -> Result<MixedProofIn> {
-    let mats = mixed_mats(chain_id)?;
-    let prep = prepare_in(&mats);
+    let pair = prepared_pair(chain_id)?;
     prove_in_prepared(
-        &prep,
+        &pair.0,
         &note.witness()?,
         &note.statement(),
         salt,
@@ -1181,9 +1200,8 @@ pub fn prove_note(
 /// * Matrix derivation failure (unreachable for the frozen sizes).
 #[inline]
 pub fn verify_note(chain_id: &[u8], stmt: &StmtIn, proof: &MixedProofIn, ctx: &[u8]) -> Result<()> {
-    let mats = mixed_mats(chain_id)?;
-    let prep = prepare_in(&mats);
-    verify_in_prepared(&prep, stmt, proof, ctx)
+    let pair = prepared_pair(chain_id)?;
+    verify_in_prepared(&pair.0, stmt, proof, ctx)
 }
 
 fn ternary_noise(seed: &[u8; 32], domain: u8) -> Vec<Poly> {
@@ -1445,6 +1463,17 @@ mod tests {
             let _ = serial_matrix(&cid).expect("matrix");
         }
         assert_eq!(m1, serial_matrix(b"cache-v9").expect("matrix"));
+    }
+
+    #[test]
+    fn prepared_context_cache_is_stable() {
+        run_big(|| {
+            let a = prepared_pair(b"cache-v9-prepared-A").expect("A");
+            let b = prepared_pair(b"cache-v9-prepared-A").expect("A again");
+            assert!(Arc::ptr_eq(&a, &b));
+            let c = prepared_pair(b"cache-v9-prepared-B").expect("B");
+            assert!(!Arc::ptr_eq(&a, &c));
+        });
     }
 }
 

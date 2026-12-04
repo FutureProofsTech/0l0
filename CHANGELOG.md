@@ -1,5 +1,21 @@
 # Changelog (`0l0`)
 
+## Unreleased — live v9 hardening
+
+- CI now compiles all fuzz targets per commit; a nightly `kani-fuzz`
+  workflow runs the 14-harness Kani suite and short v9 fuzz smoke.
+- Prepared transfer contexts are cached per chain id (bounded, clear on
+  overflow) for transfer prove/verify and note prove/verify; repeated
+  validation no longer rebuilds the NTT contexts.
+- Adversarial live-v9 tests: output `cm`/recipient/fee/chain-id tamper,
+  duplicate serials, malformed wire truncations, unknown/duplicate ledger
+  notes, torn spent files, multi-note path replay, chain-bound serials,
+  and receipt-noise tamper.
+- `cargo-fuzz` live target re-aimed at `sq_chain::tx::TransferTx` with
+  12.68M parse executions and 33k transfer-verify executions, 0 crashes.
+- `cargo-mutants` live gate: tx 138 (71 caught / 67 unviable), ledger 65
+  (35/30), wallet 14 (5/9), 0 missed; nightly CI job added.
+
 ## Unreleased — live v9 fuzz targets
 
 - `tx_deserialize` now fuzzes the live `sq_chain::tx::TransferTx` codec

@@ -38,6 +38,8 @@ jobs:
       - run: cargo clippy --all-targets --locked
       - name: strict v9 gates (default attrs)
         run: ./tools/strict_v9.sh
+      - name: fuzz targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins
       - run: cargo fmt --check
       - run: cargo doc --no-deps --locked # intra-doc links rotted silently before
       - name: v9 no_std core

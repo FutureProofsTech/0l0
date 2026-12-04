@@ -1,0 +1,42 @@
+# Nightly formal/fuzz gate (not per-commit): Kani harnesses + fuzz smoke.
+name: kani-fuzz
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  kani:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+      - name: v9 Kani suite
+        run: ./tools/kani_v9.sh
+
+  mutants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.99.0
+      - name: Install cargo-mutants
+        run: cargo install --locked cargo-mutants
+      - name: Live v9 mutation gate
+        run: ./tools/mutants_v9.sh
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install cargo-fuzz
+        run: cargo install --locked cargo-fuzz
+      - name: Short v9 fuzz smoke
+        run: ./tools/fuzz_v9.sh 10 5

@@ -80,6 +80,7 @@ crates construct values without struct literals.
 |---|---|
 | `tools/kani_v9.sh` | 7 core + 2 facade + 5 chain Kani harnesses |
 | `tools/fuzz_v9.sh` | short live v9 tx/verifier fuzz smoke |
+| `tools/mutants_v9.sh` | mutation gate for live v9 tx/ledger/wallet |
 | `tools/smt_v9.sh` | Z3 `unsat` for both Path-A quadratic cases + SymPy exact checks |
 | `tools/aorai_v9.sh` | AORAI/WP range-call-order proof with negative control |
 | `tools/loom_v9.sh` | Loom permutation check of the chain serial cache |

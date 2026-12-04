@@ -112,6 +112,81 @@ fn wallet_ledger_body() {
 }
 
 #[test]
+fn live_adversarial_bindings() {
+    run_big(live_adversarial_body);
+}
+
+fn live_adversarial_body() {
+    let dir = scratch("adversarial");
+    let mut ledger = sq_chain::ledger::FileLedger::open(&dir).expect("ledger");
+    let note = build_note(1000, &[41; 32], &[42; 32], CHAIN).expect("note");
+    let leaf = ledger
+        .insert_note(&NoteRecord::new(note.cv, note.cm, note.pk.0))
+        .expect("insert");
+    let path = ledger.path(&leaf).expect("path");
+    let out = build_output(993, &note.pk.0, &[43; 32]).expect("output");
+    let inputs = vec![V9TxInput::new(note, path)];
+    let outputs = vec![out];
+    let mut tx = None;
+    for i in 0..200u32 {
+        if let Ok(candidate) = TransferTx::prove(
+            inputs.clone(),
+            outputs.clone(),
+            7,
+            CHAIN,
+            &ledger.root(),
+            &salt(i),
+            &ENTROPY,
+        ) {
+            tx = Some(candidate);
+            break;
+        }
+    }
+    let tx = tx.expect("proof");
+    tx.validate(&ledger).expect("honest");
+
+    let mut bad = tx.clone();
+    bad.outputs[0].cm[0][0] ^= 1;
+    assert!(bad.validate(&ledger).is_err());
+    let mut bad = tx.clone();
+    bad.outputs[0].recipient[0][0] ^= 1;
+    assert!(bad.validate(&ledger).is_err());
+    let mut bad = tx.clone();
+    bad.fee += 1;
+    assert!(bad.validate(&ledger).is_err());
+    let mut bad = tx.clone();
+    bad.cid.push(0);
+    assert!(bad.validate(&ledger).is_err());
+    let mut bad = tx.clone();
+    bad.inputs[0].leaf[0] ^= 1;
+    assert_eq!(
+        bad.validate(&ledger),
+        Err(sq_chain::tx::TxError::BadMembership)
+    );
+    let mut bad = tx.clone();
+    bad.inputs.push(bad.inputs[0].clone());
+    assert_eq!(
+        bad.validate(&ledger),
+        Err(sq_chain::tx::TxError::DuplicateSerial)
+    );
+
+    let raw = tx.to_bytes();
+    for cut in [0, 1, 4, raw.len() / 2, raw.len() - 1] {
+        assert!(TransferTx::from_slice(&raw[..cut]).is_err(), "cut {cut}");
+    }
+    let mut bad_raw = raw.clone();
+    bad_raw[0] ^= 1;
+    assert!(TransferTx::from_slice(&bad_raw).is_err());
+    let mut bad_raw = raw;
+    let last = bad_raw.len() - 1;
+    bad_raw[last] ^= 1;
+    if let Ok(parsed) = TransferTx::from_slice(&bad_raw) {
+        assert!(parsed.validate(&ledger).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn v9_model_and_wallet_agree() {
     let note = build_note(500, &[21; 32], &[22; 32], CHAIN).expect("note");
     let mut wallet = Wallet::new();

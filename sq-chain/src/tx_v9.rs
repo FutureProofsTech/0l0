@@ -537,3 +537,152 @@ fn get_u32(raw: &[u8], pos: &mut usize) -> Result<u32, TxError> {
     *pos = end;
     Ok(u32::from_le_bytes(word))
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::many_single_char_names
+)]
+mod edge_tests {
+    use super::*;
+    use crate::merkle::MerklePath;
+    use crate::v9::{build_note, build_output, V9Serial, V9Tx, V9TxInput};
+    use sq_pq::v9::transfer::TransferProof;
+    use std::sync::OnceLock;
+
+    fn run_big(f: fn()) {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(f)
+            .expect("thread")
+            .join()
+            .expect("join");
+    }
+
+    fn valid_proof() -> TransferProof {
+        static P: OnceLock<TransferProof> = OnceLock::new();
+        P.get_or_init(|| {
+            let note = build_note(1000, &[51; 32], &[52; 32], b"shape").expect("note");
+            let out = build_output(993, &note.pk.0, &[53; 32]).expect("output");
+            let path = MerklePath {
+                siblings: [[0; 32]; TREE_DEPTH],
+                is_left: [false; TREE_DEPTH],
+            };
+            for i in 0..200u32 {
+                let mut salt = [0x61; 32];
+                salt[..4].copy_from_slice(&i.to_le_bytes());
+                if let Ok(tx) = V9Tx::prove(
+                    vec![V9TxInput::new(note.clone(), path.clone())],
+                    vec![out.clone()],
+                    7,
+                    b"shape",
+                    &[0; 32],
+                    &salt,
+                    &[0x62; 32],
+                ) {
+                    return tx.proof;
+                }
+            }
+            panic!("no proof");
+        })
+        .clone()
+    }
+
+    struct EmptyLedger;
+
+    impl LedgerView for EmptyLedger {
+        fn root(&self) -> [u8; 32] {
+            [0; 32]
+        }
+        fn contains_serial(&self, _id: &crate::nullifier::SerialId) -> bool {
+            false
+        }
+        fn get_note(&self, _leaf: &[u8; 32]) -> Option<NoteRecord> {
+            None
+        }
+    }
+
+    fn path() -> MerklePath {
+        MerklePath {
+            siblings: [[0; 32]; TREE_DEPTH],
+            is_left: [false; TREE_DEPTH],
+        }
+    }
+
+    fn zero() -> Commitment {
+        [[0; POLY_LEN]; 20]
+    }
+
+    fn input() -> TxInput {
+        TxInput::new([0; 32], V9Serial(zero()), path())
+    }
+
+    fn output() -> TxOutput {
+        TxOutput::new(zero(), zero(), zero(), 0)
+    }
+
+    fn tx(n_in: usize, n_out: usize, fee: u32) -> TransferTx {
+        TransferTx {
+            cid: vec![1, 2, 3],
+            root: [0; 32],
+            inputs: vec![input(); n_in],
+            outputs: vec![output(); n_out],
+            fee,
+            proof: valid_proof(),
+        }
+    }
+
+    #[test]
+    fn shape_boundaries_are_exact() {
+        run_big(shape_boundaries_body);
+    }
+
+    fn shape_boundaries_body() {
+        let ledger = EmptyLedger;
+        for (n_in, n_out) in [(0, 1), (9, 1), (1, 0), (1, 9)] {
+            let t = tx(n_in, n_out, 0);
+            assert!(matches!(t.statement(&ledger), Err(TxError::Shape)));
+            assert_eq!(t.validate(&ledger), Err(TxError::Shape));
+        }
+        let t = tx(1, 1, V9_MAX_FEE + 1);
+        assert!(matches!(t.statement(&ledger), Err(TxError::Shape)));
+        assert_eq!(t.validate(&ledger), Err(TxError::Shape));
+        // Exact caps are shape-valid; they fail later on unknown notes.
+        let t = tx(8, 8, V9_MAX_FEE);
+        assert!(!matches!(t.statement(&ledger), Err(TxError::Shape)));
+        assert_ne!(t.validate(&ledger), Err(TxError::Shape));
+    }
+
+    #[test]
+    fn body_shape_boundaries_are_exact() {
+        run_big(body_shape_boundaries_body);
+    }
+
+    fn body_shape_boundaries_body() {
+        for (n_in, n_out) in [(0, 1), (9, 1), (1, 0), (1, 9)] {
+            let body = tx(n_in, n_out, 0).body_bytes();
+            assert!(TransferTx::parse_body(&body).is_err(), "{n_in}x{n_out}");
+        }
+        let body = tx(8, 8, 0).body_bytes();
+        assert!(TransferTx::parse_body(&body).is_ok());
+    }
+
+    #[test]
+    fn proof_counts_must_match_body_counts() {
+        run_big(proof_counts_body);
+    }
+
+    fn proof_counts_body() {
+        let t = tx(1, 1, 0);
+        let mut one_two = t.clone();
+        one_two.outputs.push(output());
+        let encoded = one_two.to_bytes();
+        assert!(TransferTx::from_slice(&encoded).is_err());
+        let mut two_one = t;
+        two_one.inputs.push(input());
+        let encoded = two_one.to_bytes();
+        assert!(TransferTx::from_slice(&encoded).is_err());
+    }
+}

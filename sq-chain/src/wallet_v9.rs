@@ -198,6 +198,36 @@ mod tests {
     }
 
     #[test]
+    fn serial_is_chain_bound() {
+        let mut w = Wallet::new();
+        let i = w.receive(&[7; 32]).expect("receive");
+        let a = w.serial(i, b"chain-A").expect("A");
+        let b = w.serial(i, b"chain-B").expect("B");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn receipt_rejects_noise_tamper() {
+        let (_, pk) = fresh_key(&[8; 32]).expect("key");
+        let note = crate::v9::build_note(100, &[8; 32], &[9; 32], b"chain").expect("note");
+        let mut ev = note.ev;
+        ev[0][0] = u32::from(ev[0][0] == 0);
+        assert_eq!(
+            verify_note_opening(
+                note.amount,
+                &note.rv,
+                &note.rm,
+                &ev,
+                &note.em,
+                &pk,
+                &note.cv,
+                &note.cm
+            ),
+            Err(WalletError::OpeningMismatch)
+        );
+    }
+
+    #[test]
     fn receipt_verification_refuses_lies() {
         let (sk, pk) = fresh_key(&[5; 32]).expect("key");
         let note = crate::v9::build_note(100, &[5; 32], &[6; 32], b"chain").expect("note");

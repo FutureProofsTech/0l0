@@ -44,7 +44,8 @@ made from this point.
 3. ~~Production `tx`/ledger/wallet wiring for v9.~~ **Done:** live
    `sq_chain::tx`/`ledger`/`wallet` are v9-native; v8 remains under
    `v8_tx`/`v8_ledger`/`v8_wallet` as frozen reference.
-4. Prepared-context/matrix caching for v9 chain operations.
+4. ~~Prepared-context/matrix caching for v9 chain operations.~~ **Done:**
+   cached per chain id (bounded) for transfer and note prove/verify.
 5. PRF-derived key/serial noise separation review.
 6. ~~v9 vectors and Python differential model.~~ **Done:** differentials
    are byte-identical (6/6 proof, 1/1 bin, 1/1 mixed).

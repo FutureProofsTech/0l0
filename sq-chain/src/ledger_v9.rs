@@ -395,3 +395,116 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod edge_tests {
+    use super::*;
+    use crate::merkle::verify_path;
+
+    fn scratch(name: &str) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "sq-chain-v9-ledger-edge-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        p
+    }
+
+    fn rec(seed: u32) -> NoteRecord {
+        NoteRecord::new(
+            [[seed; POLY_LEN]; 20],
+            [[seed + 1; POLY_LEN]; 20],
+            [[seed + 2; POLY_LEN]; 20],
+        )
+    }
+
+    #[test]
+    fn record_layout_and_len_are_exact() {
+        assert_eq!(POLY_LEN, 64);
+        assert_eq!(COMMITMENT_LEN, 5_120);
+        assert_eq!(NOTE_RECORD_LEN, 15_392);
+        let dir = scratch("len");
+        let mut ledger = FileLedger::open(&dir).expect("open");
+        assert_eq!(ledger.len(), 0);
+        assert!(ledger.is_empty());
+        let _ = ledger.insert_note(&rec(1)).expect("insert");
+        assert_eq!(ledger.len(), 1);
+        assert!(!ledger.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn record_fields_roundtrip_exactly() {
+        let dir = scratch("fields");
+        let r = rec(41);
+        let leaf;
+        {
+            let mut ledger = FileLedger::open(&dir).expect("open");
+            leaf = ledger.insert_note(&r).expect("insert");
+            assert_eq!(LedgerView::root(&ledger), FileLedger::root(&ledger));
+        }
+        let ledger = FileLedger::open(&dir).expect("reopen");
+        assert_eq!(ledger.get_note(&leaf), Some(r));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_and_unknown_are_rejected() {
+        let dir = scratch("dup");
+        let mut ledger = FileLedger::open(&dir).expect("open");
+        let r = rec(7);
+        let leaf = ledger.insert_note(&r).expect("first");
+        assert!(matches!(
+            ledger.insert_note(&r),
+            Err(LedgerError::DuplicateNote)
+        ));
+        assert!(matches!(
+            ledger.path(&[0xAA; 32]),
+            Err(LedgerError::UnknownNote)
+        ));
+        assert!(ledger.get_note(&leaf).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn torn_spent_fails_closed() {
+        let dir = scratch("torn-spent");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(SPENT_FILE), [0u8; 3]).expect("write");
+        assert!(matches!(
+            FileLedger::open(&dir),
+            Err(LedgerError::TornFile { .. })
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multi_note_paths_survive_reopen() {
+        let dir = scratch("multi");
+        let mut leaves = Vec::new();
+        {
+            let mut ledger = FileLedger::open(&dir).expect("open");
+            for seed in 1..=3 {
+                leaves.push(ledger.insert_note(&rec(seed)).expect("note"));
+            }
+            let root = ledger.root();
+            for leaf in &leaves {
+                let path = ledger.path(leaf).expect("path");
+                assert!(verify_path(leaf, &path, &root));
+            }
+        }
+        let ledger = FileLedger::open(&dir).expect("reopen");
+        let root = ledger.root();
+        for leaf in &leaves {
+            assert!(ledger.get_note(leaf).is_some());
+            let path = ledger.path(leaf).expect("path after reopen");
+            assert!(verify_path(leaf, &path, &root));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

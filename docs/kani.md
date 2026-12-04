@@ -47,3 +47,6 @@ separate packages.
 - The one-polynomial pack/unpack harness is the slowest (≈7 minutes cold);
   cached reruns are fast.
 - Harnesses are `cfg(kani)` only and add no dependencies to normal builds.
+- CI: the per-commit job compiles all fuzz targets; the nightly
+  `kani-fuzz` workflow runs this Kani suite, a short v9 fuzz smoke, and
+  the live v9 mutation gate.
