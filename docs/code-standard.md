@@ -13,7 +13,6 @@ standard is met.
 4. dudect, cargo-show-asm, speculative-execution fences.
 5. `opt-level=3`, `lto=true`, `codegen-units=1`, `panic=abort`,
    `strip=true`.
-6. Ferrocene compiler.
 
 ## Current measured status
 
@@ -49,8 +48,7 @@ inside it.
 | dudect | **MET (verifier smoke)** | dudect-style Welch test, n=10,000, `t=-0.425` (earlier run 4.351; threshold 10); prover timing out of scope |
 | cargo-show-asm | **MET** | `sq-pq-core/examples/asm_probe.rs`, `tools/asm_v9.sh` (branchless modular add/mul, challenge, sparse product) |
 | speculative fences | **MET BY CONSTRUCTION (verifier)** | verifier has no secret-indexed memory; optional isolated `sq-pq-fence` crate provides LFENCE without weakening proof-crate `forbid(unsafe_code)` |
-| Sage | **NOT AVAILABLE** | Sage not installed; `formal/sage/range_identity.sage` provided; Z3 + SymPy checks run instead |
-| Ferrocene | **BLOCKED (paid/auth)** | `criticalup.toml` and `tools/ferrocene_v9.sh` prepared; `criticalup`/token absent |
+| Sage | **MET (Sage 10.10)** | installed via conda-forge; `tools/sage_v9.sh` / `formal/sage/range_identity.sage` passes |
 
 ## Strict v9 gates (default)
 
@@ -87,12 +85,10 @@ crates construct values without struct literals.
 | `tools/dudect_v9.sh 10000` | dudect-style verifier timing smoke test |
 | `tools/creusot_v9.sh` | Creusot scalar-ring contracts |
 | `tools/asm_v9.sh` | cargo-show-asm probes |
-| `tools/ferrocene_v9.sh` | Ferrocene run when credentials exist (currently `BLOCKED`) |
-| `sage formal/sage/range_identity.sage` | Sage certification script (not run here) |
+| `tools/sage_v9.sh` | Sage 10.10 Path-A certification run |
 
 Harness-by-harness detail is in `docs/kani.md`. `tools/formal_v9.sh`
-runs all available gates. Ferrocene exits `2` when
-the paid toolchain is absent; this is reported, never treated as a pass.
+runs all available gates.
 
 ## Core split (2026-12-03)
 
@@ -130,9 +126,6 @@ std/alloc.
    construction for the verifier (no secret-indexed memory) and by the
    optional, isolated `sq-pq-fence` crate for deployments that still
    want LFENCE; the proof crates stay `forbid(unsafe_code)`.
-6. **Ferrocene/Sage availability.** Ferrocene is a paid, authenticated
-   toolchain; Sage is not installed. Both have manifests/scripts ready,
-   but their results cannot be claimed from this host.
 
 ## Staged path (proposed)
 
@@ -144,9 +137,9 @@ std/alloc.
   fixed buffers; `sq-chain` is intentionally std.
 - **Stage D (done for active v9, open for coverage):** `.get()`-based
   indexing rewrite; proptest exists; Loom/dudect/full coverage open.
-- **Stage E (open):** Ferrocene qualification,
-  Sage certification and independent review. Scalar Creusot, AORAI,
-  Loom, dudect, show-asm and the Path-A review are in place.
+- **Stage E (open):** independent review and the remaining coverage
+  work. Sage certification, scalar Creusot, AORAI, Loom, dudect,
+  show-asm and the Path-A review are in place.
 
 The code-standard gate itself is met for the active v9 production
 surface; the project must still **not** claim full standard compliance

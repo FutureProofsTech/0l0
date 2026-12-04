@@ -1,11 +1,11 @@
 # Sage Path-A checks
 
-Sage is not installed in this environment, so the certification script is
-provided but has not been run here. The same identities are executed by:
+Sage 10.10 is installed in `/home/workstation/miniforge3/envs/sage`
+(conda-forge) and the script passes via:
 
-- `formal/sympy/range_identity.py`
-- `formal/smt/range_identity_pos.smt2`
-- `formal/smt/range_identity_neg.smt2`
+```text
+tools/sage_v9.sh
+```
 
-Run `sage formal/sage/range_identity.sage` on a Sage-equipped host for the
-certification record.
+The same identities are also checked by SymPy and Z3. The script remains
+reproducible with `sage formal/sage/range_identity.sage` on any Sage host.

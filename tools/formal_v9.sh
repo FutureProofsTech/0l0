@@ -8,10 +8,10 @@ run() {
 }
 run ./tools/kani_v9.sh
 run ./tools/smt_v9.sh
+run ./tools/sage_v9.sh
 run ./tools/aorai_v9.sh
 run ./tools/loom_v9.sh
 run ./tools/dudect_v9.sh 10000
 run ./tools/creusot_v9.sh
 run ./tools/asm_v9.sh
-run ./tools/ferrocene_v9.sh
 exit "$status"

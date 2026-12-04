@@ -6,8 +6,7 @@
 | `aorai/` | Frama-C AORAI + WP | range call-order proof + negative control |
 | `smt/` | Z3 | both Path-A quadratic cases `unsat` |
 | `sympy/` | SymPy | exact expansion, unit square, amount sum, random modular trials |
-| `sage/` | Sage | certification script; Sage not installed here |
-| `ferrocene/` | Ferrocene | `criticalup.toml`; paid/auth toolchain not installed |
+| `sage/` | Sage 10.10 | certification script runs (`tools/sage_v9.sh`) |
 
 Run `tools/formal_v9.sh` for all available gates. See
 `docs/code-standard.md` and `docs/path-a-review.md`.

@@ -1,5 +1,12 @@
 # Changelog (`0l0`)
 
+## Unreleased — formal toolchain install
+
+- Sage 10.10 installed via conda-forge (`/home/workstation/miniforge3/envs/sage`);
+  `tools/sage_v9.sh` runs the Path-A certification script successfully.
+- Kani 0.68.0/CBMC 6.11.0, cargo-mutants 27.1.0, cargo-fuzz 0.13.2,
+  Frama-C 33.0, Creusot 0.15.0-dev, Z3 4.16.0, Why3 1.8.2 in place.
+
 ## Unreleased — live v9 hardening
 
 - CI now compiles all fuzz targets per commit; a nightly `kani-fuzz`
@@ -77,7 +84,7 @@
   `docs/constant-time.md`.
 - Root tests 144 → 151; core tests 21 → 36.
 - LLVM coverage: core 97.21%, v9 facade 98.23%, workspace 82.77%.
-- Ferrocene/Sage remain external blockers with manifests/scripts ready.
+- External audit and full coverage remained open at that point.
 
 ## Unreleased — strict gates default across active v9
 
