@@ -32,6 +32,8 @@ made from this point.
   persistent note/spent storage, and v9 key rotation.
 - `sq_chain::rollup`: compact rollup settlement state (optimistic L1
   direction; see `docs/rollup.md`).
+- `sq_chain::archive`: local content-addressed archive/DA blob store;
+  storage budgets in `docs/storage.md`.
 - `sq_chain::v9`: 20-wide keys, noisy addresses/serials, notes,
   `V9Transfer`, `V9Tx`, Merkle/nullifier/spent validation.
 - `docs/v9-mlwe.md`, `docs/security-128.md`,

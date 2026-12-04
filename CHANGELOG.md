@@ -1,5 +1,15 @@
 # Changelog (`0l0`)
 
+## Unreleased — rollup archive + storage model
+
+- New `sq-chain::archive::ArchiveStore`: content-addressed full-data blobs,
+  append-only file, fsync-on-put, torn-record fail-closed, reopen index.
+- `docs/storage.md`: per-class sizes and daily/yearly budgets; compact
+  diffs 83 MB/day vs full data 112 GB/day at 10 TPS, 11.2 TB/day at 1k
+  TPS, 112 TB/day at 10k TPS.
+- Recommends L1 compact diffs + DA challenge-window tier + cold archive,
+  not full data on every validator.
+
 ## Unreleased — rollup settlement skeleton
 
 - New `sq-chain::rollup`: compact batch header + state diff (~96 B per

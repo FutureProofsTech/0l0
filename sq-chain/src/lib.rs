@@ -5,8 +5,10 @@
 //! (`../0l0_chain/`).
 //!
 //! Contents: the live v9 transfer pipeline ([`tx`]), persistent v9 ledger
-//! ([`ledger`]), v9 wallet ([`wallet`]), the v9 key/note/statement model
-//! ([`v9`]), and the shared Merkle tree ([`merkle`]). Frozen v8 support
+//! ([`ledger`]), v9 wallet ([`wallet`]), compact rollup settlement
+//! ([`rollup`]) with a local blob archive ([`archive`]), the v9
+//! key/note/statement model ([`v9`]), and the shared Merkle tree
+//! ([`merkle`]). Frozen v8 support
 //! modules remain under [`commitments`], [`keys`], [`nullifier`],
 //! [`proof`], [`real`], [`v8_tx`], [`v8_ledger`] and [`v8_wallet`].
 //!
@@ -23,6 +25,7 @@
 
 #![cfg_attr(kani, allow(unstable_features, warnings))]
 
+pub mod archive;
 pub mod commitments;
 pub mod keys;
 #[path = "ledger_v9.rs"]

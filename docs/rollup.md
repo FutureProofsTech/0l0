@@ -110,6 +110,7 @@ must keep up. The 8-core CPU cost is no longer 1.5 ms proof verification
 per transfer; it is Merkle/state processing (`RollupState::apply`), which
 is much cheaper and parallelizable by batch.
 
+Storage budgets and the archive/DA tier are in `docs/storage.md`.
 The prototype currently clones the Merkle trees for atomic application;
 that is O(state size) per batch. A production implementation must use a
 transactional overlay or persistent tree before claiming the table above.
