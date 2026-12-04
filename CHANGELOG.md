@@ -1,5 +1,18 @@
 # Changelog (`0l0`)
 
+## Unreleased — wider v9 Kani
+
+- Core Kani 3 → 7: centered range/congruence, 6-bit reversal
+  involution, 64-coefficient modular addition, and one-polynomial
+  response pack/unpack roundtrip.
+- Facade Kani 0 → 2: Path-A unit-vector encoding and transfer wire
+  length bound.
+- Chain Kani 1 → 3: v9 amount decompose/recompose roundtrip and
+  `amount_elem` shape (plus the frozen v8 coefficient predicate).
+- `tools/kani_v9.sh` runs both suites; normal builds keep
+  `deny(warnings)` (relaxed only under `cfg(kani)` for the nightly
+  toolchain’s injected feature warning).
+
 ## Unreleased — v9 live tx/ledger/wallet cutover
 
 - `sq_chain::tx`, `sq_chain::ledger`, and `sq_chain::wallet` are now

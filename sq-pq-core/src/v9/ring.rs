@@ -504,6 +504,64 @@ mod kani_v9 {
         assert!(s < Q);
         assert_eq!(u64::from(s), (u64::from(a) * u64::from(b)) % u64::from(Q));
     }
+
+    /// Centered representative is bounded and congruent on canonical input.
+    #[kani::proof]
+    fn h_v9_centered_range() {
+        let c: u32 = kani::any();
+        kani::assume(c < Q);
+        let v = super::centered(c);
+        assert!(v >= -i64::from(Q / 2));
+        assert!(v <= i64::from(Q / 2));
+        let reduced = ((v % i64::from(Q)) + i64::from(Q)) % i64::from(Q);
+        assert_eq!(reduced, i64::from(c));
+    }
+
+    /// 6-bit reversal is a permutation/involution on the 64 slots.
+    #[kani::proof]
+    fn h_v9_bitrev6_involution() {
+        let x: usize = kani::any();
+        kani::assume(x < 64);
+        let r = super::bitrev6(x);
+        assert!(r < 64);
+        assert_eq!(super::bitrev6(r), x);
+    }
+
+    /// Coefficient-wise addition is exact and stays canonical.
+    #[kani::proof]
+    fn h_v9_add_poly_exact() {
+        let a: super::Poly = kani::any();
+        let b: super::Poly = kani::any();
+        for i in 0..super::NCOEFFS {
+            kani::assume(a[i] < Q && b[i] < Q);
+        }
+        let out = super::add_poly(&a, &b);
+        for i in 0..super::NCOEFFS {
+            assert!(out[i] < Q);
+            assert_eq!(
+                u64::from(out[i]),
+                (u64::from(a[i]) + u64::from(b[i])) % u64::from(Q)
+            );
+        }
+    }
+
+    /// One-polynomial response pack/unpack is an exact roundtrip.
+    #[kani::proof]
+    fn h_v9_pack_roundtrip_one() {
+        let mut z: super::Poly = [0; super::NCOEFFS];
+        for c in &mut z {
+            *c = kani::any();
+            kani::assume(*c < Q);
+            kani::assume(super::centered(*c).abs() <= i64::from(crate::params_v9::RESP_BOUND_V9));
+        }
+        let mut buf = [0u8; crate::v9::proof::Z_POLY_BYTES];
+        let packed = crate::v9::proof::pack_slice(core::slice::from_ref(&z), &mut buf);
+        assert!(packed.is_ok());
+        let mut out: super::Poly = [0; super::NCOEFFS];
+        let unpacked = crate::v9::proof::unpack_slice(&buf, core::slice::from_mut(&mut out));
+        assert!(unpacked.is_ok());
+        assert_eq!(out, z);
+    }
 }
 
 #[cfg(test)]

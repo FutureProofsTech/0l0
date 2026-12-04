@@ -39,7 +39,7 @@ inside it.
 | `deny(exhaustive_structs)` | **MET (active v9)** | exported v9 structs are `#[non_exhaustive]` with constructors |
 | `deny(std_instead_of_core/alloc)` | **MET core / N/A facade+chain** | core is no_std; v9 facade uses `alloc::boxed::Box`; chain is std by design |
 | `deny(float_arithmetic)` | **PASS for production v9** | floats only in benchmark/test statistics |
-| Kani | **MET (v9 core arithmetic)** | 3/3 harnesses (`add_mod`, `sub_mod`, `mul_mod`); wider harnesses still open |
+| Kani | **MET (v9 core + facade + chain)** | **12/12**: 7 core arithmetic/pack harnesses, 2 facade harnesses (unit vector, proof length), 3 chain harnesses (amount roundtrip/shape + v8 predicate) |
 | Creusot | **MET (scalar model)** | `formal/creusot` proves `add_mod`, `sub_mod`, `mul_mod`, `unit`, `unit_relation`, `unit_square`; nonlinear quadratic split to Z3/SymPy |
 | AORAI | **MET (range call-order)** | `formal/aorai` + WP proves the three range checks precede `accept`; negative control rejected |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
@@ -78,6 +78,7 @@ crates construct values without struct literals.
 
 | Command | What it proves |
 |---|---|
+| `tools/kani_v9.sh` | 7 core + 2 facade + 3 chain Kani harnesses |
 | `tools/smt_v9.sh` | Z3 `unsat` for both Path-A quadratic cases + SymPy exact checks |
 | `tools/aorai_v9.sh` | AORAI/WP range-call-order proof with negative control |
 | `tools/loom_v9.sh` | Loom permutation check of the chain serial cache |
@@ -140,7 +141,7 @@ std/alloc.
   fixed buffers; `sq-chain` is intentionally std.
 - **Stage D (done for active v9, open for coverage):** `.get()`-based
   indexing rewrite; proptest exists; Loom/dudect/full coverage open.
-- **Stage E (open):** wider Kani harnesses, Ferrocene qualification,
+- **Stage E (open):** Ferrocene qualification,
   Sage certification and independent review. Scalar Creusot, AORAI,
   Loom, dudect, show-asm and the Path-A review are in place.
 

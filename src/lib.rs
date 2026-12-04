@@ -17,7 +17,11 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
-#![deny(warnings)]
+#![cfg_attr(
+    kani,
+    allow(semicolon_in_expressions_from_macros, unstable_features, warnings)
+)]
+#![cfg_attr(not(kani), deny(warnings))]
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 #![warn(clippy::pedantic)]

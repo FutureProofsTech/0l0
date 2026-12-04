@@ -9,6 +9,7 @@
 //! std/alloc `sq-pq` facade and `sq-chain` ledger layer.
 
 #![cfg_attr(not(test), no_std)]
+#![cfg_attr(kani, allow(unstable_features, warnings))]
 // Strict project gates (tests are exempt only for harness/std/panic needs).
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -49,7 +50,7 @@
     )
 )]
 #![forbid(unsafe_code)]
-#![deny(warnings)]
+#![cfg_attr(not(kani), deny(warnings))]
 #![deny(missing_docs)]
 #![deny(missing_debug_implementations)]
 #![warn(clippy::pedantic)]

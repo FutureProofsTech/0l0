@@ -6,6 +6,7 @@ run() {
   echo "== $*"
   "$@" || status=$?
 }
+run ./tools/kani_v9.sh
 run ./tools/smt_v9.sh
 run ./tools/aorai_v9.sh
 run ./tools/loom_v9.sh

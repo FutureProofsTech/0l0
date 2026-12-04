@@ -1946,3 +1946,40 @@ mod edge_tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_v9 {
+    use super::*;
+
+    /// Binary inputs produce unit encodings with only coefficient 0 set.
+    #[kani::proof]
+    fn h_v9_unit_vector_exact() {
+        let mut b: Poly = [0; NCOEFFS];
+        for c in &mut b {
+            *c = kani::any();
+            let v = centered(*c);
+            kani::assume(v == 0 || v == 1);
+        }
+        let units = unit_vector(&b);
+        for p in &units {
+            assert!(p[0] == 1 || p[0] == Q - 1);
+            for v in p.iter().skip(1) {
+                assert_eq!(*v, 0);
+            }
+        }
+    }
+
+    /// All valid transfer shapes fit the fixed wire bound without overflow.
+    #[kani::proof]
+    fn h_v9_proof_len_bounded() {
+        let n_in: usize = kani::any();
+        let n_out: usize = kani::any();
+        kani::assume(n_in >= 1 && n_in <= MAX_IN);
+        kani::assume(n_out >= 1 && n_out <= MAX_OUT);
+        let len = proof_len(n_in, n_out);
+        assert!(len.is_ok());
+        if let Ok(n) = len {
+            assert!(n <= MAX_PROOF_BYTES);
+        }
+    }
+}

@@ -1504,3 +1504,37 @@ mod loom_tests {
         });
     }
 }
+
+#[cfg(kani)]
+mod kani_v9 {
+    use super::*;
+
+    /// Amount decomposition and recomposition are exact for every valid
+    /// amount (`< 2^20`), and all unused coefficients are zero.
+    #[kani::proof]
+    fn h_v9_amount_roundtrip() {
+        let amount: u32 = kani::any();
+        kani::assume(amount < V9_MAX_AMOUNT);
+        let bits = decompose_amount(amount).expect("valid amount");
+        for (k, bit) in bits.iter().enumerate() {
+            if k < 20 {
+                assert!(*bit == 0 || *bit == 1);
+            } else {
+                assert_eq!(*bit, 0);
+            }
+        }
+        assert_eq!(recompose_amount(&bits).expect("binary"), amount);
+    }
+
+    /// `amount_elem` places the amount in coefficient 0 and nothing else.
+    #[kani::proof]
+    fn h_v9_amount_elem_shape() {
+        let amount: u32 = kani::any();
+        kani::assume(amount < V9_MAX_AMOUNT);
+        let p = amount_elem(amount);
+        assert_eq!(p[0], amount);
+        for v in p.iter().skip(1) {
+            assert_eq!(*v, 0);
+        }
+    }
+}

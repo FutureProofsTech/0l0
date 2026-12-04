@@ -21,6 +21,8 @@
 //! `MAX_AMOUNT = 2^20`, transparent public fees, ~64 KB/tx envelope
 //! accepted, fresh-keys-per-note (no address diversification yet).
 
+#![cfg_attr(kani, allow(unstable_features, warnings))]
+
 pub mod commitments;
 pub mod keys;
 #[path = "ledger_v9.rs"]
