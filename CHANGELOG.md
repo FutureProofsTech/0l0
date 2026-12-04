@@ -4,6 +4,8 @@
 
 First project release. This is a code/feature release, not a
 production-security certification.
+- Relicensed under GNU GPL v3.0 or later (GPL-3.0-or-later);
+  copyright (C) 2026 nul0 (FutureProofsTech).
 
 - v9 is the only active protocol; v8 remains frozen historical/differential
   code under `v8_*` and the v8 support modules.

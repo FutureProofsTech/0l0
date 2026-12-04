@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 0l0 contributors. See LICENSE.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 nul0 (FutureProofsTech). See LICENSE.
 
 //! Ring arithmetic for v9: `R_q = Z_q[X]/(X^64+1)`, `q = 33,553,537`.
 //!

@@ -4,7 +4,7 @@ version = "1.0.0"
 edition = "2021"
 rust-version = "1.97"
 description = "Optional x86-64 LFENCE helper for v9 deployment hardening (not used by the proof core)"
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/FutureProofsTech/0l0"
 publish = false
 

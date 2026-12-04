@@ -2,7 +2,7 @@
 
 Status: 2026-12-04. Project release `v1.0.0`: engine `sq-pq` 1.0.0
 (v9 active), statement layer `sq-chain` 1.0.0, rollup settlement
-prototype. License: GPLv3 (`LICENSE`).
+prototype. License: GPL-3.0-or-later (`LICENSE`).
 
 Rule for this file: every shipped item links its evidence; every future
 item has an exit gate (measurable, no adjectives). Gates, not dates —

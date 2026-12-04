@@ -3,7 +3,8 @@
   "specVersion": "1.0",
   "project": {
     "name": "sq-pq",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "license": "GPL-3.0-or-later"
   },
   "components": [
     {

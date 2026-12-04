@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 0l0 contributors. See LICENSE.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 nul0 (FutureProofsTech). See LICENSE.
 
 //! `R_mixed` integration tests: roundtrips, refusal paths, three-way
 //! domain separation (`R*` ⇄ `R_bin` ⇄ `R_mixed`), ctx binding, NUMS e2e.

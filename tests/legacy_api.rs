@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 0l0 contributors. See LICENSE.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 nul0 (FutureProofsTech). See LICENSE.
 
 //! Legacy-domain API coverage (WS3.1/D18): the `legacy`-gated provers and
 //! verifiers keep working for the Python differential and byte-pinned

@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 0l0 contributors. See LICENSE.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 nul0 (FutureProofsTech). See LICENSE.
 
 //! Frozen v8 parameters for `R*` (Phase 1.2 hardening + WS3 + v8 `u`-removal).
 //!

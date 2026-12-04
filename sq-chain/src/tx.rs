@@ -1,5 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 0l0 contributors. See LICENSE (in sq-pq).
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 nul0 (FutureProofsTech). See LICENSE (in sq-pq).
 
 //! Transfer transactions and the validator pipeline.
 //!

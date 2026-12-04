@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/FutureProofsTech/0l0/actions/workflows/ci.yml/badge.svg)](https://github.com/FutureProofsTech/0l0/actions)
 [![Release](https://img.shields.io/badge/release-v1.0.0-blue.svg)](CHANGELOG.md)
-[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 1.99.0](https://img.shields.io/badge/rust-1.99.0-orange.svg)](rust-toolchain.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](src/lib.rs)
 [![no_std core](https://img.shields.io/badge/no__std-core-informational.svg)](sq-pq-core/src/lib.rs)
@@ -447,7 +447,10 @@ a minimal reproducer against the latest tagged release.
 
 ## License
 
-GPL-3.0-only. See [`LICENSE`](LICENSE).
+GNU General Public License v3.0 or later (GPL-3.0-or-later). See
+[`LICENSE`](LICENSE).
+
+Copyright (C) 2026 nul0 (FutureProofsTech).
 
 ---
 

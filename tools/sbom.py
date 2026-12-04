@@ -21,7 +21,11 @@ print(f"packages: {len(pkgs)}, third-party: {len(third)}")
 sbom = {
     "bomFormat": "CycloneDX-lite",
     "specVersion": "1.0",
-    "project": {"name": "sq-pq", "version": version},
+    "project": {
+        "name": "sq-pq",
+        "version": version,
+        "license": "GPL-3.0-or-later",
+    },
     "components": [{"name": n, "version": v} for n, v in pkgs],
     "supply_chain_claim": "zero third-party dependencies; fuzz/tooling-only "
                           "dev-packages (libfuzzer-sys) live outside Cargo.lock",

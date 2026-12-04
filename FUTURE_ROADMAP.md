@@ -4,7 +4,7 @@ Status: 2026-10-11. Companion to [`ROADMAP.md`](ROADMAP.md) (the L1
 mainnet program, phases A–I — a gating dependency for everything
 below: nothing here starts on mainnet before the Phase I launch gates
 pass, except research spikes explicitly marked `[SPIKE]`).
-License: GPLv3 (`LICENSE`).
+License: GPL-3.0-or-later (`LICENSE`).
 
 Strategy, owner-decided: **money first for traction, platform second,
 infrastructure always.** Five tracks, fifteen projects, every project

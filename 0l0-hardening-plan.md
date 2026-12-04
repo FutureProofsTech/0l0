@@ -57,7 +57,7 @@ Each phase has a **gate**. Do not start the next phase until the gate is passed.
 3. **DoS limits**: strict input size limits, and a test showing an invalid proof never costs more than a valid one to reject.
 4. **Non-malleability audit**: confirm no two distinct byte strings verify for the same statement, or define the transaction ID so malleability is harmless.
 5. **Crypto-agility plan**: versioned format (already present), a documented upgrade path, and an emergency procedure if a flaw is found.
-6. **Resolve licensing**: decide whether GPLv3 fits the target clients, or obtain an alternative license.
+6. **Resolve licensing**: decide whether GPL-3.0-or-later fits the target clients, or obtain an alternative license.
 
 **Gate:** two implementations agree on a large corpus; integration review passed.
 
