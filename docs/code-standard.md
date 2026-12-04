@@ -39,7 +39,7 @@ inside it.
 | `deny(exhaustive_structs)` | **MET (active v9)** | exported v9 structs are `#[non_exhaustive]` with constructors |
 | `deny(std_instead_of_core/alloc)` | **MET core / N/A facade+chain** | core is no_std; v9 facade uses `alloc::boxed::Box`; chain is std by design |
 | `deny(float_arithmetic)` | **PASS for production v9** | floats only in benchmark/test statistics |
-| Kani | **MET (v9 core + facade + chain)** | **12/12**: 7 core arithmetic/pack harnesses, 2 facade harnesses (unit vector, proof length), 3 chain harnesses (amount roundtrip/shape + v8 predicate) |
+| Kani | **MET (v9 core + facade + chain)** | **14/14**: 7 core arithmetic/pack harnesses, 2 facade harnesses (unit vector, proof length), 5 chain harnesses (amount roundtrip/shape/rejections + v8 predicate) |
 | Creusot | **MET (scalar model)** | `formal/creusot` proves `add_mod`, `sub_mod`, `mul_mod`, `unit`, `unit_relation`, `unit_square`; nonlinear quadratic split to Z3/SymPy |
 | AORAI | **MET (range call-order)** | `formal/aorai` + WP proves the three range checks precede `accept`; negative control rejected |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
@@ -78,7 +78,7 @@ crates construct values without struct literals.
 
 | Command | What it proves |
 |---|---|
-| `tools/kani_v9.sh` | 7 core + 2 facade + 3 chain Kani harnesses |
+| `tools/kani_v9.sh` | 7 core + 2 facade + 5 chain Kani harnesses |
 | `tools/smt_v9.sh` | Z3 `unsat` for both Path-A quadratic cases + SymPy exact checks |
 | `tools/aorai_v9.sh` | AORAI/WP range-call-order proof with negative control |
 | `tools/loom_v9.sh` | Loom permutation check of the chain serial cache |
@@ -88,7 +88,8 @@ crates construct values without struct literals.
 | `tools/ferrocene_v9.sh` | Ferrocene run when credentials exist (currently `BLOCKED`) |
 | `sage formal/sage/range_identity.sage` | Sage certification script (not run here) |
 
-`tools/formal_v9.sh` runs all available gates. Ferrocene exits `2` when
+Harness-by-harness detail is in `docs/kani.md`. `tools/formal_v9.sh`
+runs all available gates. Ferrocene exits `2` when
 the paid toolchain is absent; this is reported, never treated as a pass.
 
 ## Core split (2026-12-03)

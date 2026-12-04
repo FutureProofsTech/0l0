@@ -1526,6 +1526,26 @@ mod kani_v9 {
         assert_eq!(recompose_amount(&bits).expect("binary"), amount);
     }
 
+    /// Amounts at/above `2^20` are rejected by decomposition.
+    #[kani::proof]
+    fn h_v9_amount_rejects_over() {
+        let amount: u32 = kani::any();
+        kani::assume(amount >= V9_MAX_AMOUNT);
+        assert!(decompose_amount(amount).is_err());
+    }
+
+    /// A non-binary low bit is rejected by recomposition.
+    #[kani::proof]
+    fn h_v9_recompose_rejects_non_binary() {
+        let mut bits: [u32; NCOEFFS] = [0; NCOEFFS];
+        let k: usize = kani::any();
+        kani::assume(k < 20);
+        let v: u32 = kani::any();
+        kani::assume(v != 0 && v != 1);
+        bits[k] = v;
+        assert!(recompose_amount(&bits).is_err());
+    }
+
     /// `amount_elem` places the amount in coefficient 0 and nothing else.
     #[kani::proof]
     fn h_v9_amount_elem_shape() {

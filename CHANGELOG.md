@@ -7,9 +7,10 @@
   response pack/unpack roundtrip.
 - Facade Kani 0 → 2: Path-A unit-vector encoding and transfer wire
   length bound.
-- Chain Kani 1 → 3: v9 amount decompose/recompose roundtrip and
-  `amount_elem` shape (plus the frozen v8 coefficient predicate).
-- `tools/kani_v9.sh` runs both suites; normal builds keep
+- Chain Kani 1 → 5: v9 amount decompose/recompose roundtrip, shape,
+  over-range rejection and non-binary rejection (plus the frozen v8
+  coefficient predicate).
+- `tools/kani_v9.sh` runs all suites; normal builds keep
   `deny(warnings)` (relaxed only under `cfg(kani)` for the nightly
   toolchain’s injected feature warning).
 
