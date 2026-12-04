@@ -28,6 +28,8 @@ made from this point.
 - `sq_pq::v9::mixed`: per-note input/output proofs (28,361/16,297 B).
 - `sq_pq::v9::transfer`: transfer-level balance + Path-A unit range
   equations; 69,923–558,915 B depending on shape.
+- `sq_chain::tx` / `ledger` / `wallet`: live v9 transaction pipeline,
+  persistent note/spent storage, and v9 key rotation.
 - `sq_chain::v9`: 20-wide keys, noisy addresses/serials, notes,
   `V9Transfer`, `V9Tx`, Merkle/nullifier/spent validation.
 - `docs/v9-mlwe.md`, `docs/security-128.md`,
@@ -39,8 +41,9 @@ made from this point.
    range equations.~~ **Done:** `docs/path-a-review.md`, with Z3/SymPy
    checks and a Creusot/AORAI split.
 2. Sage-based official-estimator certification of the final v9 tree.
-3. Production `tx`/ledger/wallet wiring for v9 (the `V9Tx` model exists;
-   the live `tx`/ledger modules are frozen v8 code).
+3. ~~Production `tx`/ledger/wallet wiring for v9.~~ **Done:** live
+   `sq_chain::tx`/`ledger`/`wallet` are v9-native; v8 remains under
+   `v8_tx`/`v8_ledger`/`v8_wallet` as frozen reference.
 4. Prepared-context/matrix caching for v9 chain operations.
 5. PRF-derived key/serial noise separation review.
 6. ~~v9 vectors and Python differential model.~~ **Done:** differentials

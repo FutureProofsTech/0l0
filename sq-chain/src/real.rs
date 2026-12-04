@@ -57,7 +57,7 @@ use crate::proof::{
     InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
     TransferVerifier,
 };
-use crate::tx::ctx_chain_id;
+use crate::v8_tx::ctx_chain_id;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 

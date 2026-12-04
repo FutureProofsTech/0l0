@@ -17,11 +17,11 @@ use sq_chain::proof::{
     InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
 };
 use sq_chain::real::{MixedProver, MixedVerifier};
-use sq_chain::tx::{
+use sq_chain::v8_tx::{
     build_ctx, deserialize_body, deserialize_proofs, serialize_body, serialize_proofs,
     tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord, TransferTx, TxInput, TxOutput,
 };
-use sq_chain::wallet::Wallet;
+use sq_chain::v8_wallet::Wallet;
 use sq_pq::commit::Commitment;
 use sq_pq::ring::Poly;
 use std::time::Instant;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 0l0 contributors. See LICENSE (in sq-pq).
 
-//! Persistent ledger backend: the production [`crate::tx::LedgerView`].
+//! Persistent ledger backend: the production [`crate::v8_tx::LedgerView`].
 //!
 //! [`FileLedger`] keeps the consensus state every validator needs — the
 //! note Merkle tree (file-backed levels, zero RAM), the note bodies by
@@ -26,7 +26,7 @@
 //! leaf log (reads are positional by index).
 //!
 //! Nothing here is consensus-critical cryptography (roots and serials are
-//! checked by [`crate::tx::validate`]); a corrupt ledger can halt a node
+//! checked by [`crate::v8_tx::validate`]); a corrupt ledger can halt a node
 //! but can never forge validity.
 
 use std::cell::RefCell;
@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use crate::keys::{Address, ADDR_POLYS};
 use crate::merkle::{default_hash, genesis_root, hash_pair, MerklePath};
 use crate::nullifier::SerialId;
-use crate::tx::{LedgerView, NoteRecord};
+use crate::v8_tx::{LedgerView, NoteRecord};
 use crate::TREE_DEPTH;
 use sq_pq::commit::Commitment;
 use sq_pq::params::N_ROWS;
@@ -1670,7 +1670,7 @@ mod tests {
     use super::{FileLedger, LedgerError};
     use crate::merkle::verify_path;
     use crate::nullifier::SerialId;
-    use crate::tx::LedgerView;
+    use crate::v8_tx::LedgerView;
     use std::fs;
     use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1864,7 +1864,7 @@ mod tests {
 
     #[test]
     fn note_index_roundtrip_and_persist() {
-        use crate::tx::NoteRecord;
+        use crate::v8_tx::NoteRecord;
         let dir = scratch_dir();
         let mut led = FileLedger::open(&dir).expect("open");
         let cv = [[7u32; 64]; 9];
@@ -2030,13 +2030,13 @@ mod tests {
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 
-    fn test_note(leaf_byte: u8, n: u32) -> ([u8; 32], crate::tx::NoteRecord) {
+    fn test_note(leaf_byte: u8, n: u32) -> ([u8; 32], crate::v8_tx::NoteRecord) {
         let mut leaf: [u8; 32] = [0; 32];
         leaf[0] = leaf_byte;
         leaf[1..5].copy_from_slice(&n.to_le_bytes());
         let mut cv = [[0u32; 64]; 9];
         cv[0][0] = n;
-        let rec = crate::tx::NoteRecord {
+        let rec = crate::v8_tx::NoteRecord {
             cv,
             cm: [[1u32; 64]; 9],
             pk: crate::keys::Address([[2u32; 64]; 3]),
@@ -2165,7 +2165,7 @@ mod tests {
         use std::collections::HashMap;
         let dir = scratch_dir();
         let mut led = FileLedger::open(&dir).expect("open");
-        let mut model: HashMap<[u8; 32], crate::tx::NoteRecord> = HashMap::new();
+        let mut model: HashMap<[u8; 32], crate::v8_tx::NoteRecord> = HashMap::new();
         let mut s: u64 = 0x0BAD_F00D_CAFE_1234;
         let mut leaves: Vec<[u8; 32]> = Vec::new();
         for _ in 0..500 {
@@ -2175,7 +2175,7 @@ mod tests {
             leaf[8..16].copy_from_slice(&(s >> 32).to_le_bytes());
             let mut cv = [[0u32; 64]; 9];
             cv[0][0] = u32::try_from(s & 0xFFFF_FFFF).expect("test counter fits");
-            let rec = crate::tx::NoteRecord {
+            let rec = crate::v8_tx::NoteRecord {
                 cv,
                 cm: [[1u32; 64]; 9],
                 pk: crate::keys::Address([[2u32; 64]; 3]),
@@ -2253,10 +2253,10 @@ mod tests {
         fs::remove_dir_all(&dir).expect("cleanup");
     }
 
-    fn p2_note(byte: u8) -> ([u8; 32], crate::tx::NoteRecord) {
+    fn p2_note(byte: u8) -> ([u8; 32], crate::v8_tx::NoteRecord) {
         let mut leaf: [u8; 32] = [0; 32];
         leaf[0] = byte;
-        let rec = crate::tx::NoteRecord {
+        let rec = crate::v8_tx::NoteRecord {
             cv: [[7u32; 64]; 9],
             cm: [[9u32; 64]; 9],
             pk: crate::keys::Address([[3u32; 64]; 3]),

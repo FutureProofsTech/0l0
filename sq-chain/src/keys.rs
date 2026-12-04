@@ -8,7 +8,7 @@
 //!   `A_p` (3×4 submatrix of a NUMS-derived matrix — hiding is ternary
 //!   secret recovery at gap `2^20.5`, see `commitments::chain_dims_note`).
 //! - One key ⇒ one spend EVER (nullifier determinism): wallets MUST use a
-//!   fresh key per received note ([`crate::wallet`]).
+//!   fresh key per received note ([`crate::v8_wallet`]).
 
 use sq_pq::error::{Error, Result};
 use sq_pq::hash::hash;

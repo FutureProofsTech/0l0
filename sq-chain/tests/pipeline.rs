@@ -22,11 +22,11 @@ use sq_chain::proof::{
     InputRandomness, InputStatement, OutputRandomness, OutputStatement, TransferProver,
     TransferVerifier,
 };
-use sq_chain::tx::{
+use sq_chain::v8_tx::{
     build_ctx, ctx_chain_id, tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord,
     TransferTx, TxInput, TxOutput, ValidationError,
 };
-use sq_chain::wallet::Wallet;
+use sq_chain::v8_wallet::Wallet;
 use sq_chain::{MAX_AMOUNT, MAX_IN};
 use sq_pq::commit::Commitment;
 use sq_pq::ring::{Poly, NCOEFFS};

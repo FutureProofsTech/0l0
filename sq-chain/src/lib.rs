@@ -4,18 +4,17 @@
 //! `sq-chain`: statement layer implementing the `0l0_chain` specification
 //! (`../0l0_chain/`).
 //!
-//! Contents: spending keys / LWE addresses ([`keys`]), value + note
-//! commitments ([`commitments`]), nullifier serials ([`nullifier`]),
-//! membership Merkle tree ([`merkle`]), transfer transactions with the full
-//! validator pipeline ([`tx`]), wallet helpers ([`wallet`]), the proof
-//! interface ([`proof`]), its real `R_mixed` implementation ([`real`]), and
-//! the staged v9 note model ([`v9`], not wired into validation).
+//! Contents: the live v9 transfer pipeline ([`tx`]), persistent v9 ledger
+//! ([`ledger`]), v9 wallet ([`wallet`]), the v9 key/note/statement model
+//! ([`v9`]), and the shared Merkle tree ([`merkle`]). Frozen v8 support
+//! modules remain under [`commitments`], [`keys`], [`nullifier`],
+//! [`proof`], [`real`], [`v8_tx`], [`v8_ledger`] and [`v8_wallet`].
 //!
-//! Status (2026-12-03): **v9 is the only active protocol**. The v9
-//! note/transfer/tx model is in [`v9`]; the v8 modules are frozen
-//! historical/differential reference code and receive no new work. The
-//! production `tx`/ledger/wallet cutover for v9 is still pending; see
-//! `docs/v9-only.md` in the `sq-pq` tree.
+//! Status (2026-12-04): **v9 is the live protocol**. [`tx`], [`ledger`]
+//! and [`wallet`] are v9-native. The v8 modules remain as frozen
+//! historical/differential code under [`v8_tx`], [`v8_ledger`],
+//! [`v8_wallet`], [`commitments`], [`keys`], [`nullifier`], [`proof`] and
+//! [`real`]; they receive no new work.
 //!
 //! Owner decisions (made 2026-10-10, recorded in `../0l0_chain/`):
 //! crate `sq-chain` (Cargo forbids the leading digit of `0l0_chain`),
@@ -24,13 +23,22 @@
 
 pub mod commitments;
 pub mod keys;
+#[path = "ledger_v9.rs"]
 pub mod ledger;
 pub mod merkle;
 pub mod nullifier;
 pub mod proof;
 pub mod real;
+#[path = "tx_v9.rs"]
 pub mod tx;
+#[path = "ledger.rs"]
+pub mod v8_ledger;
+#[path = "tx.rs"]
+pub mod v8_tx;
+#[path = "wallet.rs"]
+pub mod v8_wallet;
 pub mod v9;
+#[path = "wallet_v9.rs"]
 pub mod wallet;
 
 /// Max transferable amount per note (base units). Balance overflow safety

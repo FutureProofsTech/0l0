@@ -6,7 +6,7 @@
 //! The zero-knowledge protocol is NOT implemented in this crate (that is the
 //! `R_mixed` work package: `../0l0_chain/gadgets.md`). These traits pin
 //! the exact statements every input/output proof must establish, so the
-//! validator pipeline ([`crate::tx`]) is complete and tested TODAY against
+//! validator pipeline ([`crate::v8_tx`]) is complete and tested TODAY against
 //! a tests-only oracle (see `tests/pipeline.rs`), and real provers drop in
 //! without changing a line of consensus code.
 //!

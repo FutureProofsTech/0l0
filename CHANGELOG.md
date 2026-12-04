@@ -1,5 +1,24 @@
 # Changelog (`0l0`)
 
+## Unreleased — v9 live tx/ledger/wallet cutover
+
+- `sq_chain::tx`, `sq_chain::ledger`, and `sq_chain::wallet` are now
+  v9-native (`tx_v9.rs`, `ledger_v9.rs`, `wallet_v9.rs`).
+- Live transfer validation uses one v9 transfer proof, ledger-looked-up
+  `(cv, cm, pk)` statements, wire serials, Path-A range checks, Merkle
+  paths and the spent set. Canonical wire body/proof serialization is
+  included.
+- `FileLedger` persists v9 note bodies and spent serial ids, replays the
+  Merkle tree on open, and fails closed on torn files.
+- `Wallet` rotates v9 keys, exposes chain-bound serials, and verifies
+  receipts with the v9 commitment equations.
+- Frozen v8 code remains as `v8_tx`, `v8_ledger`, `v8_wallet` plus the
+  v8 support modules; v8 tests still pass as differential/historical
+  references.
+- New integration suite `tests/v9_live.rs` covers prove → serialize →
+  parse → validate, ledger reopen, double-spend rejection, and wallet
+  agreement.
+
 ## Unreleased — formal/tooling pass
 
 - Path-A review (`docs/path-a-review.md`): extraction argument, unit

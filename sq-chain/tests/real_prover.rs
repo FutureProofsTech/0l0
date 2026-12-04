@@ -24,12 +24,12 @@ use sq_chain::proof::{
     TransferVerifier,
 };
 use sq_chain::real::{MixedProver, MixedVerifier, RealError};
-use sq_chain::tx::{
+use sq_chain::v8_tx::{
     build_ctx, deserialize_body, deserialize_proofs, serialize_body, serialize_proofs,
     tx_body_bytes, tx_body_hash, validate, LedgerView, NoteRecord, TransferTx, TxInput, TxOutput,
     ValidationError,
 };
-use sq_chain::wallet::Wallet;
+use sq_chain::v8_wallet::Wallet;
 use sq_pq::commit::Commitment;
 use sq_pq::ring::{Poly, NCOEFFS};
 
@@ -433,13 +433,13 @@ fn label_commitment_mismatch_refused() {
     );
 }
 
-/// Production wiring: [`sq_chain::tx::validate`] accepts against the
+/// Production wiring: [`sq_chain::v8_tx::validate`] accepts against the
 /// file-backed ledger, not just the in-memory test stub — the exact
 /// `LedgerView` a validator process would use (root + spent set
 /// persisted, reloaded from disk).
 #[test]
 fn validate_accepts_over_file_ledger() {
-    use sq_chain::ledger::FileLedger;
+    use sq_chain::v8_ledger::FileLedger;
     let (tx, scenario) = build_valid_tx();
     let dir: std::path::PathBuf =
         std::env::temp_dir().join(format!("sq-chain-validate-{}", std::process::id()));
@@ -464,8 +464,8 @@ fn validate_accepts_over_file_ledger() {
 /// this test pins the P2 ordering.)
 #[test]
 fn pruned_spend_still_reports_double_spend() {
-    use sq_chain::ledger::FileLedger;
     use sq_chain::nullifier::serial_id;
+    use sq_chain::v8_ledger::FileLedger;
     let (tx, scenario) = build_valid_tx();
     let dir: std::path::PathBuf =
         std::env::temp_dir().join(format!("sq-chain-pruned-spend-{}", std::process::id()));
