@@ -1,6 +1,6 @@
 # Project code standard — compliance status
 
-Date: 2026-12-03. This file records the requested standard and the
+Date: 2026-12-04. This file records the requested standard and the
 current, measured compliance. It is deliberately not a claim that the
 standard is met.
 
@@ -44,7 +44,7 @@ inside it.
 | AORAI | **MET (range call-order)** | `formal/aorai` + WP proves the three range checks precede `accept`; negative control rejected |
 | cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
 | proptest | **MET (v9 core)** | 3 ring-arithmetic property tests (`prop_add/sub/mul_mod`) |
-| tarpaulin 100% | **NOT MET** | `sq-pq-core` **95.67%** (36 unit tests); `sq-pq` v9 facade **62.51%**; 100% not yet reached |
+| tarpaulin 100% | **NOT MET** | LLVM engine: `sq-pq-core` **97.21%** (36 unit tests), v9 facade **98.23%**, full workspace **82.77%** (v8 included); remaining lines are defensive/sampling branches |
 | Loom | **MET (v9 cache)** | 2 Loom models for the chain serial-matrix cache (`tools/loom_v9.sh`) |
 | dudect | **MET (verifier smoke)** | dudect-style Welch test, n=10,000, `t=-0.425` (earlier run 4.351; threshold 10); prover timing out of scope |
 | cargo-show-asm | **MET** | `sq-pq-core/examples/asm_probe.rs`, `tools/asm_v9.sh` (branchless modular add/mul, challenge, sparse product) |

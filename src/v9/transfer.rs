@@ -1476,7 +1476,7 @@ mod tests {
         )
     }
 
-    fn setup() -> (PreparedIn, PreparedOut, TransferStmt, TransferWitness) {
+    pub(super) fn setup() -> (PreparedIn, PreparedOut, TransferStmt, TransferWitness) {
         let mi = derive_mats_in(&[11; 32]).expect("mats");
         // The transfer aggregate uses one value matrix for inputs and
         // outputs: share av/am/apk (as the chain does).
@@ -1824,5 +1824,125 @@ mod tests {
         raw[1] = 1;
         raw[2] = 1;
         assert!(TransferProof::from_slice(&raw).is_err());
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::large_stack_arrays,
+    clippy::many_single_char_names
+)]
+mod edge_tests {
+    use super::tests::setup;
+    use super::*;
+
+    const CTX: &[u8] = b"v9-transfer-edge";
+
+    #[test]
+    fn constructors_debug_and_shape_errors() {
+        let (pin, pout, stmt, wit) = setup();
+        let _ = TransferStmt::new(stmt.inputs.clone(), stmt.outputs.clone(), stmt.fee);
+        let _ = TransferWitness::new(wit.inputs.clone(), wit.outputs.clone());
+        assert!(format!("{wit:?}").contains("redacted"));
+        assert_eq!(proof_len(0, 1), Err(Error::InvalidParams));
+        assert_eq!(proof_len(9, 1), Err(Error::InvalidParams));
+        assert_eq!(proof_len(1, 0), Err(Error::InvalidParams));
+        assert_eq!(proof_len(1, 9), Err(Error::InvalidParams));
+        let mut scratch = [0u8; 100];
+        assert!(pack_at(&mut scratch, 0, 2, &[], true).is_err());
+        assert!(TransferProof::from_slice(&[]).is_err());
+        assert!(TransferProof::from_slice(&[0u8; 3]).is_err());
+        assert!(TransferProof::from_slice(&[PROOF_VERSION_V9, 0, 1]).is_err());
+
+        let mut a: Poly = [0; NCOEFFS];
+        a[0] = Q - 1;
+        assert_eq!(amount_value(&a), Err(Error::UnsatisfiedRelation));
+        let mut a: Poly = [0; NCOEFFS];
+        a[1] = 1;
+        assert_eq!(amount_value(&a), Err(Error::UnsatisfiedRelation));
+
+        let bad = TransferProof {
+            bytes: vec![PROOF_VERSION_V9, 1, 1],
+        };
+        assert_eq!(bad.n_in(), 1);
+        assert_eq!(bad.n_out(), 1);
+        assert_eq!(
+            verify_transfer(&pin, &pout, &stmt, &bad, CTX),
+            Err(Error::MalformedEncoding)
+        );
+        assert!(TransferProof::from_slice(&bad.bytes).is_err());
+        let _ = ensure_shared(&pin, &pout);
+
+        let mut bad_wit = wit;
+        bad_wit.outputs[0].a[0] = bad_wit.outputs[0].a[0].wrapping_add(1);
+        assert_eq!(
+            value_balance_ok(&stmt, &bad_wit),
+            Err(Error::UnsatisfiedRelation)
+        );
+    }
+
+    #[test]
+    fn context_count_and_length_guards() {
+        let (pin, pout, stmt, wit) = setup();
+        assert_eq!(
+            prove_transfer_inner(
+                &pin,
+                &pout,
+                &stmt,
+                &wit,
+                &[1; 32],
+                &[0u8; 2049],
+                &[2; 32],
+                true
+            ),
+            Err(Error::TranscriptError)
+        );
+        let mut stmt_bad = stmt.clone();
+        stmt_bad.inputs.push(stmt.inputs[0]);
+        assert_eq!(
+            prove_transfer(&pin, &pout, &stmt_bad, &wit, &[1; 32], CTX, &[2; 32]),
+            Err(Error::InvalidParams)
+        );
+
+        let p = TransferProof { bytes: vec![0; 3] };
+        assert!(verify_transfer(&pin, &pout, &stmt, &p, CTX).is_err());
+        let p = TransferProof {
+            bytes: vec![PROOF_VERSION_V9, 9, 1],
+        };
+        assert!(verify_transfer(&pin, &pout, &stmt, &p, CTX).is_err());
+        let mut raw = vec![0u8; 3];
+        raw[0] = PROOF_VERSION_V9;
+        raw[1] = 1;
+        raw[2] = 1;
+        let p = TransferProof { bytes: raw };
+        assert_eq!(
+            verify_transfer(&pin, &pout, &stmt, &p, &[0u8; 2049]),
+            Err(Error::TranscriptError)
+        );
+    }
+
+    #[test]
+    fn digest_tampering_is_rejected() {
+        let (pin, pout, stmt, wit) = setup();
+        let mut made = None;
+        for i in 0..200u32 {
+            let mut salt = [0x91; 32];
+            salt[..4].copy_from_slice(&i.to_le_bytes());
+            if let Ok(p) = prove_transfer(&pin, &pout, &stmt, &wit, &salt, CTX, &[0x92; 32]) {
+                made = Some(p);
+                break;
+            }
+        }
+        let p = made.expect("proof");
+        let raw = p.to_bytes();
+        for off in [3, 3 + 128, 3 + 128 + 64, 3 + 128 + 64 + 32] {
+            let mut bad = raw.to_vec();
+            bad[off] ^= 1;
+            let bad = TransferProof::from_slice(&bad).expect("shape");
+            assert!(verify_transfer(&pin, &pout, &stmt, &bad, CTX).is_err());
+        }
     }
 }

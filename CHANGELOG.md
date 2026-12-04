@@ -17,7 +17,8 @@
 - Optional isolated `sq-pq-fence` crate (LFENCE on x86-64); proof crates
   keep `forbid(unsafe_code)`. Constant-time audit in
   `docs/constant-time.md`.
-- Core tests 21 → 36; core coverage 88.21% → 95.67%.
+- Root tests 144 → 151; core tests 21 → 36.
+- LLVM coverage: core 97.21%, v9 facade 98.23%, workspace 82.77%.
 - Ferrocene/Sage remain external blockers with manifests/scripts ready.
 
 ## Unreleased — strict gates default across active v9

@@ -1682,3 +1682,174 @@ mod tests {
         assert!(verify_out_prepared(&prepo, &so2, &p, CTX).is_err());
     }
 }
+
+#[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::large_stack_arrays,
+    clippy::many_single_char_names
+)]
+mod edge_tests {
+    use super::*;
+
+    const CTX: &[u8] = b"v9-mixed-edge";
+    const ENTROPY: [u8; 32] = [0xE1; 32];
+
+    fn salt(i: u32) -> [u8; 32] {
+        let mut s = [0x51; 32];
+        s[..4].copy_from_slice(&i.to_le_bytes());
+        s
+    }
+
+    #[test]
+    fn constructors_and_debug_redaction() {
+        let mi = derive_mats_in(&[11; 32]).expect("mats");
+        let mo = derive_mats_out(&[11; 32]).expect("mats");
+        let _ = MatsIn::from_boxed(
+            mi.av.clone(),
+            mi.am.clone(),
+            mi.apk.clone(),
+            mi.ap.clone(),
+            mi.an.clone(),
+        );
+        let _ = MatsOut::from_boxed(mo.av.clone(), mo.am.clone(), mo.apk.clone());
+        let (w, s) = sample_in_for(&mi, &[22; 32]);
+        let (wo, so) = sample_out_for(&mo, &s.pk, &[23; 32]);
+        assert!(format!("{w:?}").contains("redacted"));
+        assert!(format!("{wo:?}").contains("redacted"));
+        assert_eq!(StmtIn::new(s.cv, s.cm, s.pk, s.n).cv, s.cv);
+        assert_eq!(StmtOut::new(so.cv, so.cm, so.recipient).cv, so.cv);
+        let _ = MixedProofIn::new(PROOF_VERSION_V9, [0; M_IN_BYTES - 1]);
+        let _ = MixedProofOut::new(PROOF_VERSION_V9, [0; M_OUT_BYTES - 1]);
+    }
+
+    #[test]
+    fn non_prepared_relations_reject_bad_witnesses() {
+        let mi = derive_mats_in(&[11; 32]).expect("mats");
+        let mo = derive_mats_out(&[11; 32]).expect("mats");
+        let (w, s) = sample_in_for(&mi, &[22; 32]);
+        let (wo, so) = sample_out_for(&mo, &s.pk, &[23; 32]);
+        assert!(check_relation_in(&mi, &w, &s));
+        assert!(check_relation_out(&mo, &wo, &so));
+
+        let mut bad = w.clone();
+        bad.b[0] = 2;
+        assert!(!check_relation_in(&mi, &bad, &s));
+        let mut bad = w.clone();
+        bad.b[NCOEFFS - 1] = 1;
+        assert!(!check_relation_in(&mi, &bad, &s));
+        let mut bad = w.clone();
+        bad.sk[0][0] = 2;
+        assert!(!check_relation_in(&mi, &bad, &s));
+        let mut bad = w.clone();
+        bad.ev[0][0] = 6;
+        assert!(!check_relation_in(&mi, &bad, &s));
+        let mut bad = s;
+        bad.cv[0][0] ^= 1;
+        assert!(!check_relation_in(&mi, &w, &bad));
+        let mut bad = s;
+        bad.pk[0][0] ^= 1;
+        assert!(!check_relation_in(&mi, &w, &bad));
+        let mut bad = s;
+        bad.n[0][0] ^= 1;
+        assert!(!check_relation_in(&mi, &w, &bad));
+        let mut bad = s;
+        bad.cm[0][0] ^= 1;
+        assert!(!check_relation_in(&mi, &w, &bad));
+
+        let mut bad = wo.clone();
+        bad.rv[0][0] = 2;
+        assert!(!check_relation_out(&mo, &bad, &so));
+        let mut bad = wo.clone();
+        bad.ev[0][0] = 6;
+        assert!(!check_relation_out(&mo, &bad, &so));
+        let mut bad = so;
+        bad.cv[0][0] ^= 1;
+        assert!(!check_relation_out(&mo, &wo, &bad));
+        let mut bad = so;
+        bad.cm[0][0] ^= 1;
+        assert!(!check_relation_out(&mo, &wo, &bad));
+    }
+
+    #[test]
+    fn prepared_verifiers_reject_bad_versions_context_and_witnesses() {
+        let mi = derive_mats_in(&[11; 32]).expect("mats");
+        let mo = derive_mats_out(&[11; 32]).expect("mats");
+        let pi = prepare_in(&mi);
+        let po = prepare_out(&mo);
+        let (w, s) = sample_in_for(&mi, &[22; 32]);
+        let (wo, so) = sample_out_for(&mo, &s.pk, &[23; 32]);
+        assert!(check_relation_in_prepared(&pi, &w, &s));
+        assert!(check_relation_out_prepared(&po, &wo, &so));
+        let mut bad = w.clone();
+        bad.rm[0][0] = 2;
+        assert!(!check_relation_in_prepared(&pi, &bad, &s));
+        let mut bad = w.clone();
+        bad.rv[0][0] = if bad.rv[0][0] == 0 { Q - 1 } else { 0 };
+        assert!(!check_relation_in_prepared(&pi, &bad, &s));
+        let mut bad = w.clone();
+        bad.sk[0][0] = if bad.sk[0][0] == 0 { Q - 1 } else { 0 };
+        assert!(!check_relation_in_prepared(&pi, &bad, &s));
+        let mut bad = so;
+        bad.recipient[0][0] ^= 1;
+        assert!(!check_relation_out_prepared(&po, &wo, &bad));
+        let mut bad = wo.clone();
+        bad.rv[0][0] = if bad.rv[0][0] == 0 { Q - 1 } else { 0 };
+        assert!(!check_relation_out_prepared(&po, &bad, &so));
+
+        let p = MixedProofIn::new(8, [0; M_IN_BYTES - 1]);
+        assert!(verify_in_prepared(&pi, &s, &p, CTX).is_err());
+        let p = MixedProofOut::new(8, [0; M_OUT_BYTES - 1]);
+        assert!(verify_out_prepared(&po, &so, &p, CTX).is_err());
+
+        let mut made = None;
+        for i in 0..200u32 {
+            if let Ok(p) = prove_in_prepared(&pi, &w, &s, &salt(i), CTX, &ENTROPY) {
+                made = Some(p);
+                break;
+            }
+        }
+        let p = made.expect("proof");
+        assert!(verify_in_prepared(&pi, &s, &p, &[0u8; 2049]).is_err());
+        let mut made = None;
+        for i in 0..200u32 {
+            if let Ok(p) = prove_out_prepared(&po, &wo, &so, &salt(i), CTX, &ENTROPY) {
+                made = Some(p);
+                break;
+            }
+        }
+        let p = made.expect("proof");
+        assert!(verify_out_prepared(&po, &so, &p, &[0u8; 2049]).is_err());
+    }
+
+    #[test]
+    fn wrappers_and_context_guards() {
+        let mi = derive_mats_in(&[11; 32]).expect("mats");
+        let mo = derive_mats_out(&[11; 32]).expect("mats");
+        let (w, s) = sample_in_for(&mi, &[31; 32]);
+        let (wo, so) = sample_out_for(&mo, &s.pk, &[32; 32]);
+        let mut pin = None;
+        for i in 0..200u32 {
+            if let Ok(p) = prove_in(&mi, &w, &s, &salt(i), CTX, &ENTROPY) {
+                pin = Some(p);
+                break;
+            }
+        }
+        let pin = pin.expect("in proof");
+        verify_in(&mi, &s, &pin, CTX).expect("in verify");
+        assert!(prove_in(&mi, &w, &s, &salt(0), &[0u8; 2049], &ENTROPY).is_err());
+        let mut pout = None;
+        for i in 0..200u32 {
+            if let Ok(p) = prove_out(&mo, &wo, &so, &salt(i), CTX, &ENTROPY) {
+                pout = Some(p);
+                break;
+            }
+        }
+        let pout = pout.expect("out proof");
+        verify_out(&mo, &so, &pout, CTX).expect("out verify");
+        assert!(prove_out(&mo, &wo, &so, &salt(0), &[0u8; 2049], &ENTROPY).is_err());
+        assert!(prove_out(&mo, &wo, &so, &salt(0), CTX, &[0; 32]).is_err());
+    }
+}
