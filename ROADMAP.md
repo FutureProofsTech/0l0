@@ -1,7 +1,8 @@
 # Roadmap to mainnet — `0l0`
 
-Status: 2026-10-11. Engine `sq-pq` v0.5.1 (proof wire v7), statement
-layer `sq-chain` v0.1.0. License: GPLv3 (`LICENSE`).
+Status: 2026-12-04. Project release `v1.0.0`: engine `sq-pq` 1.0.0
+(v9 active), statement layer `sq-chain` 1.0.0, rollup settlement
+prototype. License: GPLv3 (`LICENSE`).
 
 Rule for this file: every shipped item links its evidence; every future
 item has an exit gate (measurable, no adjectives). Gates, not dates —

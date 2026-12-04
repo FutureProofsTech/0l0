@@ -5,11 +5,14 @@
 ### Post-quantum confidential transfers on lattice proofs — built from scratch in safe Rust
 
 [![CI](https://github.com/FutureProofsTech/0l0/actions/workflows/ci.yml/badge.svg)](https://github.com/FutureProofsTech/0l0/actions)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v1.0.0-blue.svg)](CHANGELOG.md)
+[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 [![Rust 1.99.0](https://img.shields.io/badge/rust-1.99.0-orange.svg)](rust-toolchain.toml)
 [![unsafe forbidden](https://img.shields.io/badge/unsafe-forbidden-success.svg)](src/lib.rs)
-[![no_std](https://img.shields.io/badge/no__std-compatible-informational.svg)](src/lib.rs)
-[![dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](Cargo.toml)
+[![no_std core](https://img.shields.io/badge/no__std-core-informational.svg)](sq-pq-core/src/lib.rs)
+[![zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](Cargo.toml)
+[![tests](https://img.shields.io/badge/tests-278%20passing-success.svg)](#verification)
+[![Kani](https://img.shields.io/badge/Kani-14%2F14-success.svg)](docs/kani.md)
 
 *No trusted setup. No elliptic curves. Nothing here for a quantum computer to break.*
 
@@ -17,208 +20,430 @@
 
 ---
 
-> **Protocol status (2026-12-03): v9 is the only active protocol.**
-> v8 source is frozen as a historical/differential reference; new work
-> targets v9 only. See [`docs/v9-only.md`](docs/v9-only.md).
+> [!IMPORTANT]
+> **Release `v1.0.0` (2026-12-04).** This is a code/feature release, **not a
+> production-security certification**. `v9` is the only active protocol; `v8`
+> is frozen historical/differential code. The rollup layer is a settlement
+> skeleton: DA, challenge/fraud proofs, bridge, and independent audit remain
+> open. See [Security & status](#security--status).
 
-## What is this?
+## Contents
 
-**0l0** is two things that belong together:
+- [What is 0l0?](#what-is-0l0)
+- [Architecture](#architecture)
+- [Benchmarks](#benchmarks)
+- [L1 capacity and rollup](#l1-capacity-and-rollup)
+- [What v1.0.0 includes](#what-v100-includes)
+- [Verification](#verification)
+- [Quick start](#quick-start)
+- [Repository map](#repository-map)
+- [Security & status](#security--status)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [License](#license)
 
-> The active target is the **v9 MLWE engine + mixed/transfer + Path-A
-> range** stack. The v8 `R_bin`/`R_mixed` text below is retained as
-> frozen historical context; it is no longer the development target.
+## What is 0l0?
 
-1. **`sq-pq-core` + `sq-pq` — a post-quantum ZK proof engine.** The active v9 stack uses
-   20×20 MLWE commitments over `R_q = Z_q[X]/(X⁶⁴+1)`: `R*` short-preimage
-   proofs, per-note mixed proofs, and transfer-level balance plus Path-A
-   unit range equations. `sq-pq-core` is the no_std/no-alloc proof core;
-   the `sq-pq` facade owns mixed/transfer. v8 `R_bin`/`R_mixed` are frozen
-   historical reference code.
-2. **`sq-chain` — a confidential-transfer layer.** v9 keys, noisy
-   addresses/serials, notes, `V9Tx` with transfer proof + Merkle/nullifier/
-   spent validation. The v8 validator is frozen historical code.
+**0l0** is a post-quantum confidential-transfer stack built from first
+principles in safe Rust. It combines three layers:
+
+1. **`sq-pq-core` — no_std/no-alloc proof core.**
+   The active v9 engine uses 20×20 MLWE commitments over
+   `R_q = Z_q[X]/(X⁶⁴+1)`: `R*` short-preimage proofs, per-note mixed
+   proofs, and transfer-level balance with Path-A unit/amount range
+   equations. No heap, no `unsafe`, no third-party dependencies.
+2. **`sq-pq` — std/alloc facade.**
+   Mixed-note and transfer aggregation: one transfer proof covers all
+   note equations, the aggregate value balance, and the range checks.
+3. **`sq-chain` — live v9 chain layer.**
+   v9 keys, noisy addresses/serials, note commitments, a single-proof
+   transfer wire format, persistent note/spent ledger, wallet rotation,
+   and a compact rollup settlement prototype with an archive blob store.
+   The v8 statement layer is frozen under `v8_tx`, `v8_ledger`,
+   `v8_wallet`, and the v8 support modules.
+
+### Design properties
+
+| Property | Status |
+|---|---|
+| Post-quantum | MLWE/lattice construction, no elliptic curves |
+| Trusted setup | None |
+| Proof core | `no_std`, no heap, `forbid(unsafe_code)` |
+| Dependencies | Zero runtime dependencies |
+| Wire format | Fixed, canonical, length-checked, fail-closed |
+| Strict linting | `all`, `pedantic`, `nursery`, `cargo`, no panic/unwrap/expect/indexing/as/casts/inline/exhaustive gaps |
+| Verification | Kani, Creusot, AORAI, Z3, Sage, SymPy, Loom, dudect, cargo-fuzz, cargo-mutants |
+| Release profile | `opt-level=3`, LTO, `codegen-units=1`, `panic=abort`, `strip=true` |
+
+## Architecture
 
 ```mermaid
-flowchart LR
-    subgraph ENGINE["sq-pq engine"]
-        RSTAR["R* · short preimage"]
-        RBIN["R_bin · binary witness"]
-        RMIX["R_mixed · transfer notes"]
+flowchart TB
+    subgraph CORE["sq-pq-core · no_std / no_alloc"]
+        RING["v9 ring arithmetic<br/>R_q = Z_q[X]/(X^64+1)"]
+        COMMIT["20x20 MLWE commitments"]
+        RSTAR["R* proof / verify"]
+        MIXED["mixed-note proofs"]
+        TRANSFER["transfer proof + Path-A range"]
+        HASH["BLAKE3 + transcript"]
     end
-    subgraph CHAIN["sq-chain statement layer"]
-        NOTES["notes · nullifiers · Merkle tree"]
-        TX["transactions + wallet"]
+
+    subgraph FACADE["sq-pq · std/alloc facade"]
+        API["v9 public API"]
+        WIRE["wire packing / unpacking"]
     end
-    RMIX -->|"proves"| TX
-    TX --> VALIDATE["validate: shape → membership → freshness → lookup → balance → proofs"]
-    VALIDATE --> LEDGER[("ledger")]
+
+    subgraph CHAIN["sq-chain · live v9"]
+        TX["tx · single transfer proof"]
+        LEDGER["ledger · notes + spent set"]
+        WALLET["wallet · fresh-key rotation"]
+        ROLLUP["rollup · compact state diffs"]
+        ARCHIVE["archive · full-data blobs"]
+    end
+
+    subgraph FROZEN["frozen reference"]
+        V8["v8_tx · v8_ledger · v8_wallet<br/>keys · commitments · nullifier · proof · real"]
+    end
+
+    CORE --> FACADE
+    FACADE --> CHAIN
+    CHAIN --> ROLLUP
+    ROLLUP --> ARCHIVE
+    FROZEN -. "differential / historical" .- CHAIN
 ```
 
-## Numbers, not adjectives
+The live transfer flow is:
 
-Measured release builds on i5-14400F (see [`docs/benchmarks-full.md`](docs/benchmarks-full.md) for the full project benchmark and [`paper/whitepaper.pdf`](paper/whitepaper.pdf) §4):
+```text
+wallet notes
+   │
+   ├─ prove: one v9 transfer proof
+   │
+   ├─ wire: leaf, serial, path, output commitments, proof
+   │
+   └─ ledger lookup: (cv, cm, pk) by leaf
+          │
+          ├─ membership (Merkle)
+          ├─ serial freshness / duplicate check
+          ├─ transfer proof (all notes + Path-A range + balance)
+          └─ commit spent serials and output notes
+```
 
-| Relation | Proof size | Prove | Verify |
-|---|---|---|---|
-| `R*` (v8, prepared) | **1,265 B** | 115 µs p50 | **28.5 µs** |
-| `R*` (v9 MLWE, 128-bit target) | **8,065 B** | ≈916 µs p50 | ≈485 µs |
-| `R*_mixed` in/out (v9, prepared) | **28,361 / 16,297 B** | ≈672 / 392 µs p50 | ≈336 / 193 µs |
-| `R*_transfer` 1×2 / 2×2 (v9, Path-A range) | **98,819 / 139,779 B** | ≈2.83 / 3.96 ms p50 | ≈1.47 / 2.02 ms |
-| `R_bin` (v8) | **1,265 B** | same machinery | same machinery |
-| `R_mixed` input (v7) | **3,385 B** | ~1.5 ms | ~410 µs unprepared / prepared in-chain |
-| `R_mixed` output (v7) | **2,841 B** | ~1.2 ms | ~365 µs unprepared / prepared in-chain |
-| 1-in-2-out transfer | **≈ 9.1 KB proofs** | ~5–10 ms wallet-side | **≈ 0.48 ms** (~2,000 TPS/core) |
+## Benchmarks
 
-v9 rows are the **active target**; their Path-A range equations are
-verifier-enforced, but production tx/ledger wiring and independent review
-are pending. v8 rows are frozen historical numbers.
+All numbers are **measured release builds** on the reference host:
 
-Times: 2026-10-12 optimization pass (prepared matrices, sparse challenge
-products, cached NUMS matrices; byte-identical outputs). Prepared
-prove/verify APIs: `prove_ctx_hedged_prepared`, `verify_ctx_prepared`;
-`R_mixed` has `*_prepared` counterparts used by the chain. Batch
-verification (`verify_ctx_batch`) preprocesses `A` once per block
-(31.7 µs/proof for 4-proof batches; no super-linear gain over the
-prepared single-proof path).
+| Item | Value |
+|---|---|
+| CPU | Intel Core i5-14400F (10 cores / 16 threads) |
+| Rust | 1.99.0 |
+| Profile | `opt-level=3`, LTO, `codegen-units=1`, `panic=abort` |
+| Mode | release, p50 unless stated |
 
-Measured network capacity, 10 s blocks (full derivation in
-[`0l0_chain/tps-estimate.md`](0l0_chain/tps-estimate.md)):
+Full table and methodology: [`docs/benchmarks-full.md`](docs/benchmarks-full.md).
 
-| Sustained TPS | Block | Server per validator | Disk/day (pruned, P2 policy) |
-|---|---|---|---|
-| 100 | 29.5 MB | 8 cores / 16 GB / 1 Gb/s | 0.26 TB (2.4 GB) |
-| 250 | 73.8 MB | 8 cores / 16 GB / 1 Gb/s | 0.64 TB (5.9 GB) |
-| 500 | 147.6 MB | 16 cores / 32 GB / 2.5 Gb/s | 1.28 TB (11.8 GB) |
-| 1,000 | 295.2 MB | 32 cores / 32 GB / 2.5 Gb/s | 2.55 TB (23.5 GB) |
+### v9 proof engine (`R*`)
 
-Gossip converges in-slot to 300 validators on the spec'd ports
-(1000 TPS *requires* 2.5 Gb/s at 100+ validators — 7.66 s vs 7 s
-budget on 1 Gb/s, computed not guessed). Confirmation ≈ one block.
+| Path | Proof | Prove p50 | Verify p50 |
+|---|---:|---:|---:|
+| v9 `R*` (MLWE, 128-bit target) | **8,065 B** | **897 µs** | **489 µs** |
+| v8 `R*` (frozen reference) | **1,265 B** | 115 µs | **28.5 µs** |
 
-> [!NOTE]
-> Every figure above is measured, with the exhibit named in
-> [`docs/results.md`](docs/results.md). Nothing on this page is projected.
+### v9 mixed notes (prepared contexts)
 
-## Quickstart
+| Path | Wire | Prove p50 | Verify p50 |
+|---|---:|---:|---:|
+| input | **28,361 B** | **662 µs** | **315 µs** |
+| output | **16,297 B** | **381 µs** | **184 µs** |
+
+### v9 transfer with Path-A range (prepared contexts)
+
+| Shape | Proof wire | Live tx wire | Prove p50 | Verify p50 |
+|---|---:|---:|---:|---:|
+| 1-in-2-out | **98,819 B** | **~135.8 KB** | **2.87 ms** | **1.48 ms** |
+| 2-in-2-out | **139,779 B** | **~183.0 KB** | **4.01 ms** | **2.04 ms** |
+| 8-in-8-out | **558,915 B** | **~731.4 KB** | **15.96 ms** | **7.56 ms** |
+
+The proof wire is the benchmarked transfer proof. The live v9 `TransferTx`
+wire additionally carries full public note commitments (cv/cm/recipient) and
+the input serial/path. The chain caches prepared matrix contexts per chain
+id; proof verification is the dominant verification cost.
+
+### Frozen v8 reference
+
+| Path | Wire | Prove | Verify |
+|---|---:|---:|---:|
+| v8 `R*` / `R_bin` | **1,265 B** | 115 µs | **28.5 µs** |
+| v8 mixed input / output | **3,385 / 2,841 B** | ~1.5 / ~1.2 ms | ~410 / ~365 µs |
+| v8 1-in-2-out full `validate` | **24,325 B** | — | **433 µs** |
+
+v8 is not the active target. It remains in-tree for byte-identical
+differential vectors and historical comparison.
+
+## L1 capacity and rollup
+
+### Full-proof L1 (current v9 wire)
+
+At **10-second blocks**, for 1-in-2-out transfers:
+
+| Block size | 1×2 TPS | 2×2 TPS | 8×8 TPS |
+|---:|---:|---:|---:|
+| 1 MB | 1 | 1 | 0 |
+| 10 MB | 7 | 5 | 1 |
+| 100 MB | 74 | 55 | 14 |
+| 1 GB | 736 | 547 | 137 |
+
+With **8 cores at 70% efficiency**, the CPU ceiling is:
+
+| Shape | 1 core | 8 cores @70% |
+|---|---:|---:|
+| 1×2 | 676 TPS | **3,784 TPS** |
+| 2×2 | 490 TPS | **2,745 TPS** |
+| 8×8 | 132 TPS | **741 TPS** |
+
+The current validator is single-threaded; the 8-core column requires a
+parallel block verifier. At normal block sizes, **block capacity — not
+CPU — is the bottleneck**: a 10 MB block holds only ~74 live v9 1×2
+transactions.
+
+### Rollup settlement
+
+`sq-chain::rollup` stores only **~96 B of state diff per 1×2 transfer**
+(one spent serial + two created note ids of 32 B each) plus an amortized
+header:
+
+| L1 block / 10 s | Settlement TPS |
+|---:|---:|
+| 1 MB | **~1,000** |
+| 10 MB | **~10,000** |
+| 100 MB | **~100,000** |
+
+This is a **settlement-layer** number. Full note bodies/proofs move to a
+DA layer; at 10k TPS the DA/archive tier must carry roughly **300 MB/s
+of note data** plus proofs (**~1.7 GB/s full data**) and **~144 TB/day**. If all full data must
+also be posted on L1, the 10 MB block cap returns and throughput collapses
+to the full-proof table above.
+
+Storage budgets:
+
+| TPS | Compact L1 diffs | Note bodies | Full data |
+|---:|---:|---:|---:|
+| 10 | 83 MB/day | 26.6 GB/day | **144 GB/day** |
+| 100 | 829 MB/day | 266 GB/day | **1.44 TB/day** |
+| 1,000 | 8.3 GB/day | 2.66 TB/day | **14.4 TB/day** |
+| 10,000 | 82.9 GB/day | 26.6 TB/day | **144 TB/day** |
+
+See [`docs/tps.md`](docs/tps.md), [`docs/rollup.md`](docs/rollup.md), and
+[`docs/storage.md`](docs/storage.md).
+
+## What v1.0.0 includes
+
+- **v9-only protocol policy** — v8 source retained but frozen.
+- **v9 engine** — ring, commitments, `R*`, mixed notes, transfer proof,
+  Path-A range equations.
+- **v9 live chain** — `tx`, `ledger`, `wallet` are v9-native:
+  - one transfer proof per tx;
+  - ledger-looked-up `(cv, cm, pk)` statements;
+  - persistent note bodies + spent serial IDs;
+  - Merkle membership, duplicate/serial checks, fail-closed parsing;
+  - wallet key rotation and receipt verification.
+- **Rollup settlement skeleton** — compact batch header/state diff,
+  append-only note/spent Merkle roots, DA commitment, wire codec.
+- **Archive store** — content-addressed full-data blobs, append-only,
+  fsync-on-put, torn-record fail-closed.
+- **Strict gates by default** — `sq-pq-core` at crate root,
+  `src/v9/mod.rs`, and `sq-chain/src/v9.rs`; zero errors.
+- **Formal/tooling gates** — Kani, Creusot, AORAI, Z3/Sage/SymPy, Loom,
+  dudect, cargo-fuzz, cargo-mutants, cargo-show-asm.
+
+## Verification
+
+### Test suites
+
+| Suite | Tests |
+|---|---:|
+| Root engine + integration (`cargo test`) | **151** |
+| `sq-pq-core` (`cargo test --manifest-path sq-pq-core/Cargo.toml`) | **36** |
+| `sq-chain` (`cargo test --manifest-path sq-chain/Cargo.toml`) | **91** |
+| **Total** | **278** |
+
+### Formal and tooling matrix
+
+| Gate | Result |
+|---|---|
+| Strict clippy (core + v9 facade + v9 chain) | **0 errors** |
+| `no_std` core build | **pass** |
+| Kani | **14/14** — 7 core, 2 facade, 5 chain (1 frozen v8 predicate) |
+| Creusot | **6/6 scalar proofs** — `add/sub/mul_mod`, unit, unit relation, unit square |
+| AORAI + WP | range-check call order proved; negative control rejected |
+| Z3 | both Path-A quadratic cases `unsat` |
+| Sage 10.10 | `sage path-a checks: OK` |
+| SymPy | exact quadratic/unit/amount checks + 20k random modular trials |
+| Loom | **2/2** chain serial-cache models |
+| dudect-style | n=10,000, `t=-0.322` (threshold 10) |
+| cargo-fuzz | **12.68M** live tx parse + **33k** transfer verify, 0 crashes |
+| cargo-mutants | tx 71 caught/0 missed, ledger 35/0, wallet 5/0 |
+| Tarpaulin (LLVM) | core **97.21%**, v9 facade **98.23%**, workspace **75.46%** (v8 + rollup included) |
+| cargo-show-asm | branchless add/mul, challenge, sparse-product probes |
+| Python differentials | proof 6/6, bin 1/1, mixed 1/1 byte-identical; mutant agreement 11/11, 8/8, 10/10 |
+
+### Run it yourself
+
+```sh
+# Core tests
+cargo test --locked
+cargo test --manifest-path sq-pq-core/Cargo.toml --locked
+cargo test --manifest-path sq-chain/Cargo.toml --locked
+
+# Strict gates
+./tools/strict_v9.sh
+
+# Formal/tooling suite (Kani, Z3/Sage, AORAI, Loom, dudect, Creusot, asm)
+./tools/formal_v9.sh
+
+# Short fuzz smoke
+./tools/fuzz_v9.sh 10 5
+
+# Mutation gate
+MUTANTS_JOBS=8 ./tools/mutants_v9.sh
+```
+
+`tools/formal_v9.sh` currently covers Kani, Z3/SymPy, Sage, AORAI, Loom,
+dudect, Creusot and cargo-show-asm.
+
+## Quick start
+
+### v9 engine
 
 ```rust
-use sq_pq::commit::derive_matrix;
-use sq_pq::prover::{prove, sample_witness_for};
-use sq_pq::verifier::verify;
+use sq_pq::v9::commit::derive_matrix;
+use sq_pq::v9::prover::{prove, sample_witness_for};
+use sq_pq::v9::verifier::verify;
 
 let a = derive_matrix(&[11; 32]).expect("matrix");
-let (w, y, t) = sample_witness_for(&a, &[22; 32]);
-let salt = [0x33; 32]; // callers rotate fresh salts per proof
-let proof = prove(&a, &w, &y, t, &salt).expect("prove");
-verify(&a, &y, t, &proof).expect("verify");
+let (w, e, y, t) = sample_witness_for(&a, &[22; 32]);
+let proof = prove(
+    &a, &w, &e, &y, t,
+    &[0x33; 32],       // salt (rotate per proof)
+    b"ctx",            // context
+    &[0x44; 32],       // hedging entropy (non-zero)
+).expect("prove");
+verify(&a, &y, t, &proof, b"ctx").expect("verify");
 ```
 
-A full private transfer (spend with change, fee, end-to-end proofs,
-validation) is worked in
-[`sq-chain/tests/real_prover.rs`](sq-chain/tests/real_prover.rs).
+### v9 live transfer
 
-## Security — proven, fenced, and published
+The complete wallet → ledger → transfer proof → validation path is in
+[`sq-chain/tests/v9_live.rs`](sq-chain/tests/v9_live.rs). It covers:
 
-| Claim | Exhibit |
-|---|---|
-| Completeness | Roundtrips + 200-salt census bands |
-| Linear soundness (`2⁻⁸⁵` ROM) | 10,120-bitflip exhaustive sweep · 26,120-mutant mixed-in + 21,768 mixed-out sweeps · 20k-trial grinding game (0 accepts, digest fixed-point barrier) |
-| Extraction | Tiny-model extractors 488/488, zero grinds |
-| Second implementation | Independent Python model — byte-identical proofs (6/6 · 1/1 · 2/2 full vectors + 13/13 · 8/8 · 10/10 mutant agreement) |
-| Formal bounds | Kani 11/11 harnesses VERIFIED, incl. 2 compositional `i128`-accumulator proofs + 3 mixed amount-bound harnesses (`docs/formal-bounds.md`) |
-| Hash correctness | Official BLAKE3 KATs + XOF vectors, cross-checked vs `b3sum` |
-| Hiding | χ² uniformity exhibit · ternary-secret legs unique-regime (gap `2²⁵⁺`) |
-| Memory safety | Miri full-lib 46/46 (post-optimization) + v9 params 2/2; prior 37/37 + streaming-hash unit + `mixed_in_roundtrip` PASS (2541 s, v7 re-run) · libFuzzer 12.4M parse + 132M mixed-parse + 75M tx-deserialize, 0 crashes (corpora kept; R* parse corpus predates the v8 1265 B wire — reject-paths only until re-fuzzed) · post-optimization 61 s/target re-run: 6.17M verify-parse + 15.7k prove + 53.6M mixed-parse + 52.1M tx-deserialize, 0 crashes |
-| Side channels | Branchless core (asm-verified) · Welch + dudect harness |
-| Mutation-tested | Cutover re-triage rounds 1–5: 28/28 targeted kills · salt-shape blind spot found & fixed (round 1) · KAT-insufficiency shown (round 3) · v7 digest/recompute/schedule mutants executed live (round 4) · prune/order mutants executed live (round 5) |
-
-> [!WARNING]
-> **O-RANGE (open property, consensus-contained):** amount *range* is not
-> proven at verify time (`|a| < 2²⁷` centered — not `0 ≤ a < 2²⁰`). Fenced by tripwire
-> tests + three measured forgery exhibits (1.1M, q−100, non-monomial-ab — all
-> accepted by the real verifier); honest APIs refuse `≥ 2²⁰`. But
-> consensus does not need range: norm-checked balance forces exact
-> conservation (SIS gap `2²¹`), killing inflation — residual is wallet
-> mislabeling, met by receipt verification. Full analysis in
-> [`0l0_chain/rmixed.md`](0l0_chain/rmixed.md) and
-> [`docs/extraction.md`](docs/extraction.md) §7. Range-as-property stays
-> open until Stern-grade machinery lands (v2 scope).
-
-> [!IMPORTANT]
-> Prototype, not production: no external audit · ROM soundness `2⁻⁸⁵` by
-> owner decision (was `2⁻¹⁷⁰`) · QROM reduction heuristic · no lab
-> side-channel evaluation. Known limits live in
-> [`docs/negative-results.md`](docs/negative-results.md).
-
-## Verify it yourself
-
-```sh
-cargo test                          # 131/131
-(cd sq-chain && cargo test)         # 54/54, real proofs + file ledger included
-cargo clippy --all-targets && cargo fmt --check
-python3 tools/diff_vectors.py tools/diff_bin.py tools/diff_mixed.py
-```
-
-<details>
-<summary><b>Full verification matrix (click to expand)</b></summary>
-
-```sh
-cargo build --no-default-features                 # no_std (+ thumbv7em, wasm32)
-cargo kani --harness h_amount_block_exact ...     # formal bounds (docs/formal-bounds.md)
-cargo +nightly fuzz run verify_parse -- -max_total_time=100
-cargo +nightly miri test --lib                   # 37/37 on the v3 snapshot (+ mixed_in_roundtrip PASS)
-python3 tools/renyi.py && python3 tools/svp_estimate.py
-```
-
-Papers with sources: [`paper/whitepaper.pdf`](paper/whitepaper.pdf)
-(protocol, theorems, evidence) ·
-[`paper/yellowpaper.pdf`](paper/yellowpaper.pdf) (formal wire + algorithms).
-Design docs: [`docs/spec.md`](docs/spec.md) ·
-[`0l0_chain/`](0l0_chain/) (relation, gadgets, consensus, TPS).
-
-</details>
+- note creation and ledger insertion;
+- Merkle path;
+- `TransferTx::prove` / `to_bytes` / `from_slice`;
+- `validate` against the live ledger;
+- double-spend, stale root, bad path, tampered commitment/serial rejection;
+- ledger reopen and wallet agreement.
 
 ## Repository map
 
+```text
+sq-pq-core/   no_std / no-alloc v9 proof core:
+              ring · commitments · R* · mixed · transfer · BLAKE3 · transcript
+
+src/          sq-pq facade:
+              v9 re-exports · mixed · transfer · params · errors
+              v8 modules remain frozen for differential reference
+
+sq-chain/     live v9 chain:
+              tx · ledger · wallet · rollup · archive
+              v8_tx · v8_ledger · v8_wallet + v8 support modules (frozen)
+
+formal/       Creusot · AORAI · SMT (Z3) · SymPy · Sage
+              installation record in formal/INSTALL.md
+
+fuzz/         libFuzzer targets:
+              v9_parse · v9_transfer_verify · live tx codec · v8 differential
+
+tools/        strict_v9.sh · kani_v9.sh · fuzz_v9.sh · mutants_v9.sh
+              formal_v9.sh · sage_v9.sh · tps_model.py · sbom.py
+              Python differential models and estimators
+
+docs/         spec · v9-only policy · code standard · Kani
+              benchmarks · Path-A review · constant-time · TPS
+              rollup · storage · threat model · negative results
+
+paper/        whitepaper and yellow paper (LaTeX + PDF)
+
+tests/        engine integration: KATs · brutal red-team · canonical rules
+              properties · prover fuzz · extractor gates · timing
 ```
-src/        zero-dependency engine: ring · hash · transcript · commit ·
-            prover · verifier · proof · params · error — plus R_bin, R_mixed
-sq-chain/   statement layer: keys · notes · nullifier · Merkle tree · tx ·
-            wallet · real R_mixed prover/verifier — plus pipeline tests
-0l0_chain/  chain spec: relation · gadgets · consensus · R_mixed design · TPS
-tests/      130 engine tests: KATs · brutal red-team · audit · timing (dudect) ·
-            canonical rules · properties · prover fuzz · extractor gates
-tools/      independent Python model · tiny extractors · estimator scripts
-fuzz/       libFuzzer targets (corpus kept)
-docs/       spec · extraction · threat model · params · lattice margin ·
-            QROM · audits · mutation log · results
-paper/      whitepaper + yellowpaper (PDFs with LaTeX sources)
-ROADMAP.md / FUTURE_ROADMAP.md — L1 program + post-L1 frontier, gated
-```
+
+## Security & status
+
+### What is verifier-enforced in v9
+
+- Unit encoding: `s_k = 2b_k − 1`, with `s_k² = 1` via the Path-A
+  quadratic equation.
+- Amount relation: `2a = Σ 2^k s_k + (2^20 − 1)`.
+- Aggregate value balance and fee.
+- Commitment equations, Merkle membership, serial freshness and
+  duplicate-spend rejection.
+- Canonical 25-bit wire packing and fail-closed parsing.
+
+The internal Path-A extraction review is in
+[`docs/path-a-review.md`](docs/path-a-review.md), with Z3/Sage/SymPy
+checks and a Creusot/AORAI split.
+
+### Known limitations
+
+- **No independent audit.** This is a prototype code release, not a
+  production-security certification.
+- **Rollup is a settlement skeleton.** DA, challenge/fraud proofs,
+  bridge, sequencer bond, forced inclusion, and finality are not
+  implemented.
+- **Coverage is not 100%.** Core 97.21%, v9 facade 98.23%, full workspace
+  75.46% including frozen v8 and rollup/archive code.
+- **Storage is heavy.** A live 1×2 tx is ~135.8 KB plus ~30.8 KB of note
+  bodies; at 1,000 TPS full retention is ~14.4 TB/day. Rollup L1 stores
+  compact diffs only; DA/archive is a separate tier.
+- **Prover timing is variable.** Rejection sampling is data-dependent;
+  dudect measures verifier smoke only, not a hardware side-channel
+  certification.
+- **Lattice cryptanalysis is young.** MLWE/LaBRADOR-family assumptions
+  still require independent review.
+- **No production v9 consensus/network client yet.** The live v9
+  tx/ledger/wallet and rollup settlement are models; mainnet consensus,
+  P2P, economics and audit remain roadmap work.
+
+> [!WARNING]
+> Do not use this release for value-bearing assets. The honest status is:
+> **working code, measured benchmarks, formal/tooling gates, no external
+> audit, and an unfinished rollup production layer.**
 
 ## Roadmap
 
-- **To L1 mainnet:** [`ROADMAP.md`](ROADMAP.md) — phases A–I
-  (consensus, node, wallet, pruning P3, crypto verdicts, testnet,
-  audits, economics, launch gates). Nothing ships without its gate.
-- **Beyond L1:** [`FUTURE_ROADMAP.md`](FUTURE_ROADMAP.md) — money
-  first (mobile wallet, stable asset, payments), rails second
-  (channels, validium kit, recursion bet), programmable privacy
-  third (covenants, credentials, dark-pool DEX), platform always
-  (SDKs, grants, infra), research with kill dates. Sequenced on
-  purpose: each horizon funds the next.
+- **v1.0.0 (this release)** — v9-only code, live v9 tx/ledger/wallet,
+  strict gates, formal/tooling baseline, rollup settlement skeleton.
+- **Next** — DA layer, challenge/fraud-proof game, bridge/withdrawals,
+  sequencer bond and forced inclusion, transactional Merkle overlay.
+- **Then** — parallel block verification, batched ledger writes,
+  compression/erasure-coded archive, target-hardware TPS measurements.
+- **Before mainnet** — independent cryptographic review, external audit,
+  production node/network/economics, 100% reachable-line coverage.
 
 ## Contributing
 
-Bug reports with exhibiting reproducers (a failing test or script, never
-prose alone) are welcome. Security-sensitive findings: please open an
-issue with a minimal reproducer against the latest tagged version.
+Bug reports with an exhibiting reproducer (failing test/script, never
+prose alone) are welcome. Security-sensitive findings: open an issue with
+a minimal reproducer against the latest tagged release.
+
+## License
+
+GPL-3.0-only. See [`LICENSE`](LICENSE).
 
 ---
 
 <div align="center">
 
-*Built proof-by-proof, in the open. GPLv3 — see [`LICENSE`](LICENSE).*
+*Built proof-by-proof, in the open.*
 
 </div>

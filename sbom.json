@@ -3,12 +3,16 @@
   "specVersion": "1.0",
   "project": {
     "name": "sq-pq",
-    "version": "0.5.1"
+    "version": "1.0.0"
   },
   "components": [
     {
       "name": "sq-pq",
-      "version": "0.5.1"
+      "version": "1.0.0"
+    },
+    {
+      "name": "sq-pq-core",
+      "version": "1.0.0"
     }
   ],
   "supply_chain_claim": "zero third-party dependencies; fuzz/tooling-only dev-packages (libfuzzer-sys) live outside Cargo.lock"

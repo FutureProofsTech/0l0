@@ -20,9 +20,9 @@ class Shape:
 
 
 SHAPES = [
-    Shape("v9 1-in-2-out", 98_819, 1.48, 2),
-    Shape("v9 2-in-2-out", 139_779, 2.04, 2),
-    Shape("v9 8-in-8-out", 558_915, 7.56, 8),
+    Shape("v9 1-in-2-out", 135_824, 1.48, 2),
+    Shape("v9 2-in-2-out", 182_964, 2.04, 2),
+    Shape("v9 8-in-8-out", 731_364, 7.56, 8),
     Shape("v8 1-in-2-out (frozen)", 24_325, 0.433, 2),
 ]
 
@@ -59,7 +59,7 @@ def main() -> None:
               f"(~{mb * 1_000_000 / per_tx:,.0f} tx/block)")
 
     for shape in SHAPES:
-        print(f"\n{shape.name}: {shape.wire_bytes} B, verify {shape.verify_ms} ms")
+        print(f"\n{shape.name}: live {shape.wire_bytes} B, verify {shape.verify_ms} ms")
         for mb in (1, 10, 100, 1000):
             r = tps(shape, mb * 1_000_000, NETWORK_GBPS)
             print(f"  {mb:>4} MB block: CPU {r['cpu']:>7.0f}  net {r['net']:>7.0f}  "

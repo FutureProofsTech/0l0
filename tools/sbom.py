@@ -15,7 +15,8 @@ manifest = open("Cargo.toml").read()
 mv = re.search(r'^version\s*=\s*"([^"]+)"', manifest, re.M)
 version = mv.group(1) if mv else "unknown"
 pkgs = re.findall(r'\[\[package\]\]\nname = "([^"]+)"\nversion = "([^"]+)"', lock)
-third = [(n, v) for n, v in pkgs if n != "sq-pq"]
+first_party = {"sq-pq", "sq-pq-core"}
+third = [(n, v) for n, v in pkgs if n not in first_party]
 print(f"packages: {len(pkgs)}, third-party: {len(third)}")
 sbom = {
     "bomFormat": "CycloneDX-lite",

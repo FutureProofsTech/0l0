@@ -62,7 +62,7 @@ with compact diffs. Wire/DA capacity for the off-chain blobs is separate.
 
 At ~10k TPS the off-chain DA layer must carry roughly 30 KB/tx of note
 bodies (two outputs) plus witnesses/proofs on demand — on the order of
-**300 MB/s**. If all of that data must also be posted on L1, the 10 MB
+**300 MB/s of note data / ~1.7 GB/s including proofs**. If all of that data must also be posted on L1, the 10 MB
 block cap returns and throughput collapses to the full-proof numbers in
 `docs/tps.md`. The rollup only reaches ~10k TPS with an off-chain or
 blob-based DA layer that actually sustains that bandwidth.

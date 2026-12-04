@@ -7,12 +7,12 @@ change the assumptions.
 
 ## Inputs
 
-| Shape | Wire bytes | Verify p50 | Notes/tx |
-|---|---:|---:|---:|
-| v9 1-in-2-out | 98,819 | 1.48 ms | 2 |
-| v9 2-in-2-out | 139,779 | 2.04 ms | 2 |
-| v9 8-in-8-out | 558,915 | 7.56 ms | 8 |
-| v8 1-in-2-out (frozen) | 24,325 | 0.433 ms | 2 |
+| Shape | Proof wire | Live tx wire | Verify p50 | Notes/tx |
+|---|---:|---:|---:|---:|
+| v9 1-in-2-out | 98,819 | 135,824 | 1.48 ms | 2 |
+| v9 2-in-2-out | 139,779 | 182,964 | 2.04 ms | 2 |
+| v9 8-in-8-out | 558,915 | 731,364 | 7.56 ms | 8 |
+| v8 1-in-2-out (frozen) | 24,325 | 24,325 | 0.433 ms | 2 |
 
 Assumptions:
 
@@ -48,13 +48,13 @@ TPS       = min(TPS_cpu, TPS_net, TPS_block)
 
 | Shape | 1 Gb/s | 2.5 Gb/s | 10 Gb/s | 100 MB / 10 s | 1 GB / 10 s |
 |---|---:|---:|---:|---:|---:|
-| v9 1×2 | 1,265 | 3,162 | CPU-bound | 101 | 1,012 |
-| v9 2×2 | 894 | 2,236 | CPU-bound | 72 | 715 |
-| v9 8×8 | 224 | 559 | 741 | 18 | 179 |
+| v9 1×2 | 920 | 2,299 | CPU-bound | 74 | 736 |
+| v9 2×2 | 683 | 1,708 | CPU-bound | 55 | 547 |
+| v9 8×8 | 171 | 427 | 741 (CPU) | 14 | 137 |
 
-The 100 MB block column is the practical shock: at ~99 KB per 1×2
-transaction, a 100 MB block holds only ~1,012 transactions, i.e. ~101
-TPS at a 10-second block time. Throughput only approaches the CPU limit
+The 100 MB block column is the practical shock: at ~136 KB per live 1×2
+transaction, a 100 MB block holds only ~736 transactions, i.e. ~74 TPS
+at a 10-second block time. Throughput only approaches the CPU limit
 with multi-GB blocks and multi-Gb/s links.
 
 ## Storage pressure
@@ -63,10 +63,10 @@ with multi-GB blocks and multi-Gb/s links.
 1-in-2-out transaction writes ~30.8 KB of note bodies plus its wire
 bytes.
 
-| TPS | Wire | Note writes | Note storage/day |
+| TPS | Wire | Note writes | Full storage/day |
 |---:|---:|---:|---:|
-| 1,000 | 98.8 MB/s | 30.8 MB/s | 2.66 TB |
-| 3,784 | 374 MB/s | 116.5 MB/s | 10.1 TB |
+| 1,000 | 135.8 MB/s | 30.8 MB/s | 14.4 TB |
+| 3,784 | 514 MB/s | 116.5 MB/s | 54.5 TB |
 
 The live `FileLedger` currently fsyncs each note/serial append. At
 thousands of TPS that becomes an fsync bottleneck; group commit or a
@@ -94,7 +94,8 @@ machinery, not just the batch format.
 - **Current full-proof L1**: ~676 TPS for 1×2, ~490 for 2×2, ~132 for
   8×8, before network/block limits.
 - **Rollup settlement L1**: ~10,000 TPS at 10 MB / 10 s, because only
-  ~100 B of state diff hits L1 per transfer.
+  ~96 B of state diff hits L1 per transfer; full data still needs
+  ~1.7 GB/s DA at that rate.
 - **8-core patched parallel verifier**: ~3.8k / 2.7k / 0.74k TPS for
   1×2 / 2×2 / 8×8, if the link and block size allow it.
 - **1 Gb/s network**: ~1.27k / 894 / 224 TPS respectively.

@@ -1,6 +1,6 @@
 [package]
 name = "sq-pq-fence"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.97"
 description = "Optional x86-64 LFENCE helper for v9 deployment hardening (not used by the proof core)"

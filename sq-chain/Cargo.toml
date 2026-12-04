@@ -1,6 +1,6 @@
 [package]
 name = "sq-chain"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.97"
 description = "0l0_chain statement layer: confidential-transfer notes, nullifiers, Merkle membership, tx validation (proofs via R_mixed interface)"
@@ -11,7 +11,7 @@ keywords = ["zero-knowledge", "post-quantum", "lattice"]
 categories = ["cryptography"]
 
 [dependencies]
-sq-pq = { path = "..", version = "0.5.0" }
+sq-pq = { path = "..", version = "1.0.0" }
 
 [lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ["cfg(kani)"] }

@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "sq-pq"
-version = "0.5.1"
+version = "1.0.0"
 dependencies = [
  "sq-pq-core",
 ]
 
 [[package]]
 name = "sq-pq-core"
-version = "0.1.0"
+version = "1.0.0"

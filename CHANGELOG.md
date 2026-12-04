@@ -1,12 +1,30 @@
 # Changelog (`0l0`)
 
+## 1.0.0 — 2026-12-04
+
+First project release. This is a code/feature release, not a
+production-security certification.
+
+- v9 is the only active protocol; v8 remains frozen historical/differential
+  code under `v8_*` and the v8 support modules.
+- Live v9 `tx` / `ledger` / `wallet`: single transfer proof, ledger-looked-up
+  statements, persistent note/spent storage, Merkle/serial validation.
+- Strict clippy gates by default in core, v9 facade and v9 chain; zero errors.
+- Formal/tooling baseline: Kani 14/14, Creusot 6, AORAI, Loom 2, dudect,
+  cargo-fuzz, cargo-mutants 0 missed, Sage 10.10, Z3/SymPy, cargo-show-asm.
+- Tests: 151 root + 36 core + 91 chain = 278.
+- Rollup settlement skeleton (compact state diffs, DA commitment, archive
+  blob store) and TPS/storage models.
+- Known open items: external audit, DA/challenge/bridge, production
+  consensus/network client, 100% reachable-line coverage.
+
 ## Unreleased — rollup archive + storage model
 
 - New `sq-chain::archive::ArchiveStore`: content-addressed full-data blobs,
   append-only file, fsync-on-put, torn-record fail-closed, reopen index.
 - `docs/storage.md`: per-class sizes and daily/yearly budgets; compact
-  diffs 83 MB/day vs full data 112 GB/day at 10 TPS, 11.2 TB/day at 1k
-  TPS, 112 TB/day at 10k TPS.
+  diffs 83 MB/day vs full data 144 GB/day at 10 TPS, 14.4 TB/day at 1k
+  TPS, 144 TB/day at 10k TPS.
 - Recommends L1 compact diffs + DA challenge-window tier + cold archive,
   not full data on every validator.
 
@@ -102,7 +120,8 @@
   keep `forbid(unsafe_code)`. Constant-time audit in
   `docs/constant-time.md`.
 - Root tests 144 → 151; core tests 21 → 36.
-- LLVM coverage: core 97.21%, v9 facade 98.23%, workspace 82.77%.
+- LLVM coverage at the time: core 97.21%, v9 facade 98.23%; the 1.0.0
+  workspace measurement including rollup/archive is 75.46%.
 - External audit and full coverage remained open at that point.
 
 ## Unreleased — strict gates default across active v9
