@@ -91,6 +91,13 @@ dependencies = [
 [[package]]
 name = "sq-pq"
 version = "0.5.1"
+dependencies = [
+ "sq-pq-core",
+]
+
+[[package]]
+name = "sq-pq-core"
+version = "0.1.0"
 
 [[package]]
 name = "sq-pq-fuzz"

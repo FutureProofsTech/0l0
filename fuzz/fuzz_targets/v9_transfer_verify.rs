@@ -14,29 +14,16 @@ fn ctx() -> &'static Ctx {
     static C: OnceLock<Ctx> = OnceLock::new();
     C.get_or_init(|| {
         let mi = derive_mats_in(&[0x5A; 32]).expect("mats");
-        let mo = MatsOut {
-            av: mi.av.clone(),
-            am: mi.am.clone(),
-            apk: mi.apk.clone(),
-        };
+        let mo = MatsOut::from_boxed(mi.av.clone(), mi.am.clone(), mi.apk.clone());
         let zero = [[0u32; 64]; 20];
         Ctx {
             pin: prepare_in(&mi),
             pout: prepare_out(&mo),
-            stmt: TransferStmt {
-                inputs: vec![StmtIn {
-                    cv: zero,
-                    cm: zero,
-                    pk: zero,
-                    n: zero,
-                }],
-                outputs: vec![StmtOut {
-                    cv: zero,
-                    cm: zero,
-                    recipient: zero,
-                }],
-                fee: 0,
-            },
+            stmt: TransferStmt::new(
+                vec![StmtIn::new(zero, zero, zero, zero)],
+                vec![StmtOut::new(zero, zero, zero)],
+                0,
+            ),
         }
     })
 }

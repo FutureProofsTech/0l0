@@ -1,5 +1,14 @@
 # Changelog (`0l0`)
 
+## Unreleased — live v9 fuzz targets
+
+- `tx_deserialize` now fuzzes the live `sq_chain::tx::TransferTx` codec
+  (parse, re-serialize, re-parse) instead of the frozen v8 API.
+- `v9_transfer_verify` updated to the non-exhaustive constructors.
+- Short local runs: 12.68M tx parse executions and 33k transfer-verify
+  executions, 0 crashes; all fuzz bins compile.
+- `tools/fuzz_v9.sh` runs both smoke targets.
+
 ## Unreleased — wider v9 Kani
 
 - Core Kani 3 → 7: centered range/congruence, 6-bit reversal

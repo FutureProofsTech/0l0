@@ -42,7 +42,7 @@ inside it.
 | Kani | **MET (v9 core + facade + chain)** | **14/14**: 7 core arithmetic/pack harnesses, 2 facade harnesses (unit vector, proof length), 5 chain harnesses (amount roundtrip/shape/rejections + v8 predicate) |
 | Creusot | **MET (scalar model)** | `formal/creusot` proves `add_mod`, `sub_mod`, `mul_mod`, `unit`, `unit_relation`, `unit_square`; nonlinear quadratic split to Z3/SymPy |
 | AORAI | **MET (range call-order)** | `formal/aorai` + WP proves the three range checks precede `accept`; negative control rejected |
-| cargo-fuzz | **MET (v9)** | range-inclusive 4.97M parse + 176k verify, 0 crashes |
+| cargo-fuzz | **MET (v9)** | 12.68M live `TransferTx::from_slice` runs + 33k transfer-verify runs, 0 crashes (short local runs); prior campaign 4.97M/176k |
 | proptest | **MET (v9 core)** | 3 ring-arithmetic property tests (`prop_add/sub/mul_mod`) |
 | tarpaulin 100% | **NOT MET** | LLVM engine: `sq-pq-core` **97.21%** (36 unit tests), v9 facade **98.23%**, full workspace **82.77%** (v8 included); remaining lines are defensive/sampling branches |
 | Loom | **MET (v9 cache)** | 2 Loom models for the chain serial-matrix cache (`tools/loom_v9.sh`) |
@@ -79,6 +79,7 @@ crates construct values without struct literals.
 | Command | What it proves |
 |---|---|
 | `tools/kani_v9.sh` | 7 core + 2 facade + 5 chain Kani harnesses |
+| `tools/fuzz_v9.sh` | short live v9 tx/verifier fuzz smoke |
 | `tools/smt_v9.sh` | Z3 `unsat` for both Path-A quadratic cases + SymPy exact checks |
 | `tools/aorai_v9.sh` | AORAI/WP range-call-order proof with negative control |
 | `tools/loom_v9.sh` | Loom permutation check of the chain serial cache |
