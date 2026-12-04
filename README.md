@@ -343,6 +343,15 @@ The complete wallet → ledger → transfer proof → validation path is in
 - double-spend, stale root, bad path, tampered commitment/serial rejection;
 - ledger reopen and wallet agreement.
 
+## Papers
+
+- [Whitepaper](paper/whitepaper.pdf) — protocol, relations, Path-A range
+  argument, security analysis, rollup design, benchmarks and limitations.
+- [Yellow paper](paper/yellowpaper.pdf) — normative v9 constants, wire
+  layouts, algorithms, ledger, transaction, rollup and archive formats.
+
+LaTeX sources and build instructions: [`paper/`](paper/README.md).
+
 ## Repository map
 
 ```text
@@ -371,7 +380,7 @@ docs/         spec · v9-only policy · code standard · Kani
               benchmarks · Path-A review · constant-time · TPS
               rollup · storage · threat model · negative results
 
-paper/        whitepaper and yellow paper (LaTeX + PDF)
+paper/        v1.0.0 whitepaper + yellow paper (LaTeX + PDF, `make -C paper`)
 
 tests/        engine integration: KATs · brutal red-team · canonical rules
               properties · prover fuzz · extractor gates · timing

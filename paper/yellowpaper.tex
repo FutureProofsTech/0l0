@@ -1,256 +1,706 @@
 \documentclass[11pt,a4paper]{article}
-\usepackage[margin=2.5cm]{geometry}
+\usepackage[margin=2.25cm]{geometry}
 \usepackage{amsmath,amssymb,amsthm,booktabs,microtype,xcolor}
 \usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{longtable}
+\usepackage{array}
 \hypersetup{colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black}
 \setlength{\emergencystretch}{2em}
+\raggedbottom
 
 \newtheorem{definition}{Definition}[section]
+\newtheorem{remark}{Remark}[section]
 
-\title{0l0 Yellow Paper: Formal Specification of the v4/v6 System}
-\author{0l0 contributors\\ \texttt{0l0} v0.5.1 prototype}
-\date{2026-10-11}
+\newcommand{\Rq}{\mathcal{R}_q}
+\newcommand{\Zq}{\mathbb{Z}_q}
+\newcommand{\poly}{\mathsf{Poly}}
+\newcommand{\commit}{\mathsf{Commit}}
+\newcommand{\sk}{\mathsf{sk}}
+\newcommand{\pk}{\mathsf{pk}}
+\newcommand{\cv}{\mathsf{cv}}
+\newcommand{\cm}{\mathsf{cm}}
+\newcommand{\ct}{\mathsf{ct}}
+\newcommand{\rt}{\mathsf{rt}}
+\newcommand{\lebytes}{\mathsf{LE}}
+
+\title{\textbf{0l0 Yellow Paper}\\[0.35em]
+\large Normative v9 Wire Format, Algorithms, Ledger and Rollup Specification\\[0.35em]
+\large Version 1.0.0}
+\author{0l0 contributors}
+\date{2026-12-04}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-This document normatively specifies the current \texttt{0l0} proof
-system: symbols, domains, data structures with exact byte layouts,
-deterministic algorithms for proving and verification, the Fiat--Shamir
-transcript schedules, the chain statement, and test vectors. It covers
-$R^*$ (v4), $R_{\mathrm{bin}}$ (v4), $R_{\mathrm{mixed}}$ (v6), and the
-\texttt{sq-chain} transfer statement. Companion to the whitepaper
-(protocol and theorems); in case of divergence between prose and code,
-the test suite decides, and this paper is amended.
+This document is the normative technical specification of the active
+\texttt{0l0} v9 system: constants, ring and matrix derivation, keys and
+commitments, transcript schedule, the $R^*$, mixed-note and transfer
+proofs, the Path-A range equations, the live transaction and validation
+pipeline, the persistent ledger and wallet, and the compact optimistic
+rollup settlement layer. All byte offsets and sizes are stated exactly.
+Where prose and code diverge, the test suite and the source are
+normative; this document is amended with the implementation. The v8
+modules are frozen differential reference code and are not specified as
+the active system.
 \end{abstract}
 
 \tableofcontents
 \newpage
 
-\section{Symbols and domains}
+\section{Scope and status}
 
-\begin{table}[h]
-\centering
-\begin{tabular}{lll}
+\textbf{Active protocol:} v9. \textbf{Release:} 1.0.0 (code/feature
+release, not an audit). The proof core is \texttt{sq-pq-core}; the
+std/alloc facade is \texttt{sq-pq}; the live chain is \texttt{sq-chain}.
+Frozen v8 modules remain in tree for byte-identical differential vectors
+and are not part of the v9 wire.
+
+This document specifies:
+\begin{enumerate}[leftmargin=1.4em]
+\item the arithmetic, encoding and hash primitives;
+\item key, address, serial, value-commitment and note-commitment
+  derivation;
+\item the $R^*$, mixed input/output and transfer proof algorithms;
+\item the Path-A range equations;
+\item the live transaction, ledger and wallet formats;
+\item the rollup settlement and archive formats;
+\item the validation and fail-closed error rules.
+\end{enumerate}
+
+\section{Constants and types}
+
+\begin{longtable}{lll}
 \toprule
 Symbol & Value & Definition \\
 \midrule
-$D$ & $64$ & ring degree, $R_q = \mathbb{Z}_q[X]/(X^D+1)$ \\
-$q$ & $1073750017$ & prime, $q = 2^{30}+2^{13}+1$ \\
-$n, m$ & $9$, $10$ & commitment matrix shape over $R_q$ \\
-$\beta, B$ & $1$, $64$ & witness norm bounds \\
-$S, S'$ & $13000$, $12972$ & $R^*$ mask / response bounds \\
-$S_m, S'_m$ & $16384$, $16356$ & mixed mask / response bounds \\
-$S_a$ & $2^{26}$ & amount-element mask half-width \\
-$w_c$ & $26$ & challenge weight \\
-$\tau$ & $1$ & rounds (v4 cutover) \\
-$W_{64}$ & $817737403$ & primitive $64$-th root of unity mod $q$ \\
-$\psi$ & $187094501$ & $128$-th root with $\psi^2 = W_{64}$ \\
+$q$ & $33{,}553{,}537$ & prime, 25 bits, $q\equiv1\pmod{128}$ \\
+$D$ & $64$ & ring degree, $\Rq=\Zq[X]/(X^{64}+1)$ \\
+$N$ & $20$ & matrix rows / commitment polynomials \\
+$M$ & $20$ & matrix columns / witness polynomials \\
+$\beta$ & $1$ & ternary witness bound \\
+$B$ & $64$ & Euclidean witness cap \\
+$\eta$ & $5$ & commitment noise bound \\
+$S$ & $2^{24}$ & mask half-width \\
+$S'$ & $2^{24}-512$ & response bound \\
+$w_c$ & $26$ & sparse challenge weight \\
+$b$ & $20$ & amount bit width \\
+$f_{\max}$ & $2^{20}$ & transparent fee cap \\
+$P$ & $200$ & packed polynomial bytes ($64\times25/8$) \\
 \bottomrule
-\end{tabular}
-\caption{Frozen constants. All integers are unsigned unless stated.}
-\end{table}
+\end{longtable}
 
-Domain tags (single bytes): matrix expansion $0x41$; mask sampling
-$0x42$ with per-poly suffix $0x6D\Vert c$; round challenges $0x50$;
-test witness sampler $0x77$ ($R^*$) / $0x79$ (mixed); mixed mask blocks
-$0xB0$ (bits), $0xB1$ (key), $0xB2$ (value randomness), $0xB3$ (note
-randomness), $0xB4$ (amount element); chain keys $0x6B$, chain test
-randomness $0x6D$, chain note randomness $0x6E$. Transcript roots:
-\texttt{sq-pq/v0.3/R*} (legacy; ctx variant \texttt{/R*-ctx}),
-\texttt{sq-pq/v0.3/R*-bin} (+ \texttt{-ctx}),
-\texttt{sq-pq/v0.4/R*-mixed} (+ \texttt{-ctx}).
+A \emph{polynomial} is an array of $64$ coefficients in $[0,q)$. A
+\emph{commitment} is an array of $20$ polynomials. A \emph{serial} is an
+array of $20$ polynomials. A \emph{key} is an array of $20$ ternary
+polynomials. All integer encodings are little-endian unless stated
+otherwise.
 
-\section{$R^*$ data structures}
+\paragraph{Centered representative.}
+For $x\in[0,q)$,
+\[
+  \mathsf{centered}(x)=
+  \begin{cases}
+    x, & x\le q/2,\\
+    x-q, & x>q/2.
+  \end{cases}
+\]
+The canonical wire range for a response coefficient is
+$[\mathsf{packed}(-S'),\mathsf{packed}(S')]$ where
+$\mathsf{packed}(v)=v+S$ and $S=2^{24}$.
 
-Polynomials are $64$ coefficients in $[0,q)$, coefficient-major,
-little-endian 32-bit words unless packed. A \emph{centered} value is
-$c - q$ if $c > q/2$ else $c$.
+\paragraph{Canonicality.}
+Every decoded coefficient is checked against its range before use.
+Non-canonical words, truncated slices, unknown versions and mismatched
+lengths fail closed. The implementation uses checked accessors
+(\texttt{.get()}) throughout the v9 production paths.
 
-\begin{table}[h]
-\centering
-\begin{tabular}{lll}
+\section{Matrix derivation}
+\label{sec:matrices}
+
+A matrix $\mathbf{A}\in\Rq^{N\times M}$ is derived from a 32-byte seed
+and a domain tag as follows.
+
+\begin{algorithm}[h]
+\caption{$\mathsf{DeriveMatrix}(\mathit{seed})$}
+\begin{algorithmic}[1]
+\STATE $h \gets H(\mathit{seed})$
+\FOR{$\mathit{attempt}=0,\dots,7$}
+  \STATE $\mathit{root} \gets H(h\Vert\mathit{attempt})$
+  \FOR{$r=0,\dots,N-1$}
+    \FOR{$c=0,\dots,M-1$}
+      \STATE $\mathit{in}\gets \mathit{root}\Vert r\Vert c\Vert0$
+      \STATE $s\gets \mathsf{XOF}_{0xE9}(\mathit{in},2048)$
+      \STATE for each coefficient consume a 4-byte LE word $v$;
+        reject if $v\ge\mathit{rej}$; set $a_{r,c}[k]\gets v\bmod q$
+    \ENDFOR
+  \ENDFOR
+  \IF{$\mathsf{AllNTTSlotsInvertible}(\mathbf{A})$}
+    \RETURN $\mathbf{A}$
+  \ENDIF
+  \STATE $h\gets H(h\Vert\mathit{attempt})$
+\ENDFOR
+\RETURN $\mathsf{Err}(\textsf{invalid params})$
+\end{algorithmic}
+\end{algorithm}
+
+The rejection threshold is
+\[
+  \mathit{rej}=\left\lfloor\frac{2^{32}-1}{q}\right\rfloor q.
+\]
+The NTT-slot check rejects a singular matrix before it is published.
+Matrix derivation is deterministic and cached per chain id.
+
+\section{Ring arithmetic and NTT}
+\label{sec:ntt}
+
+For $a,b\in[0,q)$:
+\begin{align}
+  \mathsf{add}(a,b) &= a+b-q\cdot[\![a+b\ge q]\!],\\
+  \mathsf{sub}(a,b) &= a-b+q\cdot[\![a<b]\!],\\
+  \mathsf{mul}(a,b) &= (a\cdot b)\bmod q\quad\text{(via 64-bit word).}
+\end{align}
+Polynomial multiplication uses the negative wrapped convolution: twist
+by the $128$th root $\psi$, apply a size-64 NTT, multiply pointwise,
+apply the inverse NTT, and untwist. The NTT roots satisfy
+$\psi^2=W_{64}$ and $W_{64}^{64}=1$; the inverse is scaled by
+$64^{-1}\bmod q$. Sparse challenge products use the equivalent signed
+rotation sum; a dense fallback uses the NTT.
+
+\section{Keys, addresses and serials}
+\label{sec:keys}
+
+\begin{algorithm}[h]
+\caption{$\mathsf{KeyGen}(\mathit{seed})$}
+\begin{algorithmic}[1]
+\STATE $s\gets \mathsf{XOF}_{0x6B}(\mathit{seed},20\cdot64)$
+\STATE for each coefficient: $0\mapsto0$, $1\mapsto1$, $2\mapsto q-1$
+\RETURN $\sk=(s_0,\dots,s_{19})$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[h]
+\caption{$\mathsf{Address}(\sk)$ and $\mathsf{Serial}(\sk,\mathit{cid})$}
+\begin{algorithmic}[1]
+\STATE $\mathbf{e}_{pk}\gets[-5,5]^{20}$ from
+  $\mathsf{XOF}_{0x6B}(\text{``address-noise''}\Vert\sk)$
+\STATE $\pk\gets\mathbf{A}_p\sk+\mathbf{e}_{pk}$
+\STATE $\mathbf{e}_n\gets[-5,5]^{20}$ from
+  $\mathsf{XOF}_{0x6B}(\text{``serial-noise''}\Vert\mathit{cid}\Vert\sk)$
+\STATE $\mathbf{n}\gets\mathbf{A}_n(\mathit{cid})\sk+\mathbf{e}_n$
+\RETURN $(\pk,\mathbf{n})$
+\end{algorithmic}
+\end{algorithm}
+
+The matrices $\mathbf{A}_p$ and $\mathbf{A}_n(\mathit{cid})$ are NUMS
+matrices derived with domain separation. Address and serial noises are
+deterministic functions of the key (and chain id for the serial); no
+extra secret file is required. A key must own at most one note because
+the serial is deterministic.
+
+\section{Commitments}
+\label{sec:commitments}
+
+For amount $a<2^{20}$, randomness $\mathbf{r}\in\Rq^{20}$, and noise
+$\mathbf{e}\in[-5,5]^{20}$:
+\begin{align}
+  \cv &= \mathbf{A}_v\mathbf{r}_v+a\mathbf{1}+\mathbf{e}_v,\\
+  \cm &= \mathbf{A}_m\mathbf{r}_m+a\mathbf{1}
+        +\mathbf{A}_{pk}\pk+\mathbf{e}_m.
+\end{align}
+Here $a\mathbf{1}$ is the polynomial with $a$ in coefficient zero. The
+commitment is evaluated in the NTT domain; the verifier never receives
+openings. A note body is the triple $(\cv,\cm,\pk)$.
+
+\section{Transcript and challenge}
+\label{sec:transcript}
+
+The transcript is a BLAKE3 sponge with
+\[
+  \mathsf{Absorb}(\mathit{label},\mathit{data})
+  =H(\mathit{state}\Vert\mathit{label}\Vert
+       \mathsf{len}_{16}(\mathit{data})\Vert\mathit{data}).
+\]
+If $\mathit{data}$ exceeds $1024$ bytes it is first replaced by
+$H(\mathit{data})$; the hard cap is $4096$ bytes. Labels are at most
+$64$ bytes. A challenge is squeezed under tag $0x50$.
+
+The $R^*$ transcript absorbs, in order:
+$\mathsf{params}$, matrix digest, commitment, $t$, salt, round, response
+digest. The mixed/transfer transcripts additionally absorb the ordered
+statement, the per-note digests, the fee, the range digests and the
+context.
+
+The sparse challenge expansion consumes 96 XOF bytes for positions and
+96 bytes for signs, selects distinct positions, and emits exactly
+$w_c=26$ nonzero coefficients in $\{1,q-1\}$. The full-field challenge
+expands $64$ uniform coefficients in $[0,q)$ and must be invertible in
+all NTT slots.
+
+\section{The $R^*$ proof}
+\label{sec:rstar}
+
+\subsection{Wire layout}
+
+\begin{longtable}{llr}
 \toprule
-Object & Bytes & Layout \\
+Offset & Field & Bytes \\
 \midrule
-\texttt{digest} round commitment & $32$ & $H(t_1)$ over flat LE32 coeffs (any bytes valid) \\
-\texttt{z} response (packed) & $1200$ & $640 \times 15$-bit offset-binary words, LSB-first \\
-\texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ canonically zero \\
-\texttt{chal} block & $32$ & master salt (no reserved tail) \\
-proof & $1265$ & version byte ($8$) then round, chal (no pack block, v8) \\
+0 & version (9) & 1 \\
+1 & $H(\mathbf{t}_1)$ & 32 \\
+33 & $\mathbf{z}_w$ (packed) & 4,000 \\
+4,033 & $\mathbf{z}_e$ (packed) & 4,000 \\
+8,033 & salt & 32 \\
+\midrule
+& total & 8,065 \\
 \bottomrule
-\end{tabular}
-\caption{Exact v7 wire layout. Packed words are offset-binary
-$w = \bar{z} + 16384$ for centered $\bar{z}$; valid iff
-$28 \le w \le 32740$ (one check enforces canonicality and bound).
-The digest replaces the $2304$ B $t_1$ section (v7 cutover):
-the verifier recomputes $t_1' = A\cdot z - c\star y$ and checks
-$H(t_1') = \mathit{digest}$. No reserved regions exist.}
-\end{table}
+\end{longtable}
 
-$R_{\mathrm{bin}}$ uses the identical wire and algorithms under the
-\texttt{R-bin} rel label (no $t$); witness bits are $0/1$ with high
-coefficients zero.
+A packed response uses 25-bit offset-binary words, LSB-first, with
+$\mathsf{packed}(v)=v+2^{24}$; a coefficient is valid iff its centered
+value is in $[-S',S']$.
 
-\section{$R^*$ algorithms}
+\subsection{Prove and verify}
 
-\begin{definition}[Commit]
-$t = A\cdot w$ with negacyclic products via negative wrapped convolution:
-twist by $\psi^j$, size-64 NTT, pointwise multiply, inverse NTT, untwist.
-Normative result equals schoolbook $O(D^2)$ multiplication bitwise.
-\end{definition}
+\begin{algorithm}[h]
+\caption{$\mathsf{ProveRStar}(\mathbf{A},\mathbf{w},\mathbf{e},\mathbf{y},t,
+\mathit{salt},\mathit{ctx},\mathit{entropy})$}
+\begin{algorithmic}[1]
+\REQUIRE $\mathbf{A}\mathbf{w}+\mathbf{e}=\mathbf{y}$,
+  $\|\mathbf{w}\|_\infty\le1$, $\|\mathbf{e}\|_\infty\le5$,
+  $\langle\mathbf{w},\mathbf{w}\rangle=t\bmod q$
+\IF{$\mathit{entropy}=0^{32}$} \RETURN $\textsf{EntropyRequired}$ \ENDIF
+\STATE $\mathit{base}\gets
+  H(\text{hedge}\Vert\mathbf{w}\Vert\mathbf{e}\Vert
+  H(\mathbf{A})\Vert H(\mathbf{y})\Vert t\Vert\mathit{ctx}\Vert
+  \mathit{salt}\Vert\mathit{entropy})$
+\FOR{$\mathit{attempt}=0,\dots,7$}
+  \STATE $\mathit{seed}\gets H(\mathit{base}\Vert\mathit{attempt})$
+  \STATE $\mathbf{r}_w\gets[-S,S]^{20}$,
+    $\mathbf{r}_e\gets[-S,S]^{20}$ from tagged XOF
+  \STATE $\mathbf{t}_1\gets\mathbf{A}\mathbf{r}_w+\mathbf{r}_e$;
+    $d\gets H(\mathbf{t}_1)$
+  \STATE $c\gets\mathsf{Challenge}(\text{transcript with }d)$
+  \STATE $\mathbf{z}_w\gets\mathbf{r}_w+c\star\mathbf{w}$,
+    $\mathbf{z}_e\gets\mathbf{r}_e+c\star\mathbf{e}$
+  \IF{$\|\mathbf{z}_w\|_\infty\le S'$ and
+      $\|\mathbf{z}_e\|_\infty\le S'$}
+    \RETURN $(\text{version},d,\mathsf{Pack}(\mathbf{z}_w),
+      \mathsf{Pack}(\mathbf{z}_e),\mathit{salt})$
+  \ENDIF
+\ENDFOR
+\RETURN $\textsf{SamplingExhausted}$
+\end{algorithmic}
+\end{algorithm}
 
-\begin{definition}[Sample masks]
-Per poly $c$: XOF stream from $\mathit{seed}\Vert\texttt{0x6D}\Vert c$
-under tag $0x42$; consume LE32 words with rejection (unbiased mod
-$2S+1$); center to $[-S,S]$ as mod-$q$ representatives. Shortfall is
-\textsf{SamplingExhausted}.
-\end{definition}
+The verifier checks version and lengths, unpacks the responses, checks
+the ranges, re-derives $c$ from the digest and statement, recomputes
+\[
+  \mathbf{t}_1'=\mathbf{A}\mathbf{z}_w+\mathbf{z}_e-c\star\mathbf{y},
+\]
+and compares $H(\mathbf{t}_1')$ to $d$. Any failure is fail-closed:
+\textsf{MalformedEncoding} for wire/canonicality, otherwise
+\textsf{VerificationFailed}.
 
-\begin{definition}[Prove, round $j=0$ with salt $s$]
-For $\mathit{attempt} \in \{0,\dots,7\}$: seed
-$\gets H(s\Vert j\Vert\mathit{attempt})$; sample mask $r$ uniform on
-$[-S,S]^{640}$; $t_1 \gets A\cdot r$;
-$u \gets \langle r,r\rangle$. Let $h$ be the transcript output of
-Section~5 over $d = H(t_1)$ (the $32$ B digest, sent on the wire in
-place of $t_1$); the challenge $c \gets \texttt{Expand}(h)$
-is sparse ternary with exactly $26$ nonzero $\pm 1$ entries (distinct
-positions from XOF bytes $0..96$, signs from bytes $96..$).
-Respond $z \gets r + c\star w$; accept iff
-$\lVert z\rVert_\infty \le S'$.
-\end{definition}
+\section{Mixed-note proofs}
+\label{sec:mixed}
 
-\begin{definition}[Verify]
-Parse version ($=7$), enforce the $v_0$ zero and packed-word ranges and
-$u_0 < q$, re-derive $c$ from the sent digest, recompute
-$t_1' = A\cdot z - c\star y$, and check $H(t_1') = \mathit{digest}$ and
-$\lVert z\rVert_\infty \le S'$. Reject on any failure
-(\textsf{MalformedEncoding} for encoding, \textsf{VerificationFailed} else).
-\end{definition}
+The input witness blocks are
+$(b,a,\sk,\mathbf{r}_v,\mathbf{r}_m,\mathbf{e}_v,\mathbf{e}_m,
+\mathbf{e}_{pk},\mathbf{e}_n)$; the output witness drops
+$(\sk,\mathbf{e}_{pk},\mathbf{e}_n)$. The public input statement is
+$(\cv,\cm,\pk,\mathbf{n})$; the output statement is
+$(\cv,\cm,\pk_{\mathrm{recipient}})$.
 
-\section{$R_{\mathrm{mixed}}$ algorithms}
+\subsection{Wire layout}
 
-Witness blocks (input): bits $b$ (20 binary + 44 zero), amount element
-$a = [a_0,0,\dots]$ ($a_0 < 2^{20}$), key $sk$ (4 ternary), $r_v, r_m$
-(10 ternary each); output drops $sk$. Masks ride independent block seeds
-$H(\mathit{seed}\Vert\mathit{tag})$, $\mathit{tag} \in$
-\texttt{0xB0}--\texttt{0xB4}, at block scales ($2^{26}$ for $a$). Response
-$z = r + c\star\mathit{secret}$ per block; accept iff small blocks
-$\le 16356$ and amount block $\le 2^{26}-2^{20}$ (16 attempts per salt;
-64-salt outer search by chain callers over
-$\mathit{salt} = H(H(\mathit{ctx}\Vert\texttt{0xA1}/\texttt{0xA2}\Vert c_v\Vert c_m)\Vert\mathit{nonce})$,
-$\mathit{nonce} < 64$, tag \texttt{0xA1} for inputs, \texttt{0xA2} for outputs).
-
-\begin{table}[h]
-\centering
-\begin{tabular}{lll}
+\begin{longtable}{llr}
 \toprule
-Object & Bytes & Layout \\
+Input offset & Field & Bytes \\
 \midrule
-\texttt{t1cv}, \texttt{t1cm} digests & $32$ each & $H$ over flat LE32 ($9$ polys) \\
-\texttt{t1pk}, \texttt{t1n} digests & $32$ each & $H$ over flat LE32 ($3$ polys, input only) \\
-\texttt{z} small blocks & $3000$ in / $2520$ out & 15-bit words \\
-\texttt{z} amount block & $216$ & $64 \times 27$-bit words \\
-\texttt{pack} block & $8$ & $u_0[4]\,v_0[4]$, $v_0$ zero \\
-\texttt{chal} block & $32$ & master salt \\
-input proof & $3385$ & version ($7$) + round + pack + chal \\
-output proof & $2841$ & version ($7$) + round + pack + chal \\
+0 & version (9) & 1 \\
+1 & four 32-byte digests & 128 \\
+129 & $z_a$ (1 poly) & 200 \\
+329 & $z_{sk}$ (20 polys) & 4,000 \\
+4,329 & $z_{rv}$ (20 polys) & 4,000 \\
+8,329 & $z_{rm}$ (20 polys) & 4,000 \\
+12,329 & $z_{ev}$ (20 polys) & 4,000 \\
+16,329 & $z_{em}$ (20 polys) & 4,000 \\
+20,329 & $z_{epk}$ (20 polys) & 4,000 \\
+24,329 & $z_{en}$ (20 polys) & 4,000 \\
+28,329 & salt & 32 \\
+\midrule
+& total & 28,361 \\
 \bottomrule
-\end{tabular}
-\caption{Exact v7 mixed wire layout. Digests replace the $6144$/$4608$ B
-$t_1$ sections (v7 cutover); the verifier recomputes each $t_1'$ and
-checks its digest. No reserved regions.}
-\end{table}
+\end{longtable}
 
-Verification per round: recompute $t_{1,cv}' = A_v z_{rv} + z_a - c\star c_v$,
-$t_{1,cm}' = A_m z_{rm} + z_a + c\star\mathit{link} - c\star c_m$ with
-$\mathit{link} = A_{pk}\cdot(\mathit{recipient}\Vert 0)$,
-$t_{1,pk}' = A_p z_{sk} - c\star\mathit{pk}$ and
-$t_{1,n}' = A_n z_{sk} - c\star N$ (input only), and check each
-$H(t_1')$ against its sent digest; response bounds on all
-blocks. Amount range is \emph{not} established here (O-RANGE):
-verification bounds the amount element ($|a| < 2^{27}$ centered); the binary
-decomposition and bit/element consistency are prover-side plus
-extractor-checked only.
+\begin{longtable}{llr}
+\toprule
+Output offset & Field & Bytes \\
+\midrule
+0 & version (9) & 1 \\
+1 & two 32-byte digests & 64 \\
+65 & $z_a$ (1 poly) & 200 \\
+265 & $z_{rv}$ (20 polys) & 4,000 \\
+4,265 & $z_{rm}$ (20 polys) & 4,000 \\
+8,265 & $z_{ev}$ (20 polys) & 4,000 \\
+12,265 & $z_{em}$ (20 polys) & 4,000 \\
+16,265 & salt & 32 \\
+\midrule
+& total & 16,297 \\
+\bottomrule
+\end{longtable}
 
-\section{Transcript schedules}
+\subsection{Prove and verify}
 
-$R^*$ absorbs, in order: \texttt{params} ($D,q,\beta,B,S',\tau$,
-version), \texttt{A} ($H$ of the flattened matrix), \texttt{y} (2304 B),
-\texttt{t}, \texttt{salt}, \texttt{round}, \texttt{t1} digest ($32$ B),
-\texttt{u}. $R_{\mathrm{bin}}$ adds \texttt{rel} = \texttt{R-bin} and
-drops \texttt{t} (ctx variants absorb \texttt{ctx} after the statement).
-$R_{\mathrm{mixed}}$ absorbs: \texttt{params}, \texttt{rel} =
-\texttt{R-mixed-in/out}, matrix digests (\texttt{Adv}, \texttt{Adm},
-\texttt{Apk}, plus \texttt{Ap}, \texttt{An} for inputs), statement
-(\texttt{ycv}, \texttt{ycm}, plus \texttt{ypk}, \texttt{yn} for inputs
-or \texttt{yrc} recipient for outputs), optional \texttt{ctx},
-\texttt{salt}, \texttt{round}, per-equation \texttt{t1} digests ($32$ B each), \texttt{u}.
-Absorption is $H(\mathit{state}\Vert\mathit{label}\Vert
-\mathit{len}_{16}\Vert\mathit{data})$ (data over 1024 B is digested first);
-labels $\le 64$ B, data $\le 4096$ B ($\mathit{ctx} \le 2048$ B).
-Challenges squeeze 32 B under tag $0x50$. The hash and XOF are BLAKE3-32
-official seek mode (spec-exact, vector-pinned).
+Masks are sampled per block from independent domain-separated XOF
+streams. The prover computes the four (input) or two (output) mask
+commitments, absorbs their digests and the statement into the transcript,
+computes one challenge $c$, responds per block, and retries if any
+response exceeds $S'$. The verifier recomputes, for input:
+\begin{align}
+  \mathbf{t}_{1,cv}'&=\mathbf{A}_v\mathbf{z}_{rv}+\mathbf{z}_a
+    -c\star\cv,\\
+  \mathbf{t}_{1,cm}'&=\mathbf{A}_m\mathbf{z}_{rm}+\mathbf{z}_a
+    +c\star\mathbf{A}_{pk}\pk-c\star\cm,\\
+  \mathbf{t}_{1,pk}'&=\mathbf{A}_p\mathbf{z}_{sk}
+    -c\star\pk,\\
+  \mathbf{t}_{1,n}'&=\mathbf{A}_n\mathbf{z}_{sk}
+    -c\star\mathbf{n},
+\end{align}
+checks each digest and response bound. The output verifier uses the
+recipient form and two digests. The mixed proof does \emph{not} carry the
+Path-A amount range; that is added at the transfer layer.
 
-\section{Chain statement (\texttt{sq-chain})}
+\section{Transfer proof and Path-A range}
+\label{sec:transfer}
 
-Matrices (NUMS, hashed seed strings): value
-(\texttt{0l0-chain/value-commitment/v0}), note
-(\texttt{0l0-chain/note-commitment/v0}), address-link
-(\texttt{0l0-chain/addr-link/v0}), address
-(\texttt{0l0-chain/address/v0}, $3\times 4$ submatrix),
-serial (\texttt{0l0-chain/serial/v0}, $3\times 4$ submatrix).
-Notes: $c_v = A_v r_v + a$, $c_m = A_m r_m + a + A_{pk}(pk\Vert 0)$,
-$a < 2^{20}$, ternary randomness; $\mathit{pk} = A_p sk$,
-$N = A_n sk$. Transactions ($1$--$8$ inputs/outputs, fee $\le 2^{24}$)
-validate shape $\to$ membership (depth-32 Merkle paths over wire
-leaves) $\to$ freshness (spent set — pruned spends still report here)
-$\to$ lookup (note bodies by proven leaf, \textsf{UnknownNote}
-if never indexed) $\to$ balance $\to$ proofs under $\mathit{ctx} = \mathit{cid}\Vert\mathit{proto}_{LE32}
-\Vert h_{tx}$ (68 B), fail-closed with the first violation. Balance first:
-microsecond rejection of imbalanced spam before millisecond proofs run.
-Balance is $A_v\Delta r_v + \mathit{fee} = \sum c_{v,in} - \sum c_{v,out}$
-\emph{with} $\lVert\Delta r_v\rVert_\infty \le n_{in}+n_{out}$ (unbounded
-$\Delta r_v$ would make the equation vacuous; the norm bound is the exact
-predicate the SIS reduction rests on).
-Inputs travel as \textsf{leaf} ($32$ B) $\Vert$ nullifier ($768$ B)
-$\Vert$ amount ($4$ B) $\Vert$ path ($1028$ B: $32$ siblings plus
-\textsf{is\_left} bits packed LE32) — $1832$ B each; note bodies
-($c_v, c_m, \mathit{pk}$) live in validator state and every input
-equation runs on the looked-up values bound to the proven leaf.
-Envelope cap 80 KB; reference 2-in-2-out $\approx 12.5$ KB proofs ($\approx 29.5$ KB
-wire with leaf-ref inputs, statements, paths and $\Delta r_v$; up to $12$
-notes per tx under the cap). Reference verify cost is $1.814$ ms per
-$2$-in-$2$-out ($\approx 550$/s per core). Deployment guidance
-(measured, see \texttt{0l0\_chain/tps-estimate.md} for the full table):
-$10$ s blocks; $100$ TPS per $8$-core / $16$ GB / $1$ Gb/s validator
-($29.5$ MB blocks, $0.26$ TB/day); $1000$ TPS per $32$-core / $32$ GB /
-$2.5$ Gb/s validator ($295.2$ MB blocks, $2.55$ TB/day). Gossip (fanout
-$8$) converges inside a $7$ s budget to $300$ validators on the spec'd
-ports; $1000$ TPS at $100+$ validators does not fit $1$ Gb/s
-($7.66$ s computed). Input proofs
-take the public owner address ($pk_{in}$) as statement input.
+A transfer statement is
+$(\{\cv_i,\cm_i,\pk_i,\mathbf{n}_i\}_{i=1}^{n_{\mathrm{in}}},
+\{\cv_j,\cm_j,\pk_j\}_{j=1}^{n_{\mathrm{out}}},f)$.
 
-\section{Test vectors}
+\subsection{Wire layout}
 
-Matrix seed $[11;32]$, witness seed $[22;32]$, salt $[2;32]$
-(full values: run \texttt{examples/vectors}):
-\begin{itemize}
-\item $y$ ($2304$ B, LE32): begins \texttt{4cd02005\ldots} (unchanged by
-  the cutover — commitments are TAU-independent).
-\item $t = $ \texttt{97010000} (LE32 of $407$, the witness support weight).
-\item $R^*$ proof ($1265$ B, version byte \texttt{08}), begins
-  \texttt{07b71a8e\ldots} (full bytes: run the example; byte-identical in
-  \texttt{tools/model.py} via \texttt{tools/diff\_vectors.py}).
-\item Mixed vectors: run \texttt{examples/vectors\_mixed} (byte-identical
-  via \texttt{tools/diff\_mixed.py}); $R_{\mathrm{bin}}$ via
-  \texttt{examples/vectors\_bin} (\texttt{tools/diff\_bin.py}).
+\begin{longtable}{llr}
+\toprule
+Field & Formula & Bytes \\
+\midrule
+header & version + counts & 3 \\
+input digests & $128\,n_{\mathrm{in}}$ & $128n_{\mathrm{in}}$ \\
+output digests & $64\,n_{\mathrm{out}}$ & $64n_{\mathrm{out}}$ \\
+balance digest & 32 & 32 \\
+range digests & $32(n_{\mathrm{in}}+n_{\mathrm{out}})$ & $32(n_{\mathrm{in}}+n_{\mathrm{out}})$ \\
+range public & $4{,}400(n_{\mathrm{in}}+n_{\mathrm{out}})$ & $4{,}400(n_{\mathrm{in}}+n_{\mathrm{out}})$ \\
+input responses & $28{,}200\,n_{\mathrm{in}}$ & $28{,}200n_{\mathrm{in}}$ \\
+output responses & $16{,}200\,n_{\mathrm{out}}$ & $16{,}200n_{\mathrm{out}}$ \\
+range responses & $8{,}200(n_{\mathrm{in}}+n_{\mathrm{out}})$ & $8{,}200(n_{\mathrm{in}}+n_{\mathrm{out}})$ \\
+salt & 32 & 32 \\
+\midrule
+$1\times2$ total & & 98,819 \\
+$2\times2$ total & & 139,779 \\
+$8\times8$ total & & 558,915 \\
+\bottomrule
+\end{longtable}
+
+The range public block per note is
+$(\mathbf{C}_b,t_0,t_1)$ with $20+1+1=22$ packed polynomials. The range
+response block is $(\mathbf{z}_b,\mathbf{z}_{\mathrm{dummy}},
+\mathbf{z}_{e_b})$ with $20+1+20=41$ packed polynomials.
+
+\subsection{Path-A checks}
+
+For each note, define $s_k=2b_k-1$ and
+\[
+  z_k=r_k+c\,s_k,\quad
+  z_{\mathrm{dummy}}=r_{\mathrm{dummy}}+c,\quad
+  \mathbf{z}_{e_b}=\mathbf{r}_{e_b}+c\,\mathbf{e}_b.
+\]
+The verifier checks:
+\begin{align}
+  H(\mathbf{A}_b\mathbf{z}_b+\mathbf{z}_{e_b}
+    -c\mathbf{C}_b)&=d_b,\\
+  2z_a&=\sum_{k=0}^{19}2^kz_k+c(2^{20}-1),\\
+  \sum_{k=0}^{19}z_k^2+z_{\mathrm{dummy}}^2
+  &=t_0+2c\,t_1+c^2\cdot21.
+\end{align}
+The last equation is the coefficient-wise identity
+$(r+cs)^2=r^2+2crs+c^2$ for $s^2=1$. A non-unit $s$ yields a nonzero
+$c^2(s^2-1)$ term and is rejected when $c$ is invertible. The amount
+relation follows from $2a=\sum2^ks_k+(2^{20}-1)$.
+
+\begin{algorithm}[h]
+\caption{$\mathsf{ProveTransfer}$}
+\begin{algorithmic}[1]
+\REQUIRE per-note openings and the aggregate balance
+\FOR{$\mathit{attempt}=0,\dots,7$}
+  \STATE sample masks for all input/output blocks
+  \STATE compute per-note mask commitments and range
+    $(\mathbf{C}_b,t_0,t_1)$
+  \STATE sample range masks and compute range commitment digests
+  \STATE compute the aggregate value/noise masks
+  \STATE absorb statement, note digests, fee, range digests and context
+  \STATE derive the full-field challenge $c$; reject if not invertible
+  \STATE respond for all mixed blocks, amount block and range blocks
+  \IF{all small responses are in $[-S',S']$ and the amount relation holds}
+    \RETURN the canonical transfer wire
+  \ENDIF
+\ENDFOR
+\RETURN $\textsf{SamplingExhausted}$
+\end{algorithmic}
+\end{algorithm}
+
+The verifier recomputes the challenge from the transcript, checks the
+aggregate balance equation, checks every per-note digest, and executes
+the Path-A checks for every input and output note. A full-field challenge
+is used so that the quadratic extraction is not limited by a sparse
+challenge support.
+
+\section{Live transaction format}
+\label{sec:livetx}
+
+A live v9 transaction carries:
+\begin{itemize}[leftmargin=1.4em]
+\item chain id, Merkle root, fee, input count, output count;
+\item for each input: leaf, serial (20 polynomials), inclusion path;
+\item for each output: $\cv,\cm$, recipient, amount label;
+\item one transfer proof.
 \end{itemize}
-BLAKE3 vectors: the 11 official $n \in \{0,1,2,31,32,63,64,65,1023,1024,
-1025\}$ cases with input $i \bmod 251$ (see \texttt{tests/kat\_hash.rs}).
+
+\begin{longtable}{llr}
+\toprule
+Field & Layout & Bytes \\
+\midrule
+body length & u32 LE & 4 \\
+magic & \texttt{"0l0v9tx01"} & 9 \\
+chain id length & u32 LE & 4 \\
+chain id & bytes & variable \\
+root & 32 & 32 \\
+fee & u32 LE & 4 \\
+input count & u32 LE & 4 \\
+output count & u32 LE & 4 \\
+input & leaf 32 + serial 5,120 + path 1,028 & 6,180 each \\
+output & $\cv$ 5,120 + $\cm$ 5,120 + recipient 5,120 + amount 4 & 15,364 each \\
+proof length & u32 LE & 4 \\
+proof & transfer wire & variable \\
+\bottomrule
+\end{longtable}
+
+For a $1$-in-$2$-out transaction with a 32-byte chain id, the body is
+$36{,}997$ bytes and the transfer proof is $98{,}819$ bytes, for a live
+wire of $135{,}824$ bytes. The parser checks every length before
+allocating and rejects non-canonical or truncated input.
+
+\section{Validation pipeline}
+\label{sec:validation}
+
+\begin{algorithm}[h]
+\caption{$\mathsf{ValidateTx}(\ct,\mathsf{ledger})$}
+\begin{algorithmic}[1]
+\REQUIRE shape $1\le n_{\mathrm{in}},n_{\mathrm{out}}\le8$,
+  $f\le2^{20}$
+\IF{$\ct.\mathsf{root}\ne\mathsf{ledger}.\mathsf{root}()$}
+  \RETURN $\textsf{StaleRoot}$
+\ENDIF
+\FOR{each input}
+  \IF{$\neg\mathsf{VerifyPath}(\mathit{leaf},\mathit{path},\ct.\mathsf{root})$}
+    \RETURN $\textsf{BadMembership}$
+  \ENDIF
+  \IF{$\mathsf{serialId}(\mathit{serial})\in\mathsf{spent}$}
+    \RETURN $\textsf{DoubleSpend}$
+  \ENDIF
+  \IF{duplicate serial in this tx}
+    \RETURN $\textsf{DuplicateSerial}$
+  \ENDIF
+\ENDFOR
+\FOR{each input}
+  \STATE $(\cv,\cm,\pk)\gets\mathsf{ledger}.\mathsf{GetNote}(\mathit{leaf})$
+  \IF{missing or $\mathsf{leaf}\ne H(\mathsf{flat}(\cm))$}
+    \RETURN $\textsf{BadMembership/UnknownNote}$
+  \ENDIF
+\ENDFOR
+\STATE reconstruct $\mathsf{TransferStmt}$ from looked-up bodies and wire outputs
+\STATE $\mathsf{ctx}\gets\mathsf{TxContext}(\mathit{cid},\mathit{root})$
+\STATE verify transfer proof against $\mathsf{TransferStmt}$ and $\mathsf{ctx}$
+\RETURN success or the first failure
+\end{algorithmic}
+\end{algorithm}
+
+The order is shape, root freshness, membership, serial freshness and
+duplicates, note lookup, then proof verification. Serial checks precede
+proof verification so a double spend is cheap to reject. Outputs are
+inserted into the ledger only after consensus acceptance.
+
+\section{Ledger and wallet}
+\label{sec:ledger}
+
+\subsection{Note records}
+
+A ledger note record is:
+\[
+  \underbrace{32}_{\text{leaf}}\;\|\;
+  \underbrace{5{,}120}_{\cv}\;\|\;
+  \underbrace{5{,}120}_{\cm}\;\|\;
+  \underbrace{5{,}120}_{\pk}
+  =15{,}392\text{ bytes}.
+\]
+The v9 ledger file \texttt{v9\_notes.dat} is an append-only sequence of
+these records. Spent serial ids are 32-byte records in
+\texttt{v9\_spent.dat}. On open, the note records are replayed into the
+Merkle tree and the spent ids into the spent set. A non-record-aligned
+file fails closed with \texttt{TornFile}; a missing file is treated as
+empty. The Merkle tree is the in-memory append-only tree from
+\texttt{merkle.rs}; the ledger root is the current append-only Merkle
+root over the note leaves.
+
+\subsection{Wallet}
+
+The wallet stores $(\sk,\pk,\mathit{spent})$ triples. \texttt{receive}
+derives a fresh key/address pair; \texttt{spend\_key} returns a key at
+most once; \texttt{serial} derives the chain-bound serial. Receipt
+verification recomputes $\cv$ and $\cm$ from the full opening and
+address and compares exactly.
+
+\section{Rollup settlement and archive}
+\label{sec:rollup}
+
+\subsection{Batch format}
+
+\begin{longtable}{llr}
+\toprule
+Field & Layout & Bytes \\
+\midrule
+version & u8 & 1 \\
+previous root & 32 & 32 \\
+post root & 32 & 32 \\
+DA root & 32 & 32 \\
+tx count & u32 LE & 4 \\
+fee & u64 LE & 8 \\
+sequencer & 32 & 32 \\
+spent count & u32 LE & 4 \\
+spent ids & $32\cdot n_{\mathrm{spent}}$ & variable \\
+created count & u32 LE & 4 \\
+created ids & $32\cdot n_{\mathrm{created}}$ & variable \\
+\bottomrule
+\end{longtable}
+
+The state root is
+\[
+  \rt=H(\mathsf{noteRoot}\Vert\mathsf{spentRoot}).
+\]
+A batch is rejected if the version, previous root, DA root, post root,
+shape, duplicate serial/note, or Merkle insertion fails. A $1$-in-$2$-out
+state diff is 96 bytes (one spent serial, two created note ids) plus the
+amortized header.
+
+\subsection{Archive}
+
+The archive record is:
+\[
+  \underbrace{32}_{\text{content hash}}\;\|\;
+  \underbrace{8}_{\text{length}}\;\|\;
+  \underbrace{\ell}_{\text{payload}}.
+\]
+The archive is append-only, content-addressed, fsync-on-put, and
+fail-closed on torn records. It is a local store for full-data retention;
+a production DA layer needs sharding, replication/erasure coding and a
+retrieval protocol.
+
+\section{Error and canonicality rules}
+\label{sec:errors}
+
+\begin{longtable}{ll}
+\toprule
+Condition & Error \\
+\midrule
+bad version / length / magic & \textsf{MalformedEncoding} \\
+non-canonical packed word & \textsf{MalformedEncoding} \\
+bad digest/equation & \textsf{VerificationFailed} \\
+response outside bound & \textsf{VerificationFailed} \\
+all-zero entropy & \textsf{EntropyRequired} \\
+rejection budget exhausted & \textsf{SamplingExhausted} \\
+bad shape/count/fee & \textsf{InvalidParams} or \textsf{Shape} \\
+stale root & \textsf{StaleRoot} \\
+bad Merkle path & \textsf{BadMembership} \\
+unknown note body & \textsf{UnknownNote} \\
+duplicate or spent serial & \textsf{DoubleSpend}/\textsf{DuplicateSerial} \\
+\bottomrule
+\end{longtable}
+
+Every parser checks lengths before allocation. A malformed input never
+panics; it returns a fixed error. The strict clippy gate set forbids
+\texttt{unwrap}, \texttt{expect}, indexing/slicing, panic macros and
+unchecked casts in v9 production files.
+
+\section{Performance and resources}
+\label{sec:perf}
+
+Measured p50 on an Intel i5-14400F (10 cores / 16 threads), Rust 1.99.0,
+release, LTO:
+
+\begin{longtable}{llrr}
+\toprule
+Object & Wire & Prove & Verify \\
+\midrule
+v9 $R^*$ & 8,065 B & 897 $\mu$s & 489 $\mu$s \\
+v9 mixed input & 28,361 B & 662 $\mu$s & 315 $\mu$s \\
+v9 mixed output & 16,297 B & 381 $\mu$s & 184 $\mu$s \\
+v9 transfer $1\times2$ & 98,819 B & 2.87 ms & 1.48 ms \\
+v9 transfer $2\times2$ & 139,779 B & 4.01 ms & 2.04 ms \\
+v9 transfer $8\times8$ & 558,915 B & 15.96 ms & 7.56 ms \\
+\bottomrule
+\end{longtable}
+
+A live $1\times2$ transaction is approximately 135.8 KB on the wire. At
+10-second blocks, a 10 MB block holds about 74 live $1\times2$
+transactions, i.e.\ about 7 TPS. A compact rollup state diff of 96 bytes
+supports a settlement-layer estimate of roughly 10,000 TPS at 10 MB/10 s,
+but the full note/proof data must be carried by a DA/archive tier. See
+\texttt{docs/tps.md}, \texttt{docs/storage.md} and
+\texttt{docs/rollup.md} for the complete model.
+
+\section{Verification matrix}
+\label{sec:verify}
+
+\begin{longtable}{ll}
+\toprule
+Gate & Result \\
+\midrule
+Root / core / chain tests & 151 / 36 / 91 \\
+Kani & 14/14 (13 v9 + 1 frozen v8 predicate) \\
+Creusot & 6 scalar proofs \\
+AORAI + WP & range call order, positive/negative controls \\
+Z3 & both Path-A quadratic cases unsat \\
+Sage 10.10 / SymPy & Path-A identities pass \\
+Loom & 2 cache models \\
+dudect-style & $t=-0.322$ at 10,000 samples \\
+cargo-fuzz & 12.68M live tx parse + 33k transfer verify, 0 crashes \\
+cargo-mutants & tx 71/0, ledger 35/0, wallet 5/0 (caught/missed) \\
+Tarpaulin LLVM & core 97.21\%, v9 facade 98.23\%, workspace 75.46\% \\
+\bottomrule
+\end{longtable}
+
+The frozen v8 modules are not part of the active strict gate, but remain
+compiled and differential-tested. The v9 production files enforce the
+strict gate set by default.
+
+\section{Open items}
+
+\begin{enumerate}[leftmargin=1.4em]
+\item External cryptographic and implementation audit.
+\item Rollup DA layer, challenge/fraud-proof game, sequencer bond,
+  forced inclusion, bridge and finality.
+\item 100\% reachable-line coverage and wider Kani harnesses.
+\item Production consensus/network client and target-hardware
+  performance measurements.
+\item Hardware side-channel evaluation; prover rejection sampling is
+  data-dependent.
+\item Module-lattice/QROM reductions and independent parameter review.
+\end{enumerate}
 
 \section*{License}
-Specification companion to GPLv3 software; see \texttt{LICENSE}.
+This specification accompanies GPLv3 software; see \texttt{LICENSE}.
 
 \end{document}
